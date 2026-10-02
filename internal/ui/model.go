@@ -161,6 +161,7 @@ type Model struct {
 	pendingCopy string
 	// Where the Prompt's box was drawn, so a click can place the cursor.
 	promptBox    box
+	shelfHits    []shelfHit // the shelf's setups on promptBox's top border, by screen column
 	promptBoxIdx int
 	promptBoxY   int
 	inKind       inputKind
@@ -1962,6 +1963,16 @@ func inPlay(title string) bool {
 	return false
 }
 
+// byTime is whether section title lists what finished purely by when, the
+// most recent first, its project a tag rather than a heading.
+func byTime(title string) bool {
+	switch title {
+	case justLeftSection, "Today", "Done", "Earlier":
+		return true
+	}
+	return false
+}
+
 // activeFor is how long a stopped agent stays in Active before Today has
 // it: Settings › General, 5 minutes unless set.
 func (m *Model) activeFor() time.Duration {
@@ -2123,7 +2134,7 @@ func (m *Model) rebuild() {
 		case sb == nil:
 			less = stoppedLess(now) // the one that stopped last first
 		}
-		if split && g.name != justLeftSection { // what just left goes by time, its project a tag
+		if split && !byTime(g.name) { // what finished goes by time, its project a tag
 			within := less
 			less = func(a, b *fleet.Agent) bool {
 				if c := cmpLower(titles[folderKey(a)], titles[folderKey(b)]); c != 0 {
@@ -2182,7 +2193,7 @@ func (m *Model) rebuild() {
 		m.lines = append(m.lines, listLine{kind: lineSection, title: g.name, meta: meta,
 			folded: fold, peek: strings.Join(names, ", ")})
 		project, tree := "\x00", ""
-		split := split && g.name != justLeftSection
+		split := split && !byTime(g.name)
 		for _, a := range g.agents {
 			m.order = append(m.order, a)
 			m.groupOf[a.Key] = g.name

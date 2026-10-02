@@ -23,6 +23,7 @@ import (
 	"github.com/0xdeafcafe/rush/internal/agent/event"
 	"github.com/0xdeafcafe/rush/internal/agent/tool"
 	"github.com/0xdeafcafe/rush/internal/cellw"
+	"github.com/0xdeafcafe/rush/internal/community"
 	"github.com/0xdeafcafe/rush/internal/convo"
 	"github.com/0xdeafcafe/rush/internal/fleet"
 	"github.com/0xdeafcafe/rush/internal/fswait"
@@ -1441,6 +1442,9 @@ type hostConn struct {
 	// selMoved asks the next draw to scroll the selection into view;
 	// rowRefs is what each drawn row of the pane belongs to, for clicks.
 	selMoved bool
+	pins     promptPins // the first and latest prompts, as pinned atop the conversation
+	brief    string     // what the session's start added to its agent's prompt, read once for briefFor
+	briefFor string
 	rowRefs  []string
 	// top is the row at the top of the window when scrolled up, so output
 	// arriving below (a replay, an agent at work) doesn't carry you down.
@@ -1733,7 +1737,7 @@ func (m *Model) syncHost() tea.Cmd {
 	m.gridPark()
 	m.dropHost()
 	m.hostOpening = a.Key
-	o := convo.Options{Width: m.conversationWidth(paneW - 3), Open: map[string]bool{}, Focused: m.paneFocus, Wide: m.hostedAlone()}
+	o := convo.Options{Width: m.conversationWidth(paneW - 3), Open: map[string]bool{}, Focused: m.paneFocus, Wide: m.hostedAlone(), NoRule: m.besideList()}
 	if fromFile {
 		if a.Rush {
 			return warmed(openSavedHost(a), o)
@@ -1859,11 +1863,18 @@ func (m *Model) onHostOpen(msg hostOpenMsg) tea.Cmd {
 	return m.host.readPre(m.warmOpts())
 }
 
+// besideList is whether the list sits left of the pane, its border just
+// left of the conversation.
+func (m *Model) besideList() bool {
+	l, _ := m.widths()
+	return l > 0
+}
+
 // warmOpts is how the pane draws a conversation, for one read in the
 // background to be drawn once there as warmed does.
 func (m *Model) warmOpts() convo.Options {
 	_, paneW, _ := m.layout()
-	return convo.Options{Width: m.conversationWidth(paneW - 3), Open: map[string]bool{}, Focused: m.paneFocus, Wide: m.hostedAlone()}
+	return convo.Options{Width: m.conversationWidth(paneW - 3), Open: map[string]bool{}, Focused: m.paneFocus, Wide: m.hostedAlone(), NoRule: m.besideList()}
 }
 
 func (m *Model) onHostLines(msg hostLinesMsg) tea.Cmd {
@@ -2026,7 +2037,28 @@ func (m *Model) rushPane(w, h int) []string {
 		c.minimap = conversationMap{}
 	}
 	o := convo.Options{Width: contentW, Now: paneNow(), Tick: m.tick, Open: c.open, View: c.looks, Verbose: c.verbose, Depth: c.depth, History: m.historyOf(c), HideActivity: true,
-		Selected: c.sel, Focused: m.paneFocus, Wide: m.hostedAlone()}
+		// Rows keep to their usual width while cards sit right of them.
+		Selected: c.sel, Focused: m.paneFocus, Wide: m.hostedAlone() && len(c.side) == 0, NoRule: m.besideList()}
+	if a := m.agentByKey(c.key); a != nil {
+		o.Compaction = a.Compaction
+	}
+	if by := c.sess.Info.Meta["spawnedBy"]; by != "" {
+		for _, a := range m.order {
+			if a.Rush && a.ID == by {
+				o.Parent = a.DisplayName
+				break
+			}
+		}
+	}
+	if id := c.sess.Info.ID; id != "" && c.briefFor != id {
+		cfg, _ := host.ReadConfig(id) // once a session: its config doesn't change
+		c.brief, c.briefFor = strings.TrimSpace(cfg.SystemPrompt), id
+	}
+	o.Hosted, o.Brief = c.sess.Info.ID != "", c.brief
+
+	if a := m.agentByKey(c.key); a != nil && !isRoomKey(c.key) {
+		o.Agent = community.Author{Name: a.DisplayName}.Username()
+	}
 	var body []convo.Line
 	// body is rows [base, base+len(body)) of total; in a conversation only
 	// the turns around what's on screen are drawn. transcript is the rows
@@ -2275,6 +2307,9 @@ func (m *Model) rushPane(w, h int) []string {
 		}
 		c.rowBody = append(c.rowBody, i)
 	}
+	if conv {
+		m.pinPrompts(c, s, out, len(head), start, end, contentW)
+	}
 	bodyBottom := m.paneTop + len(out)
 	c.shown, c.bodyTop, c.bodyRows, c.paneW, c.shownView = body, len(head), end-start, contentW, view
 	c.shownBase, c.shownTotal, c.shownIns, c.transcriptRows = base, total, ins, transcript
@@ -2500,7 +2535,7 @@ func (m *Model) paneHeader(a *fleet.Agent, c *hostConn, w int) []string {
 	right := m.barLine(barAgent, 0, x, hw-cellw.String(left1)-4)
 	row1 := spread(left1, right+" ", hw)
 	c.contextLabel = [2]int{}
-	if value := headerContext(c); value != "" {
+	if value := headerContext(c, a); value != "" {
 		plain, metric := ansi.Strip(row1), ansi.Strip(value)
 		if i := strings.LastIndex(plain, metric); i >= 0 && strings.Contains(ansi.Strip(right), metric) {
 			c.contextLabel = [2]int{cellw.String(plain[:i]), cellw.String(metric)}
@@ -3739,6 +3774,9 @@ func (m *Model) paneKey(k tea.KeyPressMsg, s string) tea.Cmd {
 // clickBox places the cursor where a click lands inside either input box,
 // and gives that box the keys. It reports whether the click was in one.
 func (m *Model) clickBox(x, y int) bool {
+	if m.inKind == inPrompt && m.shelfClick(x, y) {
+		return true
+	}
 	if h := m.chipUnder(x, y); h.box != 0 && m.openChip(h) {
 		return true
 	}
@@ -4221,6 +4259,10 @@ func (m *Model) clickRef(c *hostConn, ref string) {
 	}
 	if ref == "subback" {
 		m.closeSub(c)
+		return
+	}
+	if t, ok := strings.CutPrefix(ref, pinRefPrefix); ok {
+		c.sel, c.selMoved, c.scrollOnly = t, true, false // drawn again, the scroll brings it into view
 		return
 	}
 	if ref == c.sel || strings.HasPrefix(ref, "job:") || (len(ref) > 1 && ref[0] == 't' && ref[1] >= '0' && ref[1] <= '9') {

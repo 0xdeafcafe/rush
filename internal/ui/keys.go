@@ -165,6 +165,11 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.paneFocus && m.host != nil && m.mode == modeList && m.dialog == nil && s != "tab" {
 		return m.paneKey(k, s)
 	}
+	// ⌥1…9 take the shelf's setups for the next session, the Prompt's
+	// top border showing which.
+	if m.mode == modeList && m.dialog == nil && m.inKind == inPrompt && !m.sessionFocused() && m.shelfKey(s) {
+		return nil
+	}
 	// Renaming, tab and ↑↓ save the name and go on to rename the next
 	// agent, as in the Finder.
 	if m.inKind == inRename && m.mode == modeList && m.dialog == nil {

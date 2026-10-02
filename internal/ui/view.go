@@ -112,7 +112,7 @@ func (m *Model) headH() int {
 	if m.w < narrowHead || m.store.Config.HideLogo {
 		return 3
 	}
-	return clkH // the bottle keeps its top gap; its foot shares the pages row
+	return clkH - 1 // the bottle's foot shares the pages row
 }
 
 // topH is the rows above the body: the header and the row under it. Zen
@@ -147,10 +147,7 @@ const narrowHead = 60
 
 func (m *Model) header() (rows []string) {
 	defer func() {
-		row := 3
-		if m.w < narrowHead || m.store.Config.HideLogo {
-			row = 2
-		}
+		row := 2 // the tabs
 		if row < len(rows) {
 			m.headerPointerLines[0] = rows[row]
 		}
@@ -204,13 +201,17 @@ func (m *Model) header() (rows []string) {
 		right2 = dim("costing transcripts…   ") + right2
 	}
 
-	line := func(r, l, rt string) string {
-		body := "  " + r + gap + l
+	right := func(body, rt string) string {
 		gap := m.w - cellw.String(body) - cellw.String(rt) - 2
 		if gap < 2 {
 			return fit(body, m.w)
 		}
 		return body + strings.Repeat(" ", gap) + rt
+	}
+	line := func(r, l, rt string) string { return right("  "+r+gap+l, rt) }
+	// The top bar's third line sits right of the tabs.
+	withRight3 := func(tabs string) string {
+		return right(tabs, m.barLine(barTop, 2, x, m.w-cellw.String(tabs)-4))
 	}
 	// < > (or , .) go between the places; in a Session's box they're
 	// text, so it's ctrl+\\ there. The hint goes first when it won't fit.
@@ -220,7 +221,7 @@ func (m *Model) header() (rows []string) {
 	}
 	if m.store.Config.HideLogo {
 		strip := "  " + gap + strings.Join(m.tabs(), " ")
-		return []string{line(robot[1], left1, right1), line(robot[2], left2, right2), withTabHint(strip, places, "places", "", m.w)}
+		return []string{line(robot[1], left1, right1), line(robot[2], left2, right2), withRight3(withTabHint(strip, places, "places", "", m.w))}
 	}
 	// Keep the icon's original screen rows, while the text and everything
 	// below it move up. Its last row shares the pages row's unused left side.
@@ -240,10 +241,10 @@ func (m *Model) header() (rows []string) {
 				return f + strings.Repeat(" ", max(0, col-cellw.String(f))) + r
 			}
 			g = append(g, "", "", "")
-			return []string{"", at(line(robot[0], left1, ""), g[0]), at(line(robot[1], left2, ""), g[1]), at(tabs, g[2]), at(tail, g[3])}
+			return []string{at(line(robot[0], left1, ""), g[0]), at(line(robot[1], left2, ""), g[1]), at(tabs, g[2]), at(tail, g[3])}
 		}
 	}
-	return []string{"", line(robot[0], left1, right1), line(robot[1], left2, right2), tabs, tail}
+	return []string{line(robot[0], left1, right1), line(robot[1], left2, right2), withRight3(tabs), tail}
 }
 
 // slicesMap is f of each of xs.
@@ -1468,11 +1469,17 @@ func (m *Model) listLines(w, h int) []string {
 	var all, keys []string
 	var cont []bool // a stacked row's second line, which the list never starts on
 	selTop, selBottom := -1, -1
+	wash := "" // the ground of the agent row being drawn, when it wants you
 	emit := func(line, key string, sel bool) {
 		if m.broadcast[key] && line != "" {
 			line = paint(cGreen, "✓") + line[1:]
 		}
-		if sel {
+		if wash != "" && key != "" {
+			if sel && !m.broadcast[key] {
+				line = paint(cOrange, "▍") + line[1:]
+			}
+			line = wash + strings.ReplaceAll(fit(line, w), reset, reset+wash) + reset
+		} else if sel {
 			if selTop < 0 {
 				selTop = len(all)
 			}
@@ -1523,12 +1530,14 @@ func (m *Model) listLines(w, h int) []string {
 				tag = ""
 				continue
 			}
+			wash = m.rowWash(l.agent, sel)
 			emit(pad+m.agentLine(l.agent, rw, w, sel, nameCol-len(pad), two, tag), l.agent.Key, sel)
 			tag = ""
 			if two && (m.saysWhy(l.agent) || m.hasFilterMatch(l.agent)) {
 				emit(pad+m.agentSub(l.agent, rw), l.agent.Key, sel)
 				cont[len(cont)-1] = true
 			}
+			wash = ""
 		}
 	}
 	if len(m.order) == 0 {
@@ -1579,6 +1588,28 @@ func (m *Model) listLines(w, h int) []string {
 const tabOn = "\x1b[1;38;2;24;22;20;48;2;217;119;87m"
 
 var tabOff, hoverBG string
+
+// askBG and errBG wash a row that wants you: a question, or an error;
+// the Sel ones when it's the row picked.
+var askBG, askSelBG, errBG, errSelBG string
+
+// rowWash is the ground a row that wants you is drawn on, picked or not;
+// none for the rest.
+func (m *Model) rowWash(a *fleet.Agent, sel bool) string {
+	var bg, on string
+	switch {
+	case a.Halted():
+		bg, on = errBG, errSelBG
+	case a.YourTurn(m.snap.At) || a.JustFinished(m.snap.At):
+		return ""
+	case a.NeedsYou() || a.Waiting() || a.State == "blocked":
+		bg, on = askBG, askSelBG
+	}
+	if sel {
+		return on
+	}
+	return bg
+}
 
 func hoverLine(line string, w int) string {
 	line = fit(line, w)
@@ -1661,9 +1692,12 @@ func (m *Model) cardLines(a *fleet.Agent, w int) []string {
 
 	var cells []string
 	if p.Context > 0 {
-		win := agent.ContextWindow(agent.Kind(a.Kind), p.Model)
-		pct := float64(p.Context) / float64(win) * 100
-		cells = append(cells, dim("context ")+ctxBar(pct)+" "+paint(cText, fmt.Sprintf("%.0f%%", pct))+dim(" of "+tokens(win)))
+		f := ctxFill(a, int64(p.Context), agent.ContextWindow(agent.Kind(a.Kind), p.Model))
+		of := " of " + tokens(f.Window)
+		if f.Compacts() {
+			of += " auto-compact"
+		}
+		cells = append(cells, dim("context ")+ctxBar(f.Pct())+" "+paint(cText, fmt.Sprintf("%.0f%%", f.Pct()))+dim(of))
 	}
 	u := a.Spend.Usage
 	if a.Spend.Cost > 0 {
@@ -1860,12 +1894,12 @@ func (m *Model) agentSub(a *fleet.Agent, w int) string {
 		return "  " + faint("╰ ") + snip
 	}
 	summary, col, justDone := m.rowSummary(a)
-	text := paint(col, fit(summary, room))
+	text := paint(col, tidyFit(summary, room))
 	switch {
 	case justDone:
-		text = paint(cGreen, "just finished") + faint(" · ") + paint(col, fit(summary, room-16))
+		text = paint(cGreen, "just finished") + faint(" · ") + paint(col, tidyFit(summary, room-16))
 	case summary == "":
-		text = faint(fit(m.context(a), room))
+		text = faint(tidyFit(m.context(a), room))
 	}
 	if by := subLineFade(m.store.Config.SubLine); by > 0 {
 		text = fadeText(text, by)
@@ -1988,9 +2022,9 @@ func (m *Model) agentLine(a *fleet.Agent, w, listW int, sel bool, nameCol int, s
 			return strings.Repeat(" ", wTok)
 		}
 		v := right1(tokens(a.Spend.Context), wTok)
-		win := agent.ContextWindow(agent.Kind(a.Kind), a.Spend.Model)
+		f := ctxFill(a, a.Spend.Context, agent.ContextWindow(agent.Kind(a.Kind), a.Spend.Model))
 		switch {
-		case win > 0 && float64(a.Spend.Context)/float64(win) >= 0.8:
+		case f.Window > 0 && f.Pct() >= 80:
 			return paint(cYellow, v)
 		case active:
 			return dim(v)
@@ -2088,8 +2122,8 @@ func (m *Model) agentLine(a *fleet.Agent, w, listW int, sel bool, nameCol int, s
 	if tag != "" { // its worktree, which has no heading of its own
 		left += "  " + tag
 	}
-	if p := m.projTitles[folderKey(a)]; p != "" && m.groupOf[a.Key] == justLeftSection {
-		left += "  " + faint(p) // Just left goes by time, without project headings
+	if p := m.projTitles[folderKey(a)]; p != "" && byTime(m.groupOf[a.Key]) {
+		left += "  " + faint(p) // what finished goes by time, without project headings
 	}
 	if withSummary {
 		left = fit(left, nameCol)
@@ -2328,7 +2362,7 @@ func (m *Model) badges(a *fleet.Agent, full bool) string {
 		// Always name the harness; no provider is an implicit default.
 		parts = append(parts, b)
 	}
-	headed := len(a.PRs) > 0 && m.store != nil && m.splitProjects() && m.groupOf[a.Key] != justLeftSection // its heading names its PR
+	headed := len(a.PRs) > 0 && m.store != nil && m.splitProjects() && !byTime(m.groupOf[a.Key]) // its heading names its PR
 	for i, pr := range a.PRs {
 		if headed {
 			break
@@ -2410,6 +2444,7 @@ func (m *Model) promptLines(w int) []string {
 	text := string(m.input)
 	b := m.promptBoxAt(w).scrolled()
 	m.promptTop = b.top
+	m.shelfHits = m.shelfHits[:0]
 	// An empty box with nothing asked of it shows no cursor: the list has
 	// the keys until you type, rename, or reply.
 	b.idle = len(m.input) == 0 && m.inKind == inPrompt
@@ -2437,9 +2472,16 @@ func (m *Model) promptLines(w int) []string {
 		dir := m.startDir()
 		b.topL = dim("new agent in ") + m.dirLabel(dir)
 		b.holder = "describe a task"
-		// What it starts as, so a model or profile is never a surprise.
-		// The border names things; the keys to change them are below.
-		b.topR = m.startWith(dir, false)
+		// What it starts as, so a model or profile is never a surprise,
+		// beside the others it could: ⌥1…9 or a click takes one.
+		room := w - cellw.String(b.topL) - 10
+		line, hits := m.shelfLine(dir, room)
+		b.topR = line
+		if x0 := w - 3 - cellw.String(line); cellw.String(line) <= room {
+			for _, h := range hits {
+				m.shelfHits = append(m.shelfHits, shelfHit{x0 + h.x0, x0 + h.x1, h.o})
+			}
+		}
 	}
 	if m.sessionFocused() {
 		// The Session has the keys; this box waits, and says how back.
@@ -2650,9 +2692,8 @@ func (m *Model) previewLines(w, h int) []string {
 	u := a.Spend.Usage
 	tail = append(tail, "", section("Numbers"))
 	if p.Context > 0 {
-		win := agent.ContextWindow(agent.Kind(a.Kind), p.Model)
-		pct := float64(p.Context) / float64(win) * 100
-		tail = append(tail, dim(fit("context", 10))+ctxBar(pct)+" "+paint(cText, fmt.Sprintf("%.0f%%", pct))+dim(fmt.Sprintf("  %s of %s tokens", tokens(p.Context), tokens(win))))
+		f := ctxFill(a, int64(p.Context), agent.ContextWindow(agent.Kind(a.Kind), p.Model))
+		tail = append(tail, dim(fit("context", 10))+ctxBar(f.Pct())+" "+paint(cText, fmt.Sprintf("%.0f%%", f.Pct()))+dim("  "+f.Of(tokens)))
 	}
 	tail = append(tail, dim(fit("spent", 10))+paint(cText+bold, money(a.Spend.Cost))+dim(fmt.Sprintf("  in %s · cache read %s · written %s · out %s", tokens(u.Input), tokens(u.CacheRead), tokens(u.CacheWrite5m+u.CacheWrite1h), tokens(u.Output))))
 	tail = append(tail, dim(fit("time", 10))+paint(cText, dur(a.Elapsed(now)))+dim(" since "+a.CreatedAt.Local().Format("Mon 15:04")))
@@ -2865,4 +2906,19 @@ func (m *Model) helpBody() []string {
 		body = append(body, wrap(line, width)...)
 	}
 	return body
+}
+
+// ctxFill is used tokens of a's context against win, its model's window,
+// or the smaller one its agent compacts within.
+func ctxFill(a *fleet.Agent, used, win int64) agent.Fill {
+	var c agent.Compaction
+	if a != nil {
+		c = a.Compaction
+	}
+	return agent.FillOf(used, win, c)
+}
+
+// ctxLine is a context row's value: its bar, percentage and what fills it.
+func ctxLine(f agent.Fill) string {
+	return ctxBar(f.Pct()) + " " + paint(cSub, fmt.Sprintf("%.0f%%", f.Pct())) + dim(" · "+f.Of(tokens))
 }
