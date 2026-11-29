@@ -77,6 +77,9 @@ pub fn ask_done(name: &str) -> String {
 pub struct Nudged {
     told: HashSet<String>,
     checking: bool,
+    /// The saved list has been read (nudged-subs.json): a run is told of
+    /// once ever, across restarts of rush.
+    loaded: bool,
 }
 
 /// How telling a session of one quiet run went.
@@ -97,8 +100,8 @@ fn told_key(key: &str, run: &str) -> String {
 }
 
 /// Tells each rush session at work whose subagent run has newly gone
-/// quiet for STUCK_SUB_AFTER to look at it, once per run
-/// (nudgeStuckSubs). Only the rush that leads, as Go's skips following:
+/// quiet for STUCK_SUB_AFTER to look at it, once per run,
+/// ever (nudgeStuckSubs). Only the rush that leads, as Go's skips following:
 /// two rushes would tell it twice. Whether a quiet run is still in a
 /// tool, and whose call started it, is read from transcripts, off the UI
 /// thread.
@@ -110,6 +113,12 @@ pub fn nudge_stuck_subs(m: &mut Model) {
         return;
     };
     let now = m.now;
+    if !m.kept::<Nudged>().loaded {
+        let saved = rush_state::nudged::load(&rush_state::nudged::path());
+        let n = m.kept::<Nudged>();
+        n.told.extend(saved);
+        n.loaded = true;
+    }
     let told = m.kept.peek::<Nudged>().map(|n| &n.told);
     let mut ask: Vec<Agent> = Vec::new();
     for a in &m.agents {
@@ -163,6 +172,10 @@ pub fn nudge_stuck_subs(m: &mut Model) {
             for (k, _) in &out {
                 n.told.insert(k.clone());
             }
+            rush_state::nudged::save(
+                &rush_state::nudged::path(),
+                &n.told.iter().cloned().collect(),
+            );
             for (_, t) in out {
                 match t {
                     Told::Yes { name, moved } => m.news(&nudge_done(&name, moved), ""),

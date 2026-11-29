@@ -132,6 +132,9 @@ struct RunMeta {
     depth: i64,
     agent_type: String,
     description: String,
+    /// The meta file says the run finished (Claude Code writes it as the
+    /// run ends, after the file was first read).
+    finished: bool,
     /// When the run's transcript was last written, as last looked;
     /// run_seen is whether it has been.
     run_mod: Ms,
@@ -312,7 +315,7 @@ impl SubagentRuns {
             }
             // A meta file is written once, as its run starts: one read
             // whole isn't looked at again.
-            if !m.read || m.tool_use.is_empty() {
+            if !m.read || m.tool_use.is_empty() || !m.finished {
                 let p = dir.join(format!("agent-{}.meta.json", m.id));
                 let Ok(fi) = std::fs::metadata(&p) else {
                     continue;
@@ -322,6 +325,7 @@ impl SubagentRuns {
                     (m.modified, m.size, m.read) = (fmod, fi.len(), true);
                     (m.tool_use, m.depth) = (String::new(), 1);
                     (m.agent_type, m.description) = (String::new(), String::new());
+                    m.finished = false;
                     if let Some(v) = std::fs::read(&p)
                         .ok()
                         .and_then(|b| serde_json::from_slice::<Meta>(&b).ok())
@@ -330,6 +334,7 @@ impl SubagentRuns {
                         m.depth = v.depth.max(1);
                         m.agent_type = v.agent_type;
                         m.description = v.description;
+                        m.finished = v.finished;
                     }
                 }
             }
@@ -343,6 +348,7 @@ impl SubagentRuns {
                 born_ns: m.modified.map(ns_of).unwrap_or(0),
                 path: run_path.to_string_lossy().into_owned(),
                 mod_time: m.run_mod,
+                finished: m.finished,
             });
         }
         (out, unread)
@@ -646,7 +652,8 @@ impl SubagentRuns {
         self.read_for(path, &runs);
         self.running.clear();
         for x in runs {
-            if !self.going(&x.id, &x.tool_use_id, x.mod_time, now).0 {
+            // A run its meta says finished is never working again.
+            if x.finished || !self.going(&x.id, &x.tool_use_id, x.mod_time, now).0 {
                 continue;
             }
             if x.depth <= 1 {
@@ -785,6 +792,8 @@ struct Meta {
     agent_type: String,
     #[serde(deserialize_with = "nd")]
     description: String,
+    #[serde(deserialize_with = "nd")]
+    finished: bool,
 }
 
 /// The agent-*.meta.json files in dir, by name.
@@ -1314,6 +1323,31 @@ mod tests {
         assert!(r.clone_state().cut(ms(last)), "a copy forgets the restart");
         r.since = ms(last) - 60_000;
         assert_eq!(r.stats(&m, now()).direct, 1, "written since the restart");
+    }
+
+    /// Claude Code writes `"finished":true` into a run's meta as it ends,
+    /// after rush first read it: the run is never a running tile again,
+    /// however recently its transcript was written.
+    #[test]
+    fn a_run_its_meta_says_finished_isnt_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("s.jsonl");
+        let subs = dir.path().join("s/subagents");
+        fs::create_dir_all(&subs).unwrap();
+        let meta = subs.join("agent-a1.meta.json");
+        fs::write(&meta, r#"{"toolUseId":"t1"}"#).unwrap();
+        fs::write(subs.join("agent-a1.jsonl"), "{}\n").unwrap();
+        fs::write(&main, r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{}}]}}"#.to_string() + "\n").unwrap();
+        let m = main.to_string_lossy();
+        let mut r = SubagentRuns::new();
+        assert_eq!(r.stats(&m, now()).direct, 1, "working");
+        fs::write(&meta, r#"{"toolUseId":"t1","finished":true}"#).unwrap();
+        set_mtime(&meta, SystemTime::now() + Duration::from_secs(5));
+        r.listed = 0;
+        r.dir_mod = None;
+        let st = r.stats(&m, now());
+        assert_eq!((st.direct, st.spawned), (0, 1), "finished");
+        assert!(r.running().is_empty());
     }
 
     /// A run's start is its meta file's time to the nanosecond, as Go's

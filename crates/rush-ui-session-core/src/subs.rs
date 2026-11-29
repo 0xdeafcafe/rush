@@ -1240,6 +1240,7 @@ fn sub_runs(subs: &[Subagent]) -> Vec<SubagentRun> {
             kind: sa.typ.clone(),
             description: sa.description.clone(),
             path: sa.path.clone(),
+            finished: false,
         })
         .collect()
 }

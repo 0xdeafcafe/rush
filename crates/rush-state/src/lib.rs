@@ -23,6 +23,7 @@ pub mod health;
 pub mod instances;
 pub mod json;
 pub mod lastview;
+pub mod nudged;
 pub mod profiles;
 pub mod ranversion;
 pub mod scratch;

@@ -928,6 +928,9 @@ pub struct SubagentRun {
     pub description: String,
     /// Its own transcript.
     pub path: String,
+    /// Its meta file says it finished (`"finished":true`): never a running
+    /// run, whatever it wrote since.
+    pub finished: bool,
 }
 
 /// How many subagents a session may run at once, by the machine: they wait
