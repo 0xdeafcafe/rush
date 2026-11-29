@@ -233,6 +233,13 @@ mod nudges {
     }
 
     fn rush(a: Agent) -> (Model, Arc<Fake>) {
+        // rush's folder, where the runs told of are kept: beside the
+        // session's transcript, so a second rush on it is a restart.
+        let home = Path::new(&a.job.transcript_path)
+            .parent()
+            .unwrap()
+            .join("rush-home");
+        rush_state::set_thread_dir(Some(home));
         let mut m = model_of(vec![a], 120, 40);
         m.follows = false;
         let f = Fake::new();
@@ -264,6 +271,19 @@ mod nudges {
         assert_eq!(last_said(&m), nudge_done("ann", true));
         nudge_stuck_subs(&mut m);
         assert_eq!(f.ops().len(), 2, "told twice");
+    }
+
+    // A restart of rush (a new model on the same folder) doesn't tell the
+    // session of a run it was already told of.
+    #[test]
+    fn a_restart_doesnt_nudge_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, f) = rush(session(d.path(), 6 * MIN));
+        nudge_stuck_subs(&mut m);
+        assert_eq!(f.ops().len(), 2, "told once");
+        let (mut m2, f2) = rush(session(d.path(), 7 * MIN));
+        nudge_stuck_subs(&mut m2);
+        assert!(f2.ops().is_empty(), "told again after a restart");
     }
 
     // The background move failed: the session is told without the claim

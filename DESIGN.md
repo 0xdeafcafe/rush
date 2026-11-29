@@ -2193,6 +2193,12 @@ so `leads()` is neither. What only the rush that leads does:
   of its own the session still runs (its result names the task, the
   host's `Info.background` has it) waits 30 minutes, as one in a tool;
   and "rush moved it to the background" is said only when the host did.
+  A run is told of once ever: the told runs are kept in
+  `nudged-subs.json` (`rush_state::nudged`), so a restart or another
+  rush doesn't tell the session again (each nudge wakes it and re-sends
+  its whole context). A run whose meta file says `"finished":true`
+  (read again while it isn't, as Claude Code writes it as the run ends)
+  is never a running tile (`SubagentRuns::stats`), so never told.
 
 Go's other leading jobs (moving pending sessions, putting idle agents to
 sleep) aren't ported, so nothing more is gated. A key or command you
