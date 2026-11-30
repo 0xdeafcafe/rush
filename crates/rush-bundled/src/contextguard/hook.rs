@@ -193,8 +193,13 @@ pub fn step(input: &[u8], env: &Env) -> Option<Answer> {
                 return None;
             }
             let to = text(&inp.tool_input, "to");
-            let tokens = subagent_context(&inp.transcript_path, to)?;
+            let (file, tokens) = subagent_context(&inp.transcript_path, to)?;
             let r = rules::lane(env.rules, to, tokens)?;
+            let mut names = vec![to.to_string(), subagent_id(&file)];
+            names.extend(subagent_name(&inp.transcript_path, &file));
+            if user_named(&inp.transcript_path, &names) {
+                return Some(allowed(r, &inp, json!({"to": to, "tokens": tokens})));
+            }
             Some(deny(r, &inp, json!({"to": to, "tokens": tokens})))
         }
         ("PreToolUse" | "", AGENT_SEND) => {
@@ -208,6 +213,9 @@ pub fn step(input: &[u8], env: &Env) -> Option<Answer> {
                 if name.is_empty() { id } else { name.as_str() },
                 tokens,
             )?;
+            if user_named(&inp.transcript_path, &[id.to_string(), name]) {
+                return Some(allowed(r, &inp, json!({"to": id, "tokens": tokens})));
+            }
             Some(deny(r, &inp, json!({"to": id, "tokens": tokens})))
         }
         ("PreToolUse" | "", "Agent" | "Task") => agent_pre(&inp, env),
@@ -568,10 +576,10 @@ fn agent_type(claude_dir: Option<&Path>, cwd: &str, t: &str) -> AgentType {
     }
 }
 
-/// How many tokens the subagent to (its agent id, or the name its Agent
-/// call gave it) of the session whose transcript is main last sent; None
-/// when that can't be found.
-fn subagent_context(main: &str, to: &str) -> Option<u64> {
+/// The transcript file and the tokens the subagent to (its agent id, or
+/// the name its Agent call gave it) of the session whose transcript is main
+/// last sent; None when that can't be found.
+fn subagent_context(main: &str, to: &str) -> Option<(PathBuf, u64)> {
     if main.is_empty() || to.is_empty() || to.contains(['/', '\\']) {
         return None;
     }
@@ -593,7 +601,35 @@ fn subagent_context(main: &str, to: &str) -> Option<u64> {
         let name = ent.file_name().to_string_lossy().into_owned();
         file = dir.join(name.strip_suffix(".meta.json")?.to_string() + ".jsonl");
     }
-    rules::context_tokens(&tail_of(&file, TRANSCRIPT_TAIL)?)
+    let tokens = rules::context_tokens(&tail_of(&file, TRANSCRIPT_TAIL)?)?;
+    Some((file, tokens))
+}
+
+/// The agent id of a subagent's transcript file.
+fn subagent_id(file: &Path) -> String {
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let stem = stem.unwrap_or_default();
+    stem.strip_prefix("agent-").unwrap_or(&stem).to_string()
+}
+
+/// The name the Agent call that started a subagent gave it, if it gave one.
+fn subagent_name(main: &str, file: &Path) -> Option<String> {
+    let meta = file.with_extension("meta.json");
+    let m: Value = serde_json::from_slice(&fs::read(meta).ok()?).ok()?;
+    let call = m["toolUseId"].as_str()?;
+    rules::call_name(&tail_of(Path::new(main), NAMED_IN)?, call)
+}
+
+/// Whether the newest real user message in the main transcript's tail
+/// names any of names (empty ones don't count).
+fn user_named(main: &str, names: &[String]) -> bool {
+    if main.is_empty() {
+        return false;
+    }
+    let Some(tail) = tail_of(Path::new(main), TRANSCRIPT_TAIL) else {
+        return false;
+    };
+    rules::user_named(&tail, names)
 }
 
 /// The name and context tokens of the rush session id, as its host last
@@ -648,6 +684,27 @@ fn deny(r: Refusal, inp: &Input, extra: Value) -> Answer {
             "permissionDecisionReason": r.why,
         }}),
         kind: "hook-denied",
+        fields,
+    }
+}
+
+/// A refusal the user's own words lifted, as the hook lets the call through
+/// and as rush logs it.
+fn allowed(r: Refusal, inp: &Input, extra: Value) -> Answer {
+    let mut fields = Map::new();
+    fields.insert("why".into(), Value::String("the user asked for it".into()));
+    fields.insert("rule".into(), Value::String(r.rule.into()));
+    fields.insert("tool".into(), Value::String(inp.tool_name.clone()));
+    fields.insert("tool_use_id".into(), Value::String(inp.tool_use_id.clone()));
+    if !inp.agent_id.is_empty() {
+        fields.insert("agent".into(), Value::String(inp.agent_id.clone()));
+    }
+    if let Value::Object(m) = extra {
+        fields.extend(m);
+    }
+    Answer {
+        out: json!({"hookSpecificOutput": {"hookEventName": "PreToolUse"}}),
+        kind: "hook-allowed",
         fields,
     }
 }
@@ -1259,6 +1316,119 @@ mod tests {
         assert_eq!(agent_send("c0ffee02"), None);
         assert_eq!(agent_send("nobody"), None);
         assert_eq!(agent_send("../x"), None);
+    }
+
+    #[test]
+    fn lane_cap_lets_the_users_ask_through() {
+        let t = setup(Rules::ALL);
+        let main = t.work.join("s1.jsonl");
+        let subs = t.work.join("s1").join("subagents");
+        fs::create_dir_all(&subs).unwrap();
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_big","name":"Agent","input":{"name":"lane-big","prompt":"go"}}]}}"#;
+        fs::write(
+            subs.join("agent-abig.jsonl"),
+            [request(10), request(180_400)].join("\n"),
+        )
+        .unwrap();
+        fs::write(
+            subs.join("agent-abig.meta.json"),
+            r#"{"toolUseId":"toolu_big"}"#,
+        )
+        .unwrap();
+        let user = |text: &str| {
+            json!({"type":"user","message":{"role":"user","content":text}}).to_string()
+        };
+        let blocks = |text: &str| {
+            json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":text}]}})
+                .to_string()
+        };
+        let result = json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"x","content":"ok"}]}})
+        .to_string();
+        let mid = |text: &str| {
+            json!({"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"x","content":
+                    format!("ok\n\nThe user sent a new message while you were working:\n{text}")}]}})
+            .to_string()
+        };
+        let reply = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"abig lane-big"}]}}"#;
+        // The transcript's lines, the target, whether the user's ask lets it through.
+        let cases: Vec<(Vec<String>, &str, bool)> = vec![
+            (vec![user("send abig: restore")], "abig", true),
+            (vec![blocks("tell lane-big to restore")], "abig", true),
+            (vec![blocks("tell lane-big to restore")], "lane-big", true),
+            (vec![user("send abig: restore")], "lane-big", true),
+            (
+                vec![user("send abig: restore"), reply.into(), result.clone()],
+                "abig",
+                true,
+            ),
+            (
+                vec![user("hello"), reply.into(), mid("send abig now")],
+                "abig",
+                true,
+            ),
+            (vec![user("hello")], "abig", false),
+            (
+                vec![user("hello"), reply.into(), result.clone()],
+                "lane-big",
+                false,
+            ),
+            (
+                vec![user("send abig: restore"), reply.into(), user("thanks")],
+                "abig",
+                false,
+            ),
+            (
+                vec![user("send abig: restore"), reply.into(), mid("carry on")],
+                "abig",
+                false,
+            ),
+            (vec![], "abig", false),
+        ];
+        for (lines, to, want) in cases {
+            let mut all = vec![call.to_string()];
+            all.extend(lines.clone());
+            fs::write(&main, all.join("\n") + "\n").unwrap();
+            let a = hook(
+                &t,
+                json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "SendMessage",
+                       "transcript_path": main, "tool_use_id": "toolu_s", "tool_input": {"to": to, "message": "restore"}}),
+            )
+            .unwrap();
+            if want {
+                assert_eq!(a.kind, "hook-allowed", "{to}: {lines:?}");
+                assert_eq!(a.fields["rule"], "lane-cap");
+                assert_eq!(a.fields["why"], "the user asked for it");
+                assert_eq!(a.out["hookSpecificOutput"].get("permissionDecision"), None);
+            } else {
+                assert_eq!(a.kind, "hook-denied", "{to}: {lines:?}");
+            }
+        }
+
+        // rush's own agent, by id or name.
+        let d = t.env.dir.join("sessions").join("c0ffee01");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            d.join("info.json"),
+            json!({"name": "render lane", "contextTokens": 210_000}).to_string(),
+        )
+        .unwrap();
+        let cases = [
+            ("restore c0ffee01", "hook-allowed"),
+            ("restore the render lane", "hook-allowed"),
+            ("restore something", "hook-denied"),
+        ];
+        for (said, kind) in cases {
+            fs::write(&main, user(said) + "\n").unwrap();
+            let a = hook(
+                &t,
+                json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": AGENT_SEND,
+                       "transcript_path": main, "tool_use_id": "toolu_a", "tool_input": {"id": "c0ffee01", "prompt": "restore"}}),
+            )
+            .unwrap();
+            assert_eq!(a.kind, kind, "{said}");
+        }
     }
 
     #[test]

@@ -5091,6 +5091,16 @@ transcript (`rules::context_tokens`). A rush agent's are its host's
 `name`. One that can't be found is let through. Logged as `hook-denied`
 with `to` and `tokens`.
 
+The user's own ask passes. When the newest real user message in the main
+transcript's last 4 MB (a `"type":"user"` line that isn't a tool result, or
+the text a tool result carries after "The user sent a new message while you
+were working:") contains the target's agent id or the name its Agent call
+gave it (either one, whichever `to` was), or for `agent_send` the rush
+agent's id or name, the send goes through. Older user messages don't
+count. Logged as `hook-allowed` with `rule` `lane-cap`, `why` `the user
+asked for it`, `to` and `tokens`; the answer carries no permission
+decision. (`rules::user_named`, `hook::user_named`.)
+
 **7. Subagents that name no model** (`agent-model`). An Agent (or Task)
 call with no `model`, of a type that would run on the session's model, is
 given `model: "sonnet"`: PreToolUse answers `permissionDecision: allow`

@@ -758,6 +758,92 @@ pub fn call_named(transcript: &str, name: &str) -> Option<String> {
     None
 }
 
+/// The name the Agent call with tool_use id call gave its run; None when
+/// it gave none.
+pub fn call_name(transcript: &str, call: &str) -> Option<String> {
+    let quoted = serde_json::to_string(call).ok()?;
+    for line in transcript.lines().rev() {
+        if !line.contains("\"tool_use\"") || !line.contains(&quoted) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        for b in v["message"]["content"].as_array().into_iter().flatten() {
+            if b["type"] == "tool_use"
+                && b["id"] == call
+                && let Some(n) = b["input"]["name"].as_str().filter(|n| !n.is_empty())
+            {
+                return Some(n.to_string());
+            }
+        }
+    }
+    None
+}
+
+const MID_TURN: &str = "The user sent a new message while you were working:";
+
+/// What a transcript line says as the user, if it is a real user message:
+/// its text, or what a tool result carries after Claude Code's "The user
+/// sent a new message while you were working:". A plain tool result is not.
+fn user_text(v: &serde_json::Value) -> Option<String> {
+    if v["type"] != "user" {
+        return None;
+    }
+    let mut out = String::new();
+    let mut add = |s: &str| {
+        out.push_str(s);
+        out.push('\n');
+    };
+    match &v["message"]["content"] {
+        serde_json::Value::String(s) => add(s),
+        serde_json::Value::Array(blocks) => {
+            for b in blocks {
+                if b["type"] == "text" {
+                    add(b["text"].as_str().unwrap_or(""));
+                } else if b["type"] == "tool_result" {
+                    let mut text = String::new();
+                    match &b["content"] {
+                        serde_json::Value::String(s) => text.push_str(s),
+                        serde_json::Value::Array(inner) => {
+                            for i in inner {
+                                text.push_str(i["text"].as_str().unwrap_or(""));
+                                text.push('\n');
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let Some((_, said)) = text.split_once(MID_TURN) {
+                        add(said);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    (!out.trim().is_empty()).then_some(out)
+}
+
+/// Whether the newest real user message in a transcript's tail names any
+/// of names (an agent id or a run name; empty ones don't count). Older
+/// messages don't count; a first line cut short is passed over.
+pub fn user_named(transcript: &str, names: &[String]) -> bool {
+    for line in transcript.lines().rev() {
+        if !line.contains("\"user\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let Some(t) = user_text(&v) {
+            return names
+                .iter()
+                .any(|n| !n.is_empty() && t.contains(n.as_str()));
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
