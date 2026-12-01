@@ -1,6 +1,6 @@
 {
  "commit": "9bc645ab99785207dabc443d3ad54adde7ae6025",
- "at": "2026-11-30T05:00:43Z",
+ "at": "2026-12-01T05:06:23Z",
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
@@ -705,7 +705,6 @@
  },
  "flagged": [
   "binary: rush, release",
-  "menubar feed: footprint",
   "open last 2 MB: allocations made",
   "open whole file, fetch+apply: allocations made",
   "open whole file: allocations made",
