@@ -157,12 +157,19 @@ fn access_token(raw: &[u8]) -> Result<String, OauthError> {
     Ok(c.oauth.token)
 }
 
+/// Who rush asks as: Claude Code's CLI, whose sign-ins it uses. Anthropic
+/// says what limit resets an account has earned only to the clients that
+/// can spend them, and tells them apart by these (2.1.332's cd()).
+const CLIENT: &str = "claude-cli/2.1.332 (external, cli)";
+
 fn oauth_get(base: &str, what: &str, token: &str) -> Result<ureq::http::Response<ureq::Body>, ()> {
     agent(Duration::from_secs(15))
         .get(&format!("{base}{what}"))
         .header("Authorization", &format!("Bearer {token}"))
         .header("Accept", "application/json")
         .header("anthropic-beta", "oauth-2025-04-20")
+        .header("x-app", "cli")
+        .header("User-Agent", CLIENT)
         .call()
         .map_err(|_| ())
 }
@@ -334,11 +341,23 @@ struct Grant {
     paused: bool,
     #[serde(deserialize_with = "nd")]
     usable_now: bool,
-    #[serde(rename = "type", deserialize_with = "nd")]
-    kind: String,
+    /// The limits it refills, by Anthropic's names.
+    #[serde(deserialize_with = "nd")]
+    clears: Vec<String>,
+    /// How much of each limit is used now: what a reset gives back.
+    #[serde(deserialize_with = "nd")]
+    percent_used: BTreeMap<String, f64>,
+    /// A Fable reset: it gives back to the weekly limit only what Fable
+    /// used of it this week (its clears name Fable's share,
+    /// seven_day_overage_included).
+    #[serde(deserialize_with = "nd")]
+    gives_back_weekly: bool,
     #[serde(deserialize_with = "nd")]
     unavailable_reason: String,
 }
+
+/// Fable's share of the weekly limit, as the usage endpoint names it.
+const FABLE_SHARE: &str = "seven_day_overage_included";
 
 impl Grant {
     /// Whether it still has a reset to give: one paused, or ended, hasn't.
@@ -351,26 +370,58 @@ impl Grant {
             }
     }
 
-    /// What its resets reset, and why they can't be used now when not.
+    /// What a reset gives back, with how much when Anthropic says, and
+    /// why it can't be used now when not: "gives back the 49% of the
+    /// weekly Fable used", "refills the weekly limit, 100% used". Claude
+    /// Code's kind of a grant (2.1.332's ct()) puts Fable's first: its
+    /// type says "full".
     fn about(&self) -> String {
-        let what = match self.kind.as_str() {
-            "session" => "resets the 5-hour limit",
-            "weekly" => "resets the weekly limit",
-            "full" => "resets the 5-hour and weekly limits",
-            _ => "",
-        };
+        let pct = |id: &str| self.percent_used.get(id).copied();
+        let mut parts = Vec::new();
+        if self.gives_back_weekly {
+            parts.push(match pct(FABLE_SHARE) {
+                Some(p) => format!("gives back the {} of the weekly Fable used", percent(p)),
+                None => "gives back what Fable used of the weekly".into(),
+            });
+        } else {
+            let mut refills = Vec::new();
+            for (id, name) in [
+                ("five_hour", "5-hour"),
+                ("seven_day", "weekly"),
+                ("seven_day_opus", "Opus weekly"),
+                ("seven_day_sonnet", "Sonnet weekly"),
+            ] {
+                if !self.clears.iter().any(|c| c == id) {
+                    continue;
+                }
+                refills.push(match pct(id) {
+                    Some(p) => format!("{name}, {} used", percent(p)),
+                    None => name.to_string(),
+                });
+            }
+            if !refills.is_empty() {
+                parts.push(format!("refills the {}", refills.join(" and ")));
+            }
+        }
         let why = match self.unavailable_reason.as_str() {
             "cooldown" => "cooling down",
             "blocked_five_hour" => "not while the 5-hour limit holds",
             "blocked_seven_day" => "not while the weekly limit holds",
+            "blocked_opus" => "not while the Opus limit holds",
+            "blocked_sonnet" => "not while the Sonnet limit holds",
+            "blocked_other" => "not while another limit holds",
             _ => "",
         };
-        [what, why]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
+        if !why.is_empty() {
+            parts.push(why.to_string());
+        }
+        parts.join(" · ")
     }
+}
+
+/// 49 as "49%", 12.5 as "13%".
+fn percent(p: f64) -> String {
+    format!("{}%", p.round() as i64)
 }
 
 impl ResetStatus {
@@ -464,6 +515,8 @@ pub(crate) fn use_reset_at(
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .header("anthropic-beta", "oauth-2025-04-20")
+        .header("x-app", "cli")
+        .header("User-Agent", CLIENT)
         .send(
             &json!({
                 "program": RESET_PROGRAM,
@@ -1318,21 +1371,28 @@ pub(crate) mod tests {
             200,
             r#"{"five_hour":null,"seven_day":{"utilization":90,"resets_at":"2099-11-01T15:00:00Z"},
                "cedar_ember":{"eligible":true,"next_grant_id":"g1","grants":[
-                 {"id":"g1","label":"Thanks for being early","resets_total":3,"resets_left":2,"ends_at":"2099-12-01T00:00:00Z","type":"weekly","usable_now":true},
-                 {"id":"g2","label":"","resets_left":1,"ends_at":null,"type":"session","unavailable_reason":"cooldown"},
+                 {"id":"g1","label":"One full limit reset","resets_left":2,"ends_at":"2099-12-01T00:00:00Z","type":"weekly","usable_now":true,
+                  "clears":["seven_day","seven_day_overage_included"],"percent_used":{"seven_day":100,"seven_day_overage_included":49}},
+                 {"id":"g2","label":"","resets_left":1,"ends_at":null,"type":"session","clears":["five_hour"],"unavailable_reason":"cooldown"},
+                 {"id":"fable","label":"One Fable reset","resets_left":1,"type":"full","gives_back_weekly":true,
+                  "clears":["seven_day_overage_included"],"percent_used":{"seven_day_overage_included":48.6,"seven_day":100},"blocking":[]},
                  {"id":"g3","label":"paused","resets_left":4,"paused":true},
                  {"id":"g4","label":"ended","resets_left":1,"ends_at":"2001-01-01T00:00:00Z"},
                  {"id":"g5","label":"spent","resets_left":0}]}}"#,
-            |first, _, _| {
+            |first, head, _| {
                 assert!(
                     first.starts_with("GET /usage?cedar_ember=1&skip_spend=1 "),
                     "{first}"
-                )
+                );
+                assert!(
+                    head.to_lowercase().contains("x-app: cli") && head.contains("claude-cli/"),
+                    "{head}"
+                );
             },
         );
         let u = fetch_usage_with_at(&url, cred.as_bytes()).unwrap();
         let rs = u.resets.clone().expect("resets");
-        assert_eq!(rs.available, 3);
+        assert_eq!(rs.available, 4);
         let got: Vec<(&str, &str, &str)> = rs
             .credits
             .iter()
@@ -1341,11 +1401,16 @@ pub(crate) mod tests {
         assert_eq!(
             got,
             [
-                ("g1", "Thanks for being early ×2", "resets the weekly limit"),
                 (
-                    "g2",
-                    "a limit reset",
-                    "resets the 5-hour limit · cooling down"
+                    "g1",
+                    "One full limit reset ×2",
+                    "refills the weekly, 100% used"
+                ),
+                ("g2", "a limit reset", "refills the 5-hour · cooling down"),
+                (
+                    "fable",
+                    "One Fable reset",
+                    "gives back the 49% of the weekly Fable used"
                 ),
             ]
         );
@@ -1399,6 +1464,11 @@ pub(crate) mod tests {
                     "{first}"
                 );
                 assert!(head.contains("Bearer fake-spend-token"), "{head}");
+                // Anthropic offers resets only to Claude Code's own client.
+                assert!(
+                    head.to_lowercase().contains("x-app: cli") && head.contains("claude-cli/"),
+                    "{head}"
+                );
                 let v: serde_json::Value = serde_json::from_slice(b).unwrap();
                 assert_eq!(v["program"], "cedar_ember");
                 assert_eq!(v["grant_id"], "g1");
