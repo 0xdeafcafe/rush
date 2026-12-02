@@ -243,6 +243,7 @@ mod tests {
             ("gpt-6-luna", 0, false, Tier::Quick, vec![VISION, CHEAP]),
             ("kimi-code/k3", 0, false, Tier::Workhorse, vec![]),
             ("kimi-code/k3-256k", 0, false, Tier::Workhorse, vec![]),
+            ("glm-5.4", 0, false, Tier::Workhorse, vec![]),
             ("glm-5.3", 0, false, Tier::Workhorse, vec![]),
             ("glm-5.3-flash", 0, false, Tier::Quick, vec![CHEAP]),
             ("devstral", 0, false, Tier::Quick, vec![CHEAP]),

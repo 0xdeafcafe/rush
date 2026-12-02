@@ -2830,7 +2830,7 @@ Every other harness with MCP is told rush's `spawn_agent` is its own subagents (
 
 **GLM in Claude Code, as Z.ai's guide sets it up** (`cross::zai_env`, for glm-claude only). On top of `claude_env`'s endpoint, key, empty API key and no nonessential traffic, it sets:
 
-- opus, sonnet and fable to the model picked, or `glm-5.3[1m]` when none is picked
+- opus, sonnet and fable to the model picked, or `glm-5.4[1m]` when none is picked
 - haiku and `ANTHROPIC_SMALL_FAST_MODEL` to `glm-5.3-flash[1m]`, so background jobs run on Flash
 - `ANTHROPIC_MODEL` to the model picked, with `[1m]`, which is also passed as `--model`
 - `API_TIMEOUT_MS=3000000`, `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` at 1M, and `DISABLE_TELEMETRY=1`

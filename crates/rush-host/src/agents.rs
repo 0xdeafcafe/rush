@@ -685,11 +685,17 @@ mod tests {
                 .collect();
             assert_eq!(
                 glm,
-                [("glm", "glm-5.3"), ("flash", "glm-5.3-flash")],
+                [
+                    ("glm", "glm-5.4"),
+                    ("glm-5-3", "glm-5.3"),
+                    ("flash", "glm-5.3-flash")
+                ],
                 "{leader}"
             );
             for (q, model) in [
-                ("glm", "glm-5.3"),
+                ("glm", "glm-5.4"),
+                ("glm-5.4", "glm-5.4"),
+                ("glm 5.4", "glm-5.4"),
                 ("glm-5.3", "glm-5.3"),
                 ("glm 5.3 flash", "glm-5.3-flash"),
             ] {
