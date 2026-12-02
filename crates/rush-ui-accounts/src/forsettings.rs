@@ -153,6 +153,7 @@ fn use_reset(m: &mut Model, r: &AcctRow) -> Out {
         "Use one of {name}'s {available} limit resets now? Its limits go back to empty; {} left after.",
         available - 1
     );
+    let logins = r.kind == super::look::LOGINS_KIND;
     m.ask(crate::frame::confirm::Confirm::new(q, move |m| {
         m.flash(&format!("using a reset on {name}…"));
         m.later(
@@ -210,6 +211,11 @@ fn use_reset(m: &mut Model, r: &AcctRow) -> Out {
                         continue;
                     }
                     qs.insert(k, q);
+                }
+                // Claude Code's logins show their own readings, which the
+                // read just now has shared: take them in.
+                if logins {
+                    super::logins::fetch_usage(m);
                 }
                 super::autoswitch::check_limits(m);
                 Out::Draw
