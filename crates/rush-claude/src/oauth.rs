@@ -257,7 +257,10 @@ pub fn fetch_usage_with(raw: &[u8]) -> Result<Usage, OauthError> {
 
 pub(crate) fn fetch_usage_with_at(base: &str, raw: &[u8]) -> Result<Usage, OauthError> {
     let token = access_token(raw)?;
-    let mut res = oauth_get(base, "usage", &token).map_err(|_| other("usage request failed"))?;
+    // Asked as Claude Code asks for its limit resets (2.1.332's "cedar
+    // ember" read): the windows, and the resets the account has earned.
+    let mut res =
+        oauth_get(base, USAGE_WITH_RESETS, &token).map_err(|_| other("usage request failed"))?;
     match res.status().as_u16() {
         200 => {}
         429 => {
@@ -277,6 +280,7 @@ pub(crate) fn fetch_usage_with_at(base: &str, raw: &[u8]) -> Result<Usage, Oauth
     struct D {
         five_hour: Option<RawWindow>,
         seven_day: Option<RawWindow>,
+        cedar_ember: Option<ResetStatus>,
     }
     let d: D = serde_json::from_slice(&body(&mut res)).map_err(|e| other(e.to_string()))?;
     Ok(Usage {
@@ -285,8 +289,260 @@ pub(crate) fn fetch_usage_with_at(base: &str, raw: &[u8]) -> Result<Usage, Oauth
         seven_day: window_of(d.seven_day),
         fetched_at: now(),
         fetched: true,
+        resets: d.cedar_ember.and_then(ResetStatus::resets),
         ..Usage::default()
     })
+}
+
+// ---- Limit resets (Claude Code 2.1.332's "cedar ember") ----
+
+/// The usage endpoint's question that also asks what limit resets the
+/// account has earned, as Claude Code asks it.
+const USAGE_WITH_RESETS: &str = "usage?cedar_ember=1&skip_spend=1";
+
+/// Where an organization's limits are reset.
+const ORGS: &str = "https://api.anthropic.com/api/organizations/";
+
+/// What Claude Code's program of earned resets is called.
+const RESET_PROGRAM: &str = "cedar_ember";
+
+/// The usage endpoint's word on an account's earned limit resets.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ResetStatus {
+    #[serde(deserialize_with = "nd")]
+    eligible: bool,
+    #[serde(deserialize_with = "nd")]
+    grants: Vec<Grant>,
+    #[serde(deserialize_with = "nd")]
+    next_grant_id: String,
+}
+
+/// One grant of resets: a few of them, each usable once, until it ends.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Grant {
+    #[serde(deserialize_with = "nd")]
+    id: String,
+    #[serde(deserialize_with = "nd")]
+    label: String,
+    #[serde(deserialize_with = "nd")]
+    resets_left: i64,
+    #[serde(deserialize_with = "nd")]
+    ends_at: String,
+    #[serde(deserialize_with = "nd")]
+    paused: bool,
+    #[serde(deserialize_with = "nd")]
+    usable_now: bool,
+    #[serde(rename = "type", deserialize_with = "nd")]
+    kind: String,
+    #[serde(deserialize_with = "nd")]
+    unavailable_reason: String,
+}
+
+impl Grant {
+    /// Whether it still has a reset to give: one paused, or ended, hasn't.
+    fn live(&self, at: Ms) -> bool {
+        self.resets_left > 0
+            && !self.paused
+            && match rush_core::time::parse_rfc3339(&self.ends_at) {
+                0 => true,
+                e => e > at,
+            }
+    }
+
+    /// What its resets reset, and why they can't be used now when not.
+    fn about(&self) -> String {
+        let what = match self.kind.as_str() {
+            "session" => "resets the 5-hour limit",
+            "weekly" => "resets the weekly limit",
+            "full" => "resets the 5-hour and weekly limits",
+            _ => "",
+        };
+        let why = match self.unavailable_reason.as_str() {
+            "cooldown" => "cooling down",
+            "blocked_five_hour" => "not while the 5-hour limit holds",
+            "blocked_seven_day" => "not while the weekly limit holds",
+            _ => "",
+        };
+        [what, why]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+impl ResetStatus {
+    /// The earned resets as rush's own model of them: None when the
+    /// account can't earn any.
+    fn resets(self) -> Option<rush_core::usage::Resets> {
+        if !self.eligible {
+            return None;
+        }
+        let at = now();
+        let mut rs = rush_core::usage::Resets::default();
+        for g in self.grants.iter().filter(|g| g.live(at)) {
+            rs.available += g.resets_left;
+            rs.credits.push(rush_core::usage::ResetCredit {
+                id: g.id.clone(),
+                title: if g.resets_left > 1 {
+                    format!(
+                        "{} ×{}",
+                        first_word(&g.label, "a limit reset"),
+                        g.resets_left
+                    )
+                } else {
+                    first_word(&g.label, "a limit reset").to_string()
+                },
+                about: g.about(),
+                expires: rush_core::time::parse_rfc3339(&g.ends_at),
+                ..Default::default()
+            });
+        }
+        Some(rs)
+    }
+
+    /// The grant to spend a reset of: the one Anthropic names next, else
+    /// the first that can be used now.
+    fn next(&self) -> Option<&str> {
+        let at = now();
+        if !self.next_grant_id.is_empty() {
+            return Some(&self.next_grant_id);
+        }
+        self.grants
+            .iter()
+            .find(|g| g.live(at) && g.usable_now)
+            .map(|g| g.id.as_str())
+    }
+}
+
+fn first_word<'a>(s: &'a str, or: &'a str) -> &'a str {
+    if s.trim().is_empty() { or } else { s.trim() }
+}
+
+/// Spends one of the earned limit resets of the account a's folder is
+/// signed in to (grant id, or the next when ""), and says what came of it.
+pub fn use_reset(a: &Account, id: &str) -> Result<String, OauthError> {
+    let raw = read_creds(a).map_err(|_| OauthError::NotSignedIn)?;
+    use_reset_at(API, ORGS, &raw, id)
+}
+
+pub(crate) fn use_reset_at(
+    base: &str,
+    orgs: &str,
+    raw: &[u8],
+    id: &str,
+) -> Result<String, OauthError> {
+    let token = access_token(raw)?;
+    let grant = if id.is_empty() {
+        let mut res = oauth_get(base, USAGE_WITH_RESETS, &token)
+            .map_err(|_| other("usage request failed"))?;
+        match res.status().as_u16() {
+            200 => {}
+            401 => return Err(OauthError::Expired),
+            s => return Err(other(format!("usage request returned {s}"))),
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct D {
+            cedar_ember: Option<ResetStatus>,
+        }
+        let d: D = serde_json::from_slice(&body(&mut res)).map_err(|e| other(e.to_string()))?;
+        match d.cedar_ember.as_ref().and_then(ResetStatus::next) {
+            Some(g) => g.to_string(),
+            None => return Ok("no limit reset can be used now".into()),
+        }
+    } else {
+        id.to_string()
+    };
+    let org = org_of(base, &token)?;
+    let request = crate::files::hex(&crate::files::random_bytes::<16>());
+    let res = agent(Duration::from_secs(25))
+        .post(&format!("{orgs}{org}/reset_rate_limits"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .send(
+            &json!({
+                "program": RESET_PROGRAM,
+                "grant_id": grant,
+                "request_id": request,
+            })
+            .to_string()[..],
+        );
+    let mut res = res.map_err(|_| other("reset request failed"))?;
+    match res.status().as_u16() {
+        200 => {}
+        429 => return Err(other("Anthropic says to try again later")),
+        401 | 403 => return Err(OauthError::Expired),
+        s => return Err(other(format!("reset request returned {s}"))),
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct R {
+        #[serde(deserialize_with = "nd")]
+        result: String,
+        #[serde(deserialize_with = "nd")]
+        resets_left: Option<i64>,
+        #[serde(deserialize_with = "nd")]
+        cooldown_until: String,
+    }
+    let r: R = serde_json::from_slice(&body(&mut res)).map_err(|e| other(e.to_string()))?;
+    Ok(reset_outcome(&r.result, r.resets_left, &r.cooldown_until))
+}
+
+/// What each answer of reset_rate_limits says.
+fn reset_outcome(result: &str, left: Option<i64>, cooldown: &str) -> String {
+    match result {
+        "reset" => match left {
+            Some(n) => format!(
+                "its limits are reset · {n} reset{} left",
+                if n == 1 { "" } else { "s" }
+            ),
+            None => "its limits are reset".into(),
+        },
+        "already_used" => "that reset was already used".into(),
+        "not_limited" => "nothing to reset: it isn't at a limit".into(),
+        "cooldown" => match rush_core::time::parse_rfc3339(cooldown) {
+            t if t > now() => format!(
+                "it used a reset lately: the next can be used in {}",
+                rush_core::guard::roughly(t - now())
+            ),
+            _ => "it used a reset lately: try again later".into(),
+        },
+        "ineligible" => "it can't use limit resets".into(),
+        "" | "unavailable" => "limit resets aren't available right now".into(),
+        o => o.to_string(),
+    }
+}
+
+/// The uuid of the organization a token's account works in.
+fn org_of(base: &str, token: &str) -> Result<String, OauthError> {
+    let mut res = oauth_get(base, "profile", token).map_err(|_| other("profile request failed"))?;
+    match res.status().as_u16() {
+        200 => {}
+        401 => return Err(OauthError::Expired),
+        s => return Err(other(format!("profile request returned {s}"))),
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct O {
+        #[serde(deserialize_with = "nd")]
+        uuid: String,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct P {
+        #[serde(deserialize_with = "nd")]
+        organization: O,
+    }
+    let p: P = serde_json::from_slice(&body(&mut res)).map_err(|e| other(e.to_string()))?;
+    if p.organization.uuid.is_empty() {
+        return Err(other("profile names no organization"));
+    }
+    Ok(p.organization.uuid)
 }
 
 /// The plan a sign-in is on, as Claude Code saved it with the sign-in;
@@ -1049,7 +1305,151 @@ pub(crate) mod tests {
         assert_eq!(fetch_usage_with_at(&url, b"{}"), Err(OauthError::NoToken));
     }
 
-    // A plan without a 5-hour limit, as Anthropic's usage endpoint sends
+    // An account's earned limit resets, as the usage endpoint sends them
+    // when asked as Claude Code asks: only grants with resets left, not
+    // paused, not ended, count; an account that can't earn any has none.
+    #[test]
+    fn usage_with_limit_resets() {
+        let cred = format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"fake-resets-token","expiresAt":{}}}}}"#,
+            now() + 3_600_000
+        );
+        let (url, _) = server(
+            200,
+            r#"{"five_hour":null,"seven_day":{"utilization":90,"resets_at":"2099-11-01T15:00:00Z"},
+               "cedar_ember":{"eligible":true,"next_grant_id":"g1","grants":[
+                 {"id":"g1","label":"Thanks for being early","resets_total":3,"resets_left":2,"ends_at":"2099-12-01T00:00:00Z","type":"weekly","usable_now":true},
+                 {"id":"g2","label":"","resets_left":1,"ends_at":null,"type":"session","unavailable_reason":"cooldown"},
+                 {"id":"g3","label":"paused","resets_left":4,"paused":true},
+                 {"id":"g4","label":"ended","resets_left":1,"ends_at":"2001-01-01T00:00:00Z"},
+                 {"id":"g5","label":"spent","resets_left":0}]}}"#,
+            |first, _, _| {
+                assert!(
+                    first.starts_with("GET /usage?cedar_ember=1&skip_spend=1 "),
+                    "{first}"
+                )
+            },
+        );
+        let u = fetch_usage_with_at(&url, cred.as_bytes()).unwrap();
+        let rs = u.resets.clone().expect("resets");
+        assert_eq!(rs.available, 3);
+        let got: Vec<(&str, &str, &str)> = rs
+            .credits
+            .iter()
+            .map(|c| (c.id.as_str(), c.title.as_str(), c.about.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("g1", "Thanks for being early ×2", "resets the weekly limit"),
+                (
+                    "g2",
+                    "a limit reset",
+                    "resets the 5-hour limit · cooling down"
+                ),
+            ]
+        );
+        assert_eq!(
+            rs.credits[0].expires,
+            rush_core::time::parse_rfc3339("2099-12-01T00:00:00Z")
+        );
+        // They go on to rush's own model, as Settings shows them.
+        assert_eq!(u.quota("login:x").resets, Some(rs.clone()));
+        assert_eq!(u.reading().quota("login:x").resets, Some(rs));
+
+        for body in [
+            r#"{"cedar_ember":{"eligible":false,"grants":[{"id":"g","resets_left":1}]}}"#,
+            r#"{"cedar_ember":null}"#,
+            r#"{}"#,
+        ] {
+            let (url, _) = server(200, body, |_, _, _| {});
+            let u = fetch_usage_with_at(&url, cred.as_bytes()).unwrap();
+            assert_eq!(u.resets, None, "{body}");
+        }
+    }
+
+    // Spending a reset: the next grant Anthropic names, posted to the
+    // account's organization with Claude Code's program and a fresh
+    // request id, and its answer in words.
+    #[test]
+    fn spends_a_limit_reset() {
+        let cred = format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"fake-spend-token","expiresAt":{}}}}}"#,
+            now() + 3_600_000
+        );
+        // One answer does for both questions asked of the oauth API: the
+        // usage (whose next grant) and the profile (whose organization).
+        let (api, asked) = server(
+            200,
+            r#"{"organization":{"uuid":"org-7"},"cedar_ember":{"eligible":true,"next_grant_id":"g1","grants":[]}}"#,
+            |first, _, _| {
+                assert!(
+                    first.starts_with("GET /usage?cedar_ember=1")
+                        || first.starts_with("GET /profile "),
+                    "{first}"
+                )
+            },
+        );
+        let (orgs, posted) = server(
+            200,
+            r#"{"result":"reset","resets_left":1,"cleared":["seven_day"]}"#,
+            |first, head, b| {
+                assert!(
+                    first.starts_with("POST /org-7/reset_rate_limits "),
+                    "{first}"
+                );
+                assert!(head.contains("Bearer fake-spend-token"), "{head}");
+                let v: serde_json::Value = serde_json::from_slice(b).unwrap();
+                assert_eq!(v["program"], "cedar_ember");
+                assert_eq!(v["grant_id"], "g1");
+                let id = v["request_id"].as_str().unwrap();
+                assert!(
+                    id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{id}"
+                );
+            },
+        );
+        assert_eq!(
+            use_reset_at(&api, &orgs, cred.as_bytes(), "").unwrap(),
+            "its limits are reset · 1 reset left"
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert_eq!(posted.load(Ordering::SeqCst), 1);
+
+        // Nothing to spend: nothing posted.
+        let (api, _) = server(
+            200,
+            r#"{"cedar_ember":{"eligible":true,"grants":[{"id":"g","resets_left":1,"usable_now":false}]}}"#,
+            |_, _, _| {},
+        );
+        let (orgs, posted) = server(200, "{}", |_, _, _| {});
+        assert_eq!(
+            use_reset_at(&api, &orgs, cred.as_bytes(), "").unwrap(),
+            "no limit reset can be used now"
+        );
+        assert_eq!(posted.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn reset_outcomes() {
+        for (result, left, want) in [
+            ("reset", Some(0), "its limits are reset · 0 resets left"),
+            ("reset", None, "its limits are reset"),
+            ("already_used", None, "that reset was already used"),
+            ("not_limited", None, "nothing to reset: it isn't at a limit"),
+            ("cooldown", None, "it used a reset lately: try again later"),
+            ("ineligible", None, "it can't use limit resets"),
+            (
+                "unavailable",
+                None,
+                "limit resets aren't available right now",
+            ),
+            ("something_new", None, "something_new"),
+        ] {
+            assert_eq!(reset_outcome(result, left, ""), want, "{result}");
+        }
+    }
+
     // it: five_hour left out, null, or with no reset time. Each is no
     // 5-hour limit, never one 0% used; the weekly stands as sent. The
     // plan's name comes from the sign-in itself.

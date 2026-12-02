@@ -84,6 +84,9 @@ pub struct Usage {
     pub org_type: String,
     #[serde(deserialize_with = "nd")]
     pub extra: bool,
+    /// The limit resets the account has earned, when Anthropic said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets: Option<usage::Resets>,
 }
 
 impl Usage {
@@ -122,6 +125,7 @@ impl Usage {
             } else {
                 Source::Cached
             },
+            resets: self.resets.clone(),
             ..Quota::default()
         };
         for (id, label, name, span, w, scope) in windows() {
@@ -162,6 +166,7 @@ impl Usage {
             fetched_at: self.fetched_at,
             problem: self.problem.clone(),
             fetched: self.fetched,
+            resets: self.resets.clone(),
         }
     }
 }
@@ -409,8 +414,14 @@ pub fn record_usage(path: &Path, key: &str, u: Usage) -> io::Result<()> {
         if u.fetched_at <= f.usage.fetched_at {
             return false;
         }
+        // A session's reading never says what resets the account has
+        // earned: what rush last read stands.
+        let resets = f.usage.resets.take();
         f.usage = u;
         (f.failures, f.failed_at) = (0, 0); // a newer reading ends a run of failures
+        if f.usage.resets.is_none() {
+            f.usage.resets = resets;
+        }
         true
     })
 }

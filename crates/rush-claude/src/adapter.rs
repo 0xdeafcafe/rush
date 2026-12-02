@@ -297,6 +297,7 @@ impl adapter::Adapter for Claude {
         mover: Mover,
         accounts: Accounts,
         quota_source: QuotaSource,
+        reset_spender: ResetSpender,
         sign_in_reader: SignInReader,
         plan_reader: PlanReader,
         default_modeler: DefaultModeler,

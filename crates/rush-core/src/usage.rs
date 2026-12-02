@@ -571,6 +571,10 @@ pub struct Reading {
     pub problem: String,
     /// Asked of the provider by rush, not the agent's own cache.
     pub fetched: bool,
+    /// The limit resets the account has earned; None when its provider
+    /// has none, or didn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets: Option<Resets>,
 }
 
 impl Reading {
@@ -587,6 +591,7 @@ impl Reading {
             } else {
                 Source::Cached
             },
+            resets: self.resets.clone(),
             ..Quota::default()
         }
     }

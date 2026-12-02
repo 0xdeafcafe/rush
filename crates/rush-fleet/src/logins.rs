@@ -94,6 +94,10 @@ pub fn freshest(
     let mut cached = cached;
     if !other {
         cached.problem = f.problem;
+        // The agent's cache never says what resets the account has earned.
+        if cached.resets.is_none() {
+            cached.resets = f.resets;
+        }
     }
     cached.since(now)
 }

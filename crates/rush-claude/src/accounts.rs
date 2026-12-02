@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 use rush_core::adapter::{
-    self, Accounts, PlanReader, Profile, QuotaSource, SignInDone, SignInReader,
+    self, Accounts, PlanReader, Profile, QuotaSource, ResetSpender, SignInDone, SignInReader,
 };
 use rush_core::time::{Ms, now};
 use rush_core::usage::{self as rusage, Quota, Reading};
@@ -137,8 +137,27 @@ impl Accounts for Claude {
 impl QuotaSource for Claude {
     /// Asks Anthropic for acct's limits with the sign-in rush keeps for it,
     /// whichever folder is signed in as it. It doesn't share or cache the
-    /// reading: see refresh_login.
-    fn quota(&self, _p: &Profile, acct: &adapter::Account) -> adapter::Result<Quota> {
+    /// reading: see refresh_login. With no account named it reads p's own
+    /// sign-in, and shares that reading, so the logins' rows show it at
+    /// once (as after a reset is spent).
+    fn quota(&self, p: &Profile, acct: &adapter::Account) -> adapter::Result<Quota> {
+        if acct.key.is_empty() {
+            let a = account(p);
+            let u = oauth::fetch_usage(&a).map_err(|e| Box::new(e) as adapter::Error)?;
+            let key = usage::usage_key(&a, &u);
+            let path = rush_state::dir().join("usage.json");
+            let _ = usage::save_fetched_usage(
+                &path,
+                &key,
+                usage::FetchedUsage {
+                    usage: u.clone(),
+                    ..Default::default()
+                },
+            );
+            let mut q = u.quota(&format!("{KEY_PREFIX}{key}"));
+            q.source = rusage::Source::Fetched;
+            return Ok(q);
+        }
         let key = acct.key.strip_prefix(KEY_PREFIX).unwrap_or(&acct.key);
         let id = key.strip_prefix("login:").unwrap_or(key);
         let cred = rush_state::vault()
@@ -148,6 +167,14 @@ impl QuotaSource for Claude {
         let mut q = u.quota(&acct.key);
         q.source = rusage::Source::Fetched;
         Ok(q)
+    }
+}
+
+impl ResetSpender for Claude {
+    /// Spends one of the earned limit resets of the account p's folder is
+    /// signed in to.
+    fn use_reset(&self, p: &Profile, id: &str) -> adapter::Result<String> {
+        oauth::use_reset(&account(p), id).map_err(|e| Box::new(e) as adapter::Error)
     }
 }
 
