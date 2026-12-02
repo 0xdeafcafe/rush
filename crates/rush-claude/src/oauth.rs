@@ -1,7 +1,8 @@
 //! Asking Anthropic about a sign-in with the sign-in itself: whose it is,
 //! its plan usage, and refreshing it as Claude Code would. Port of
 //! internal/adapters/claude/claude/usagefetch.go (ownerErr at :31,
-//! accessToken at :118) and renew.go.
+//! accessToken at :118) and renew.go. It asks as the Claude Code
+//! installed here (`client`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -157,11 +158,6 @@ fn access_token(raw: &[u8]) -> Result<String, OauthError> {
     Ok(c.oauth.token)
 }
 
-/// Who rush asks as: Claude Code's CLI, whose sign-ins it uses. Anthropic
-/// says what limit resets an account has earned only to the clients that
-/// can spend them, and tells them apart by these (2.1.332's cd()).
-const CLIENT: &str = "claude-cli/2.1.332 (external, cli)";
-
 fn oauth_get(base: &str, what: &str, token: &str) -> Result<ureq::http::Response<ureq::Body>, ()> {
     agent(Duration::from_secs(15))
         .get(&format!("{base}{what}"))
@@ -169,7 +165,7 @@ fn oauth_get(base: &str, what: &str, token: &str) -> Result<ureq::http::Response
         .header("Accept", "application/json")
         .header("anthropic-beta", "oauth-2025-04-20")
         .header("x-app", "cli")
-        .header("User-Agent", CLIENT)
+        .header("User-Agent", &crate::client::user_agent())
         .call()
         .map_err(|_| ())
 }
@@ -516,7 +512,7 @@ pub(crate) fn use_reset_at(
         .header("Content-Type", "application/json")
         .header("anthropic-beta", "oauth-2025-04-20")
         .header("x-app", "cli")
-        .header("User-Agent", CLIENT)
+        .header("User-Agent", &crate::client::user_agent())
         .send(
             &json!({
                 "program": RESET_PROGRAM,
