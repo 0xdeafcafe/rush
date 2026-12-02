@@ -46,6 +46,7 @@ fn look(k: &str) -> (&'static str, Color) {
             "ollama" => ("◉", Color::Rgb(232, 232, 226)),
             "opencode" => ("▣", Color::Rgb(186, 182, 176)),
             "pi" => ("π", Color::Rgb(230, 190, 120)),
+            "apple" => ("⌘", Color::Rgb(214, 160, 230)),
             _ => return None,
         })
     };

@@ -2,10 +2,11 @@
 //! own coding agent, dsh (`deepseek`), run over ACP through rush-acp's
 //! Agent, and one provider's models in another's harness (`cross`):
 //! DeepSeek and GLM in Claude Code, and Anthropic, OpenAI, DeepSeek and
-//! GLM in Pi.
+//! GLM in Pi; and Apple's on-device model in Pi, for chat (`apple`).
 //!
 //! GLM through ZCode (Go's internal/adapters/glm) is rush-acp's.
 
+pub mod apple;
 pub mod cross;
 pub mod deepseek;
 mod gojson;
@@ -14,6 +15,7 @@ use std::sync::Arc;
 
 use rush_core::adapter::Registry;
 
+pub use apple::Apple;
 pub use cross::Pair;
 pub use deepseek::DeepSeek;
 
@@ -28,6 +30,7 @@ pub fn process_env() -> Getenv {
 /// Registers every adapter here with reg (Go's init funcs).
 pub fn register(reg: &Registry) {
     reg.register(DeepSeek::new(reg.clone()));
+    reg.register(Apple::new(reg.clone()));
     for p in cross::pairs(reg) {
         reg.register(p);
     }

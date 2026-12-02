@@ -56,6 +56,7 @@ const LOOKS: &[(&str, Look)] = &[
     ("ollama", look("◉", 232, 232, 226)), // Ollama's white llama
     ("opencode", look("▣", 186, 182, 176)),
     ("pi", look("π", 230, 190, 120)),
+    ("apple", look("⌘", 214, 160, 230)), // Apple Intelligence's violet
 ];
 
 const fn look(glyph: &'static str, r: u8, g: u8, b: u8) -> Look {
