@@ -1,6 +1,6 @@
 [package]
 name = "rush-providers"
-description = "the small providers: DeepSeek's dsh, and one provider's models in another's harness (DeepSeek and GLM in Claude Code; Anthropic, OpenAI, DeepSeek and GLM in Pi)"
+description = "the small providers: DeepSeek's dsh, and one provider's models in another's harness (DeepSeek and GLM in Claude Code; Anthropic, OpenAI, DeepSeek and GLM in Pi; Apple's on-device model in Pi)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
