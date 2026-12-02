@@ -29,6 +29,7 @@ pub mod account;
 pub mod accounts;
 pub mod actions;
 pub mod adapter;
+mod client;
 pub mod commands;
 pub mod conn;
 pub mod daemon;
