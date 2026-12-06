@@ -24,6 +24,12 @@ pub const TEXT_AT: usize = 1;
 /// The header's rows of text: the counts, the places, the pages.
 pub const TEXT_ROWS: usize = 3;
 
+/// How many rows a bare hosted view (`rush open <id> --bare`) drew over
+/// its conversation in place of the header, as last drawn: None in any
+/// other view. Kept in Model::kept.
+#[derive(Default, Clone, Copy)]
+pub struct BareTop(pub Option<usize>);
+
 #[derive(Default, Clone, Copy)]
 pub struct Tally {
     pub blocked: usize,
@@ -96,6 +102,9 @@ impl Model {
     /// (`TEXT_AT`); without him it is the three rows. The small screens
     /// keep the taller one, its places and pages a row each.
     pub fn top_h(&self) -> usize {
+        if let Some(n) = self.kept.peek::<BareTop>().and_then(|b| b.0) {
+            return n;
+        }
         if self.w < NARROW {
             5
         } else if self.cfg.hide_logo {

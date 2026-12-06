@@ -16,6 +16,13 @@
 //!
 //! Not here: hostedShow (the command bar's way to another agent, which hosted has
 //! no bar to reach).
+//!
+//! Bare (`rush open <id> --bare`, Rust-only) cuts it down further for a
+//! small pane in another app: no header, no places, no list. A strip
+//! naming the session and how it stands, the agents it started a row
+//! each (session_core's bare.rs draws both), then its conversation and
+//! box. ctrl+6 shows all of its agents or only those that matter now,
+//! in place of the list; ctrl+\ goes nowhere.
 
 use rush_core::agent::Agent;
 
@@ -44,6 +51,9 @@ pub struct Hosted {
     discovery: Option<crate::worker::DiscoveryCtl>,
     /// The list was shown before discovery handed its switch over.
     every: bool,
+    /// Cut down to the session's conversation, box and own agents
+    /// (`--bare`): no header, places or list.
+    pub bare: bool,
 }
 
 /// Takes discovery's switch for past conversations, left out until the
@@ -124,6 +134,16 @@ fn peek(m: &Model) -> Option<&Hosted> {
 pub fn set(m: &mut Model, id: &str) {
     m.kept::<Hosted>().id = id.to_string();
     crate::screens::accounts::onboard::set_hosted(m, true);
+}
+
+/// Makes a hosted view bare, or not (`--bare`).
+pub fn set_bare(m: &mut Model, bare: bool) {
+    m.kept::<Hosted>().bare = bare;
+}
+
+/// Whether this is a bare hosted view (`rush open <id> --bare`).
+pub fn bare(m: &Model) -> bool {
+    peek(m).is_some_and(|h| h.bare)
 }
 
 /// The session id this view hosts, if it's a hosted view.
@@ -269,7 +289,15 @@ pub fn key(m: &mut Model, k: &Press) -> Out {
         }
         return Out::Pass;
     };
-    let list = h.list;
+    let (list, bare) = (h.list, h.bare);
+    // Bare has no list and no places: ctrl+6 shows all of the session's
+    // agents, or only those that matter now, and ctrl+\ goes nowhere.
+    if bare && list_toggle_key(s) && !over {
+        return crate::screens::session_core::bare::toggle(m);
+    }
+    if bare && s == "ctrl+\\" {
+        return Out::Idle;
+    }
     if list_toggle_key(s) && !over && !m.on_place() {
         return toggle_list(m);
     }
@@ -398,6 +426,130 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    /// The view of session s1 alone, bare (`--bare`).
+    fn bare_one() -> Model {
+        let mut m = hosted();
+        set_bare(&mut m, true);
+        m
+    }
+
+    /// Whether c is one the bare view's own chrome may use: plain ASCII,
+    /// or the box-drawing and block elements (U+2500-U+259F).
+    fn chrome_char(c: char) -> bool {
+        c.is_ascii() || ('\u{2500}'..='\u{259f}').contains(&c)
+    }
+
+    /// Bare: the strip naming its session on the top row, its
+    /// conversation and box under it; none of rush's header (clanker, the
+    /// counts, the places), no other agent and no way to the list, at a
+    /// pane's sizes and a screen's. The same view not bare has them.
+    #[test]
+    fn bare_is_the_session_alone() {
+        let mut m = hosted();
+        let full = crate::frame(&mut m, 120, 30, &[], false);
+        assert!(full.contains("Projects"), "{full}");
+        let mut m = bare_one();
+        assert!(bare(&m) && alone(&m));
+        for (w, h) in [(60, 14), (40, 15), (120, 30)] {
+            let out = crate::frame(&mut m, w, h, &[], false);
+            let rows: Vec<&str> = out.lines().collect();
+            assert!(
+                rows[0].trim_start().starts_with("agent s1"),
+                "{w}x{h}: the strip:\n{out}"
+            );
+            assert!(rows[0].chars().all(chrome_char), "{w}x{h}: {:?}", rows[0]);
+            for not in [
+                "Projects",
+                "Harnesses",
+                "agent s0",
+                "ctrl+6 Agents",
+                "esc back to the list",
+                "Agents · Wall",
+            ] {
+                assert!(!out.contains(not), "{w}x{h}: shows {not:?}:\n{out}");
+            }
+            assert!(rows.len() <= h as usize, "{w}x{h}:\n{out}");
+        }
+        assert_eq!(open(&m), Some("claude:x:s1"));
+    }
+
+    /// Bare keeps to its session: ctrl+6 shows no list and ctrl+\ no
+    /// place; ctrl+q is still left to quit.
+    #[test]
+    fn bare_keys_stay_on_it() {
+        let mut m = bare_one();
+        for k in ["ctrl+6", "ctrl+\\", "ctrl+k", "ctrl+n", "esc", ","] {
+            m.press(k);
+            assert!(alone(&m), "after {k}");
+            assert_eq!(m.place, PlaceId::Agents, "after {k}");
+            assert_eq!(open(&m), Some("claude:x:s1"), "after {k}");
+            assert_eq!(m.agents.len(), 1, "after {k}");
+        }
+        assert!(!crate::screens::cmdbar::bar::is_open(&m), "no command bar");
+        assert_eq!(key(&mut m, &Press::of("ctrl+q").unwrap()), Out::Pass);
+    }
+
+    /// The agents it started, a row each under the strip: the one waiting
+    /// on you first while folded, the rest newest first; ctrl+6 shows them
+    /// all as the tree they are, a run's own agent under it. Nothing in
+    /// the rows is outside the chrome's characters.
+    #[test]
+    fn bare_lists_its_own_agents() {
+        use crate::screens::session_core::{self as core, bare as rows};
+        use rush_convo::Subagent;
+        let sub = |id: &str, what: &str, depth: i64| Subagent {
+            id: id.into(),
+            description: what.into(),
+            depth,
+            ..Subagent::default()
+        };
+        let mut m = bare_one();
+        let r = &mut core::conn(&mut m, "claude:x:s1").runs;
+        r.subs = vec![
+            sub("spawn:t1", "fix the rounding", 1),
+            sub("a1", "read the docs", 1),
+            sub("a2", "check the tests", 2),
+        ];
+        r.spawns.insert(
+            "t1".into(),
+            crate::spawns::SpawnRun {
+                hosted: "h1".into(),
+                live: true,
+                needs: "question".into(),
+                ..Default::default()
+            },
+        );
+        let text = |m: &mut Model, h| -> Vec<String> {
+            rows::top(m, 60, h).iter().map(|l| l.plain()).collect()
+        };
+        let folded = text(&mut m, 30);
+        assert_eq!(folded.len(), 4, "{folded:#?}");
+        assert!(folded[0].contains("agent s1"), "{folded:#?}");
+        assert!(folded[0].contains("1 need you") && folded[0].contains("3 agents"));
+        assert!(folded[1].contains("fix the rounding") && folded[1].contains("needs you"));
+        assert!(folded[2].contains("check the tests") && folded[2].contains("done"));
+        assert!(folded[3].contains("read the docs"), "{folded:#?}");
+        for l in &folded {
+            assert!(l.chars().all(chrome_char), "{l:?}");
+            assert_eq!(rush_core::text::width(l), 60, "{l:?}");
+        }
+        // A pane 14 tall: two rows, the last saying how many more.
+        let small = text(&mut m, 14);
+        assert_eq!(small.len(), 3, "{small:#?}");
+        assert!(small[1].contains("fix the rounding"), "{small:#?}");
+        assert!(small[2].contains("+2 more"), "{small:#?}");
+        // All of them, as a tree.
+        m.press("ctrl+6");
+        assert!(alone(&m), "no list");
+        let all = text(&mut m, 30);
+        assert_eq!(all.len(), 4, "{all:#?}");
+        assert!(all[1].contains("fix the rounding"), "{all:#?}");
+        assert!(all[2].starts_with("   read the docs"), "{all:#?}");
+        assert!(all[3].starts_with("     check the tests"), "{all:#?}");
+        m.press("ctrl+6");
+        assert_eq!(text(&mut m, 30), folded);
     }
 
     /// Nothing leaves the session: esc, ← with nothing typed, ctrl+n, the

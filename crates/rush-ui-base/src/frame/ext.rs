@@ -584,6 +584,12 @@ calls! {
     hosted_set_away("hosted"): fn(&mut Model),
     /// The keys are off a hosted view's box (hosted.rs away).
     hosted_away("hosted"): fn(&Model) -> bool,
+    /// A hosted view cut down to its session (`--bare`, hosted.rs bare).
+    hosted_bare("hosted"): fn(&Model) -> bool,
+    /// A bare hosted view's rows over its conversation, w wide on a screen
+    /// h tall: the strip naming the session, then its agents
+    /// (session_core bare.rs top).
+    bare_top("session_core"): fn(&mut Model, usize, usize) -> Vec<Line>,
     /// The agent row after a key in its section, or the one before ("" when
     /// alone): list_extras/mod.rs neighbour.
     neighbour("list_extras"): fn(&Model, &str) -> String,

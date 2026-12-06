@@ -22,6 +22,7 @@
 
 pub mod actions;
 pub mod agentrows;
+pub mod bare;
 pub mod cards_host;
 pub mod carry;
 pub mod changes;
@@ -210,6 +211,9 @@ pub fn register(x: &mut Ext) {
     x.session_keys.insert(0, subpane::key);
     x.mouse.insert(0, subpane::mouse);
     x.mouse.insert(0, subpane::crumb_click);
+    // A bare hosted view's strip and agents have the pointer over them
+    // before anything (bare.rs): the Session's header isn't drawn there.
+    x.mouse.insert(0, bare::mouse);
     x.here_keys.push(subpane::here_keys);
 }
 

@@ -69,9 +69,20 @@ pub fn run_with(version: &str, setup: impl FnOnce(&mut Model)) -> io::Result<Opt
 /// The view of one rush-mode session alone (`rush open <id>`, Go's
 /// NewHosted and openHosted, cmd/rush/session.go:795-818): no list
 /// unless ctrl+6 shows it, and only ctrl+q quits (hosted.rs). It isn't
-/// listed for `rush reload`, as Go's isn't.
-pub fn run_hosted(version: &str, id: &str, setup: impl FnOnce(&mut Model)) -> io::Result<()> {
-    run_model(version, Some(id), setup).map(|_| ())
+/// listed for `rush reload`, as Go's isn't. bare cuts it down to the
+/// session's conversation, its box and its own agents (`--bare`,
+/// hosted.rs's bare).
+pub fn run_hosted(
+    version: &str,
+    id: &str,
+    bare: bool,
+    setup: impl FnOnce(&mut Model),
+) -> io::Result<()> {
+    run_model(version, Some(id), |m| {
+        hosted::set_bare(m, bare);
+        setup(m);
+    })
+    .map(|_| ())
 }
 
 fn run_model(
@@ -385,11 +396,16 @@ pub fn render(
     m.cfg = config::Config::load();
     setup(&mut m);
     // Rust-only: RUSH_RENDER_HOSTED=<id> draws `rush open <id>`'s view,
-    // to set beside Go's NewHosted frame.
+    // to set beside Go's NewHosted frame; with RUSH_RENDER_BARE=1 too,
+    // `rush open <id> --bare`'s.
     if let Ok(id) = std::env::var("RUSH_RENDER_HOSTED")
         && !id.is_empty()
     {
         hosted::set(&mut m, &id);
+        hosted::set_bare(
+            &mut m,
+            std::env::var("RUSH_RENDER_BARE").is_ok_and(|v| v == "1"),
+        );
     }
     screens::accounts::state::load_read_only(&mut m);
     // What the ticks would have read by the first frame: the list and the
