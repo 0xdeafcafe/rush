@@ -183,6 +183,8 @@ fn calls() -> Calls {
         hosted_keeps_open: Some(crate::hosted::keeps_open),
         hosted_set_away: Some(crate::hosted::set_away),
         hosted_away: Some(crate::hosted::away),
+        hosted_bare: Some(crate::hosted::bare),
+        bare_top: Some(session_core::bare::top),
         neighbour: Some(list_extras::neighbour),
         start_routes: Some(accounts::setup::start_routes),
         start_defaults: Some(accounts::setup::start_defaults),

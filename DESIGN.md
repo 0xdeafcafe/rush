@@ -2119,7 +2119,10 @@ no lock and follows while a view on the Mac holds it, read every 2
 seconds, as Go's main.go:252-260 does (`lead::follow_while_led`). A hosted view (`rush open <id>`,
 rush-ui's `hosted.rs`, Go's NewHosted: one session at the whole width,
 ctrl+6 for every agent beside it, no command bar, only ctrl+q quits;
-`RUSH_RENDER_HOSTED=<id>` draws it for `--render`) never leads either,
+`RUSH_RENDER_HOSTED=<id>` draws it for `--render`; `--bare`, Rust-only,
+cuts it to a strip, the session's own agents a row each and its
+conversation, session_core's `bare.rs`, `RUSH_RENDER_BARE=1` for
+`--render`) never leads either,
 so `leads()` is neither. What only the rush that leads does:
 
 - ends what agents left running and orphans past their grace

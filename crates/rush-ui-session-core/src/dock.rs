@@ -1223,7 +1223,15 @@ fn hint(m: &mut Model, key: &str, w: usize, picked: &str) -> Line {
     // leaves the box (rushmode.go:3766). esc says what it does now.
     let alone = (m.ext.calls.hosted_alone())(m);
     let esc = sendmode::esc_word(&st, alone);
-    let mut back: Vec<(&str, &str)> = if alone {
+    // Bare has no list: ctrl+6 shows all of its own agents or fewer, when
+    // that changes anything (bare.rs).
+    let bare = m.ext.calls.hosted_bare.is_some_and(|f| f(m));
+    let mut back: Vec<(&str, &str)> = if bare {
+        match super::bare::toggle_word(m) {
+            Some(w) => vec![("f1", "more"), ("ctrl+6", w), ("esc", esc)],
+            None => vec![("f1", "more"), ("esc", esc)],
+        }
+    } else if alone {
         vec![("f1", "more"), ("ctrl+6", "Agents"), ("esc", esc)]
     } else {
         vec![("f1", "more"), ("esc", esc)]

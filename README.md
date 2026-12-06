@@ -158,6 +158,7 @@ echo 'next message' | rush session send <id>
 echo 'Coffee' | rush session answer <id>
 rush session watch <id> --json --until-idle
 rush open <id> --hosted
+rush open <id> --hosted --bare   # only its conversation, box and agents, for a small pane
 ```
 
 The format is in the [guide](docs/guide.md#embedding-rush).
