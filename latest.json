@@ -1,13 +1,13 @@
 {
- "commit": "1ac387895eb1e5bf6bcbe691bc9392aba1e9dd7c",
+ "commit": "57b303767b010625ae776dc2612fa59a1cfa66dd",
  "ref": "main",
- "run": "47608696170",
- "at": "2026-12-06T04:53:54Z",
+ "run": "47611901841",
+ "at": "2026-12-06T05:22:17Z",
  "window_s": 60,
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
-   "value": 65161832
+   "value": 65200328
   },
   "follow a run: read on, each write, allocated": {
    "kind": "bytes",
@@ -67,23 +67,23 @@
   },
   "frame, the list: rows (Model::frame), allocations": {
    "kind": "allocs",
-   "value": 2594
+   "value": 2595
   },
   "frame, the list: rows (Model::frame), bytes": {
    "kind": "bytes",
-   "value": 487565
+   "value": 487571
   },
   "host: CPU to start, s": {
    "kind": "info",
-   "value": 0.104
+   "value": 0.038
   },
   "host: footprint": {
    "kind": "footprint",
-   "value": 3999104
+   "value": 4048128
   },
   "host: idle CPU": {
    "kind": "cpu",
-   "value": 0.0017
+   "value": 0.0008
   },
   "host: idle wake-ups": {
    "kind": "wakeups",
@@ -99,7 +99,7 @@
   },
   "list, past left out (the feed's): loader alone, retained": {
    "kind": "heap",
-   "value": 2558494
+   "value": 2558430
   },
   "list, past left out (the feed's): rows": {
    "kind": "info",
@@ -107,7 +107,7 @@
   },
   "list: a reading, allocations made": {
    "kind": "allocs",
-   "value": 25256
+   "value": 25266
   },
   "list: loader alone, allocations kept": {
    "kind": "allocs",
@@ -143,11 +143,11 @@
   },
   "menubar feed: CPU to start, s": {
    "kind": "info",
-   "value": 0.192
+   "value": 0.112
   },
   "menubar feed: footprint": {
    "kind": "footprint",
-   "value": 13681984
+   "value": 13698304
   },
   "menubar feed: idle CPU": {
    "kind": "cpu",
@@ -263,19 +263,19 @@
   },
   "plugind: CPU to start, s": {
    "kind": "info",
-   "value": 0.044
+   "value": 0.032
   },
   "plugind: footprint": {
    "kind": "footprint",
-   "value": 4900224
+   "value": 4932928
   },
   "plugind: idle CPU": {
    "kind": "cpu",
-   "value": 0.0141
+   "value": 0.0174
   },
   "plugind: idle wake-ups": {
    "kind": "wakeups",
-   "value": 19.7
+   "value": 22.5
   },
   "plugind: threads": {
    "kind": "threads",
@@ -303,7 +303,7 @@
   },
   "render 300 turns w120: cold layout (all turns), bytes": {
    "kind": "bytes",
-   "value": 30678125
+   "value": 30679447
   },
   "render 300 turns w120: stream: delta, then a frame, allocations": {
    "kind": "allocs",
@@ -407,7 +407,7 @@
   },
   "render 3000 turns w120: code: cold frame at the end, bytes": {
    "kind": "bytes",
-   "value": 3129068
+   "value": 3129075
   },
   "render 3000 turns w120: code: warm frame at the end, allocations": {
    "kind": "allocs",
@@ -523,7 +523,7 @@
   },
   "serve: CPU to start, s": {
    "kind": "info",
-   "value": 0.355
+   "value": 0.232
   },
   "serve: a listing, retained": {
    "kind": "heap",
@@ -531,15 +531,15 @@
   },
   "serve: footprint": {
    "kind": "footprint",
-   "value": 6653248
+   "value": 6817024
   },
   "serve: idle CPU": {
    "kind": "cpu",
-   "value": 0.5205
+   "value": 0.4278
   },
   "serve: idle wake-ups": {
    "kind": "wakeups",
-   "value": 81.8
+   "value": 93.9
   },
   "serve: threads": {
    "kind": "threads",
@@ -547,19 +547,19 @@
   },
   "ui: CPU to start, s": {
    "kind": "info",
-   "value": 1.866
+   "value": 2.044
   },
   "ui: footprint": {
    "kind": "footprint",
-   "value": 30950912
+   "value": 29427200
   },
   "ui: idle CPU": {
    "kind": "cpu",
-   "value": 0.4089
+   "value": 0.3772
   },
   "ui: idle wake-ups": {
    "kind": "wakeups",
-   "value": 252.2
+   "value": 264.1
   },
   "ui: threads": {
    "kind": "threads",
@@ -578,13 +578,13 @@
    "threads seen": [
     7
    ],
-   "ps cpu over the window": 0.52
+   "ps cpu over the window": 0.44
   },
   "host": {
    "threads seen": [
     7
    ],
-   "ps cpu over the window": 0.01
+   "ps cpu over the window": 0.0
   },
   "menubar feed": {
    "threads seen": [
@@ -596,10 +596,9 @@
    "threads seen": [
     8,
     9,
-    10,
     11
    ],
-   "ps cpu over the window": 0.41
+   "ps cpu over the window": 0.39
   }
  }
 }
