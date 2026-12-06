@@ -238,41 +238,91 @@ fn rate_limit(e: &h::RateLimit, now: Ms) -> Vec<Event> {
         },
     }));
     if e.status == "rejected" {
-        #[derive(Deserialize, Default)]
-        #[serde(default)]
-        struct R {
-            #[serde(rename = "rateLimitType", deserialize_with = "nd")]
-            typ: String,
-            #[serde(rename = "resetsAt", deserialize_with = "nd")]
-            resets_at: i64,
-        }
-        let r: R = e
+        let (window, resets_at) = e
             .raw
             .as_ref()
-            .and_then(|r| serde_json::from_str(r.get()).ok())
+            .map(|r| refused_limit(r.get()))
             .unwrap_or_default();
-        out.push(Event::Limited(event::Limited {
-            window: r.typ,
-            resets_at: if r.resets_at > 0 {
-                r.resets_at * 1000
-            } else {
-                0
-            },
-        }));
+        out.push(Event::Limited(event::Limited { window, resets_at }));
     }
     out
 }
 
-/// Claude's plan windows, by the names Anthropic gives them (quota.go:10).
-const WINDOWS: [(&str, &str, &str, u64); 2] = [
-    ("five_hour", "5h", "5-hour", 5 * 3600),
-    ("seven_day", "7d", "weekly", 7 * 24 * 3600),
+/// The limit a refused request hit and when it frees up, 0 unknown. Claude
+/// Code gives the reset at the top for the main windows, as
+/// overageResetsAt for extra usage, and per window under unifiedWindows
+/// for the others (seven_day_opus, seven_day_overage_included, ...).
+fn refused_limit(info: &str) -> (String, Ms) {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct R {
+        #[serde(rename = "rateLimitType", deserialize_with = "nd")]
+        typ: String,
+        #[serde(rename = "resetsAt", deserialize_with = "nd")]
+        resets_at: i64,
+        #[serde(rename = "overageResetsAt", deserialize_with = "nd")]
+        overage_resets_at: i64,
+        #[serde(rename = "unifiedWindows")]
+        windows: Option<std::collections::HashMap<String, Option<W>>>,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct W {
+        #[serde(rename = "resetsAt", deserialize_with = "nd")]
+        resets_at: i64,
+    }
+    let r: R = serde_json::from_str(info).unwrap_or_default();
+    let of_window = r
+        .windows
+        .as_ref()
+        .and_then(|ws| ws.get(&r.typ))
+        .and_then(|w| w.as_ref())
+        .map_or(0, |w| w.resets_at);
+    let overage = r.overage_resets_at;
+    let at = [
+        r.resets_at,
+        if r.typ == "overage" { overage } else { 0 },
+        of_window,
+        overage,
+    ]
+    .into_iter()
+    .find(|&s| s > 0)
+    .unwrap_or(0);
+    (r.typ, at * 1000)
+}
+
+/// Claude's plan windows, by the names Anthropic gives them (quota.go:10),
+/// with the models each limits (none: all of them).
+const WINDOWS: [(&str, &str, &str, u64, &str); 5] = [
+    ("five_hour", "5h", "5-hour", 5 * 3600, ""),
+    ("seven_day", "7d", "weekly", 7 * 24 * 3600, ""),
+    (
+        "seven_day_opus",
+        "Opus 7d",
+        "Opus weekly",
+        7 * 24 * 3600,
+        "opus",
+    ),
+    (
+        "seven_day_sonnet",
+        "Sonnet 7d",
+        "Sonnet weekly",
+        7 * 24 * 3600,
+        "sonnet",
+    ),
+    (
+        "seven_day_overage_included",
+        "7d+extra",
+        "weekly with extra usage",
+        7 * 24 * 3600,
+        "",
+    ),
 ];
 
 /// The plan usage a Claude Code session reports as it runs (a
 /// rate_limit_event's info) as a reading of its windows: the same the
 /// usage endpoint gives, fresh with every request. None when it has
-/// neither window.
+/// no window.
 pub(crate) fn live_quota(info: &str, at: Ms) -> Option<Quota> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
@@ -294,7 +344,33 @@ pub(crate) fn live_quota(info: &str, at: Ms) -> Option<Quota> {
         source: usage::Source::Fetched,
         ..Quota::default()
     };
-    for (id, label, name, span) in WINDOWS {
+    // The known windows first, in their order; any other one after them,
+    // by its own name, so a new limit still has its reset.
+    let mut ids: Vec<&str> = ws.keys().map(String::as_str).collect();
+    ids.sort_by_key(|id| {
+        (
+            WINDOWS
+                .iter()
+                .position(|k| k.0 == *id)
+                .unwrap_or(usize::MAX),
+            *id,
+        )
+    });
+    for id in ids {
+        let (label, name, span, model) = WINDOWS
+            .iter()
+            .find(|k| k.0 == id)
+            .map(|k| (k.1, k.2, k.3, k.4))
+            .unwrap_or_else(|| {
+                let span = if id.starts_with("five_hour") {
+                    5 * 3600
+                } else if id.starts_with("seven_day") {
+                    7 * 24 * 3600
+                } else {
+                    0
+                };
+                (id, id, span, "")
+            });
         let Some(Some(w)) = ws.get(id) else { continue };
         let Some(u) = w.utilization else { continue };
         if id == "five_hour" && w.resets_at <= 0 {
@@ -312,6 +388,13 @@ pub(crate) fn live_quota(info: &str, at: Ms) -> Option<Quota> {
                 w.resets_at * 1000
             } else {
                 0
+            },
+            scope: usage::Scope {
+                models: if model.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![model.into()]
+                },
             },
             ..usage::Window::default()
         });
@@ -679,6 +762,84 @@ mod tests {
             assert!(q.window("five_hour").is_none(), "{info}");
             assert_eq!((q.used("") + 0.5) as i64, 66, "{info}");
         }
+    }
+
+    // A refused request keeps its reset whichever limit it hit: the top
+    // resetsAt, overageResetsAt for extra usage, or the hit window's own.
+    #[test]
+    fn refused_limits_keep_their_reset() {
+        for (info, want) in [
+            (
+                r#"{"status":"rejected","rateLimitType":"seven_day","resetsAt":1790521200}"#,
+                ("seven_day", 1_790_521_200_000),
+            ),
+            (
+                r#"{"status":"rejected","rateLimitType":"seven_day_opus","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":1790000000},"seven_day_opus":{"utilization":1,"resetsAt":1790600000}}}"#,
+                ("seven_day_opus", 1_790_600_000_000),
+            ),
+            (
+                r#"{"status":"rejected","rateLimitType":"seven_day_sonnet","unifiedWindows":{"seven_day_sonnet":{"utilization":1,"resetsAt":1790700000}}}"#,
+                ("seven_day_sonnet", 1_790_700_000_000),
+            ),
+            (
+                r#"{"status":"rejected","rateLimitType":"seven_day_overage_included","unifiedWindows":{"seven_day":{"utilization":1,"resetsAt":1790521200},"seven_day_overage_included":{"utilization":1,"resetsAt":1790800000}}}"#,
+                ("seven_day_overage_included", 1_790_800_000_000),
+            ),
+            (
+                r#"{"status":"rejected","rateLimitType":"overage","overageResetsAt":1790900000,"unifiedWindows":{"seven_day":{"utilization":1,"resetsAt":1790521200}}}"#,
+                ("overage", 1_790_900_000_000),
+            ),
+            (
+                r#"{"status":"rejected","rateLimitType":"seven_day_opus","overageResetsAt":1790900000}"#,
+                ("seven_day_opus", 1_790_900_000_000),
+            ),
+            (
+                r#"{"status":"rejected","rateLimitType":"five_hour"}"#,
+                ("five_hour", 0),
+            ),
+        ] {
+            let mut nt = Neutral::new();
+            let evs = n(
+                &mut nt,
+                &format!(r#"{{"type":"rate_limit_event","rate_limit_info":{info}}}"#),
+            );
+            let Some(Event::Limited(l)) = evs.last() else {
+                panic!("{info}: {evs:?}")
+            };
+            assert_eq!((l.window.as_str(), l.resets_at), want, "{info}");
+        }
+    }
+
+    // Every window a session reports is read, the per-model and extra-usage
+    // ones too, each with its reset; the known ones keep their order.
+    #[test]
+    fn live_quota_keeps_every_window() {
+        let info = r#"{"unifiedWindows":{"seven_day_overage_included":{"utilization":0.9,"resetsAt":1790800000},"seven_day_opus":{"utilization":1,"resetsAt":1790600000},"five_hour":{"utilization":0.1,"resetsAt":1790000000},"seven_day":{"utilization":0.5,"resetsAt":1790521200},"something_new":{"utilization":0.3,"resetsAt":1791000000}}}"#;
+        let q = live_quota(info, 1).unwrap();
+        let ids: Vec<_> = q.windows.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "five_hour",
+                "seven_day",
+                "seven_day_opus",
+                "seven_day_overage_included",
+                "something_new"
+            ]
+        );
+        let opus = q.window("seven_day_opus").unwrap();
+        assert_eq!(opus.resets_at, 1_790_600_000_000);
+        assert_eq!(opus.scope.models, ["opus"]);
+        let extra = q.window("seven_day_overage_included").unwrap();
+        assert_eq!(extra.resets_at, 1_790_800_000_000);
+        assert!(extra.scope.models.is_empty());
+        assert_eq!(
+            q.window("something_new").unwrap().resets_at,
+            1_791_000_000_000
+        );
+        assert_eq!(q.weekly().unwrap().id, "seven_day");
+        assert_eq!(q.used("claude-opus-5-5"), 100.0);
+        assert_eq!((q.used("claude-sonnet-5") + 0.5) as i64, 90);
     }
 
     #[test]
