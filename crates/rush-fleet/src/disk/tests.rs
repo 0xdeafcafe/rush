@@ -512,7 +512,12 @@ fn targets_planned_and_applied() {
         &["debug/.fingerprint", "debug/deps/libnew.rlib"],
     );
     let working = target_at(&scratch, "p/s4/work-target", three_days, &[]);
-    let rules = built_in_rules();
+    // The targets alone: the scratch rule would take their idle folders
+    // whole (scratch_goes_oldest_first).
+    let rules: Vec<Rule> = built_in_rules()
+        .into_iter()
+        .filter(|r| r.kind != Kind::Scratch)
+        .collect();
     let now = now_ms();
     let scan = scan_of(
         &scratch,
