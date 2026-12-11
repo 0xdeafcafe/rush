@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::cargo::{freeable, in_use, is_target};
 use super::find::{Scan, find_candidates, remove_worktree_git};
 use super::plan::plan;
+use super::ruleset::runs_always;
 use super::{Act, CARGO_TARGET, Candidate, Done, How, InUse, Kept, Level, Outcome, Rule, level};
 use crate::sweep::{never_touch, remove_tree, run_command};
 use crate::temp::agent_event;
@@ -301,17 +302,27 @@ pub fn event_fields(free: u64, lv: Option<Level>, o: &Outcome, why: &str) -> Val
 /// says what it did, or why it did nothing.
 pub fn run(scan: &Scan, handed: Vec<Candidate>, rules: &[Rule], free: u64, now: Ms) -> Outcome {
     let Some(lv) = level(free) else {
-        let why = if free == 0 {
-            "couldn't read the disk's free space"
-        } else {
-            "enough free"
-        };
-        agent_event(
-            None,
-            "disk-clean",
-            event_fields(free, None, &Outcome::default(), why),
-        );
-        return Outcome::default();
+        if free == 0 {
+            agent_event(
+                None,
+                "disk-clean",
+                event_fields(
+                    free,
+                    None,
+                    &Outcome::default(),
+                    "couldn't read the disk's free space",
+                ),
+            );
+            return Outcome::default();
+        }
+        // Enough free: only the rules that run whatever the space, at
+        // their normal numbers.
+        let always: Vec<Rule> = rules
+            .iter()
+            .filter(|r| runs_always(&r.kind))
+            .cloned()
+            .collect();
+        return run_while(scan, handed, &always, free, Level::Normal, now, || true);
     };
     run_while(
         scan,

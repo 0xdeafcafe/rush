@@ -103,6 +103,7 @@ fn built_in_rules_read_short() {
         ("cargo-target", "2d", "30m"),
         ("cargo-artifacts", "2d, 3 past 1d", "6h, 3 past 1h"),
         ("worktree", "3d", "3d"),
+        ("scratch", "1d", "6h"),
         ("kache", "–", "runs"),
         ("go-mod-cache", "–", "0"),
     ] {

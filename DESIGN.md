@@ -1788,23 +1788,29 @@ engine (rush-fleet's `disk` module) on data rules. Plugins only report
 what they find; the cleanup agent only proposes rules.
 
 - Levels by free space (`disk::level`): normal under 50G
-  (`NORMAL_UNDER`), low under 40G (`LOW_UNDER`); nothing at or above 50G,
-  nor when free can't be read (0).
+  (`NORMAL_UNDER`), low under 40G (`LOW_UNDER`); at or above 50G only
+  the rules that run whatever the space (`runs_always`: the worktree
+  rule), at their normal numbers, hourly (`AUTO_EVERY_HEALTHY`); nothing
+  when free can't be read (0). Hundreds of agent worktrees (100 GB on one
+  Mac, December 2026) piled up with plenty free, which a low-only rule
+  never saw.
 - A rule (`disk::Rule`): id, title, kind, enabled, and its numbers per
   level (`normal`, `low`: `Params` with `idleSecs`, `ageSecs`, `keep`,
   `supersededSecs`); a level with none is one the rule doesn't run at.
   Kinds: `cargo-target` (a whole target no build touched for idle),
   `cargo-artifacts` (deps artifacts and incremental sessions older than
   age; of each crate's builds the newest keep stay, older ones go once
-  superseded old), `worktree` (merged into base, clean, idle, nothing
-  working there), `cache-dir` (a folder its tool makes again, idle; each
+  superseded old), `worktree` (its commits kept, clean, idle, nothing
+  working there), `scratch` (a session's scratch folder, idle, its
+  session not working, the oldest first), `cache-dir` (a folder its tool makes again, idle; each
   hex-named folder in it; or Go's module cache through go clean),
   `tool-command` (a tool's own clean-up, run once), `plugin-candidate`
   (what plugins report of a kind, idle).
 - The built-in rules are what the clean-ups did on their own before:
   targets 2 days idle (30 minutes low), artifacts 2 days old (6 hours
   low), builds past the newest 3 a day old (an hour low), worktrees 3
-  days idle, kache's store emptied when low; plus rules.rs's `BUILT_IN`
+  days idle, sessions' scratch folders a day idle (6 hours low), kache's
+  store emptied when low; plus rules.rs's `BUILT_IN`
   cache folders and Go's module cache, which Clean up offered, only when
   low.
   Why the numbers: a target built every few minutes is never idle (one
@@ -1841,7 +1847,11 @@ what they find; the cleanup agent only proposes rules.
   artifacts (deps files with the crate and build `build_of` names, and
   incremental sessions); the linked worktrees, looked at as reap.rs did
   (when anything changed, git status, processes working there, how its
-  commits are kept); each cache-dir rule's folders, walked. A target or
+  commits are kept: merged into base, or on a branch, which removing the
+  worktree keeps; only a detached worktree's own commits aren't); each
+  session's scratch folder, two below each scratch root
+  (`scratch_candidates`: when anything in it changed, its session by id,
+  whether that's working); each cache-dir rule's folders, walked. A target or
   worktree belongs to the session whose cwd it's in or whose id is on
   its path, a working one first.
 - On a 1 TB Mac the old cleaner recorded 46.1 GB free at 14:10 UTC
@@ -1871,8 +1881,11 @@ what they find; the cleanup agent only proposes rules.
   target too. A worktree a session is working in, or not yet idle, is
   neither done nor kept; an idle one goes when nothing refuses it
   (locked, uncommitted files, git status failed, processes there or not
-  knowing, commits not in the default branch, in use), else it's kept
-  with those reasons. Only what a rule would act on is said to stay.
+  knowing, a detached commit not in the default branch, in use), else
+  it's kept with those reasons. An idle scratch folder goes unless its
+  session is working or it's in use; scratch folders come after every
+  other act, the oldest first, so the run stops (free back above the
+  level) with the newest still there. Only what a rule would act on is said to stay.
   Tool commands run last, after every removal. Of several enabled rules
   of a kind, the first that runs at the level decides.
 - `apply(act, in_use)` asks in_use right before each removal and goes

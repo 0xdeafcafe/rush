@@ -87,6 +87,8 @@ fn built_in_rules_are_todays() {
         ),
         ("worktree", Level::Normal, (Some(72 * H), None, None, None)),
         ("worktree", Level::Low, (Some(72 * H), None, None, None)),
+        ("scratch", Level::Normal, (Some(24 * H), None, None, None)),
+        ("scratch", Level::Low, (Some(6 * H), None, None, None)),
         ("kache", Level::Low, (None, None, None, None)),
         (
             "cache:.cache/prisma",
@@ -1443,4 +1445,100 @@ fn only_known_tools_run() {
         }]
     );
     assert!(f.exists(), "nothing of it ran");
+}
+
+fn scratch_dir(path: &str, idle: Ms, f: impl FnOnce(&mut Facts)) -> Candidate {
+    let mut facts = Facts {
+        mtime: Some(T - idle),
+        ..Facts::default()
+    };
+    f(&mut facts);
+    Candidate {
+        path: path.into(),
+        kind: SCRATCH.into(),
+        facts,
+        ..Candidate::default()
+    }
+}
+
+// Sessions' scratch folders go the oldest first, after everything else,
+// once idle past the rule's time; a working session's, or one in use,
+// stays; a recent one isn't due.
+#[test]
+fn scratch_goes_oldest_first() {
+    let rules = built_in_rules();
+    let cands = vec![
+        scratch_dir("/s/p/a", 2 * DAY_MS, |_| {}),
+        scratch_dir("/s/p/b", 9 * DAY_MS, |_| {}),
+        scratch_dir("/s/p/c", 3 * HOUR_MS, |_| {}),
+        scratch_dir("/s/p/d", 5 * DAY_MS, |f| f.working = true),
+        scratch_dir("/s/p/e", 5 * DAY_MS, |f| f.in_use = InUse::Yes),
+        scratch_dir("/s/p/f", 4 * DAY_MS, |_| {}),
+        wt("/w", 4 * DAY_MS, |_| {}),
+    ];
+    let (acts, kept) = plan(&cands, &rules, Level::Normal, T);
+    let paths: Vec<_> = acts
+        .iter()
+        .map(|a| a.path.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(paths, ["/w", "/s/p/b", "/s/p/f", "/s/p/a"]);
+    let kept: Vec<_> = kept
+        .iter()
+        .map(|k| k.path.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(kept, ["/s/p/d", "/s/p/e"]);
+    let (acts, _) = plan(&cands, &rules, Level::Low, T);
+    assert!(
+        !acts.iter().any(|a| a.path == Path::new("/s/p/c")),
+        "3h is under low's 6h"
+    );
+}
+
+// With enough free only the worktree rule runs.
+#[test]
+fn only_worktrees_run_whatever_the_space() {
+    let always: Vec<_> = built_in_rules()
+        .into_iter()
+        .filter(|r| runs_always(&r.kind))
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(always, ["worktree"]);
+}
+
+// A session's scratch folder is found two below a root, with its session
+// and whether it's working; links aren't followed.
+#[test]
+fn scratch_found_by_session() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("rush");
+    std::fs::create_dir_all(root.join("app-1/abcd1234")).unwrap();
+    std::fs::create_dir_all(root.join("app-1/ffff0000")).unwrap();
+    std::os::unix::fs::symlink(d.path(), root.join("app-1/link")).unwrap();
+    let scan = Scan {
+        scratch: vec![root.clone()],
+        sessions: vec![Session {
+            id: "abcd1234-5678".into(),
+            cwd: "/x".into(),
+            working: true,
+        }],
+        ..Scan::default()
+    };
+    let got = scratch_candidates(&scan, T, 3600);
+    let said: Vec<_> = got
+        .iter()
+        .map(|c| {
+            (
+                c.path.file_name().unwrap().to_string_lossy().into_owned(),
+                c.facts.session.clone(),
+                c.facts.working,
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("abcd1234".to_string(), "abcd1234-5678".to_string(), true),
+            ("ffff0000".to_string(), String::new(), false),
+        ]
+    );
 }

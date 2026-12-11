@@ -241,7 +241,7 @@ fn merged(ctx: &Ctx, w: &Worktree, base: &str) -> String {
         return String::new();
     }
     if base.is_empty() {
-        return String::new();
+        return format!("its commits stay on {}", w.branch);
     }
     let head = format!("refs/heads/{}", w.branch);
     if command(
@@ -271,7 +271,8 @@ fn merged(ctx: &Ctx, w: &Worktree, base: &str) -> String {
             w.branch
         );
     }
-    String::new()
+    // Removing the worktree keeps its branch, and the branch its commits.
+    format!("its commits stay on {}", w.branch)
 }
 
 /// When anything in a worktree last changed, outside node_modules, and its
