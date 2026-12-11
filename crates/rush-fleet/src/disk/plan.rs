@@ -16,7 +16,7 @@ use rush_core::time::Ms;
 
 use super::cargo::{managed_graph, old_artifacts, superseded_artifacts};
 use super::{
-    Act, CACHE_DIR, CARGO_TARGET, Candidate, How, InUse, Kept, Kind, Level, Params, Rule,
+    Act, CACHE_DIR, CARGO_TARGET, Candidate, How, InUse, Kept, Kind, Level, Params, Rule, SCRATCH,
     TOOL_COMMAND, WORKTREE,
 };
 use crate::rules::decide;
@@ -68,15 +68,21 @@ fn act(c: &Candidate, rule: &Rule, why: String, how: How) -> Act {
 /// goes only on no).
 pub fn plan(cands: &[Candidate], rules: &[Rule], lv: Level, now: Ms) -> (Vec<Act>, Vec<Kept>) {
     let (mut acts, mut keep) = (Vec::new(), Vec::new());
+    let mut scratches = Vec::new();
     for c in cands {
         match c.kind.as_str() {
             CARGO_TARGET => cargo(c, rules, lv, now, &mut acts, &mut keep),
             WORKTREE => worktree(c, rules, lv, now, &mut acts, &mut keep),
             CACHE_DIR => cache_dir(c, rules, lv, now, &mut acts, &mut keep),
+            SCRATCH => scratch(c, rules, lv, now, &mut scratches, &mut keep),
             TOOL_COMMAND => {}
             _ => plugin(c, rules, lv, now, &mut acts, &mut keep),
         }
     }
+    // Scratch folders after the rest, the oldest first: removal stops once
+    // there's enough free, so the newest stay longest.
+    scratches.sort_by(|a: &(Ms, Act), b| a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path)));
+    acts.extend(scratches.into_iter().map(|(_, a)| a));
     once(&mut acts);
     for r in rules {
         if let Kind::ToolCommand { command, why } = &r.kind
@@ -271,6 +277,38 @@ fn worktree(
         f.merged
     );
     acts.push(act(c, r, why, How::RemoveWorktree { repo }));
+}
+
+/// A session's scratch folder: once nothing in it changed for the
+/// scratch rule's idle, unless its session is working or something uses
+/// it. With when it last changed, for the oldest first.
+fn scratch(
+    c: &Candidate,
+    rules: &[Rule],
+    lv: Level,
+    now: Ms,
+    out: &mut Vec<(Ms, Act)>,
+    keep: &mut Vec<Kept>,
+) {
+    let Some((r, p)) = first(rules, lv, |k| *k == Kind::Scratch) else {
+        return;
+    };
+    let Some(idle) = c.facts.idle(now) else {
+        return;
+    };
+    if idle < ms(p.idle_secs.unwrap_or(0)) {
+        return;
+    }
+    if c.facts.working {
+        keep.push(kept(c, r, "idle, but its session is working"));
+        return;
+    }
+    if c.facts.in_use == InUse::Yes {
+        keep.push(kept(c, r, "idle, but in use"));
+        return;
+    }
+    let why = format!("a session's scratch folder, untouched for {}", span(idle));
+    out.push((c.facts.mtime.unwrap_or(0), act(c, r, why, How::Remove)));
 }
 
 /// A cache folder: by the rule that found it, once nothing in it changed

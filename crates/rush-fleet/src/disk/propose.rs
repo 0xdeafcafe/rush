@@ -87,7 +87,7 @@ pub fn check_rule(r: &Rule, home: &str) -> Result<(), String> {
         ));
     }
     match &r.kind {
-        Kind::CargoTarget | Kind::Worktree => {
+        Kind::CargoTarget | Kind::Worktree | Kind::Scratch => {
             if levels.iter().any(|p| p.idle_secs.is_none()) {
                 return Err(format!(
                     "{id}: say how long it sits idle (idleSecs) at each level it runs at"

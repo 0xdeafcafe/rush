@@ -4,7 +4,9 @@
 //! clean/disk.rs (targets 2 days idle, 30 minutes when low; artifacts 2
 //! days old, 6 hours when low; superseded builds past the newest 3, a day
 //! old, an hour when low; kache's store emptied when low), reap.rs
-//! (worktrees merged, clean and 3 days idle) and rules.rs BUILT_IN (cache
+//! (worktrees clean, kept and 3 days idle, whatever the free space),
+//! sessions' scratch folders (a day idle, 6 hours when low, the oldest
+//! first) and rules.rs BUILT_IN (cache
 //! folders, and Go's module cache through go clean). Rust-only.
 //!
 //! The file keeps only what differs from the built-in rules (your edits,
@@ -45,10 +47,15 @@ pub enum Kind {
     /// sessions older than age go, and builds of a crate past the newest
     /// keep once superseded old.
     CargoArtifacts,
-    /// A linked worktree goes once its commits are in its base branch,
-    /// nothing is uncommitted, nothing changed for idle, and nothing works
-    /// there.
+    /// A linked worktree goes once its commits are kept (in its base
+    /// branch, or on its own branch, which stays), nothing is uncommitted,
+    /// nothing changed for idle, and nothing works there. It runs whatever
+    /// the disk's free space ([`runs_always`]).
     Worktree,
+    /// A session's scratch folder ($TMPDIR) goes once nothing in it
+    /// changed for idle, its session isn't working and nothing uses it:
+    /// the oldest first, until there's enough free.
+    Scratch,
     /// A cache folder its tool makes again goes once nothing in it changed
     /// for idle (0: whenever the rule runs). path may start with ~; with
     /// each, the rule is for each folder in it named in hex (a
@@ -70,6 +77,12 @@ pub enum Kind {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// Whether rules of kind run with enough free too, not only when the disk
+/// is low: worktrees, which otherwise pile up by the hundred.
+pub fn runs_always(kind: &Kind) -> bool {
+    *kind == Kind::Worktree
 }
 
 /// A rule's numbers at one level. What a kind doesn't use is None.
@@ -202,6 +215,14 @@ pub fn built_in_rules() -> Vec<Rule> {
             enabled: true,
             normal: Some(at(3 * DAY)),
             low: Some(at(3 * DAY)),
+        },
+        Rule {
+            id: "scratch".into(),
+            title: "Sessions' scratch folders, the oldest first".into(),
+            kind: Kind::Scratch,
+            enabled: true,
+            normal: Some(at(DAY)),
+            low: Some(at(6 * HOUR)),
         },
         Rule {
             id: "kache".into(),

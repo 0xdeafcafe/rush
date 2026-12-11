@@ -38,6 +38,9 @@ use crate::style::disk as size;
 pub const AUTO_EVERY: Ms = 10 * 60_000;
 /// How often while free is under disk::LOW_UNDER.
 pub const AUTO_EVERY_LOW: Ms = 2 * 60_000;
+/// How often with enough free: only the rules that run whatever the space
+/// (disk::runs_always: worktrees).
+pub const AUTO_EVERY_HEALTHY: Ms = 60 * 60_000;
 /// How long the plugins have to say what they found; one that hasn't by
 /// then is left out of this run.
 pub const CANDIDATES_WAIT: Duration = Duration::from_secs(10);
@@ -60,10 +63,11 @@ pub fn engine_lock() -> MutexGuard<'static, ()> {
 
 /// Uses watch_machine's existing statfs readings. Crossings bypass the regular
 /// interval. A loss of 1 GiB since the last run brings the next scan forward
-/// to one minute. A healthy or unknown reading never starts a scan.
+/// to one minute. A healthy reading starts one every AUTO_EVERY_HEALTHY, for
+/// the rules that run whatever the space; an unknown one never does.
 pub fn auto_due(last: Ms, previous_free: u64, free: u64, now: Ms) -> bool {
     let Some(level) = disk::level(free) else {
-        return false;
+        return free > 0 && (last == 0 || now.saturating_sub(last) >= AUTO_EVERY_HEALTHY);
     };
     let previous = disk::level(previous_free);
     let crossed = previous.is_none() || (level == disk::Level::Low && previous != Some(level));
@@ -561,6 +565,9 @@ mod tests {
             (1, 35, 35, false),
             (2, 35, 35, true),
             (15, 30, 50, false),
+            (59, 80, 80, false),
+            (60, 80, 80, true),
+            (60, 80, 0, false),
             (15, 30, 0, false),
         ] {
             assert_eq!(

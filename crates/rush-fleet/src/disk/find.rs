@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use rush_core::time::Ms;
 
 use super::cargo::{SCAN_DEPTH, artifacts, find_targets, target_activity};
-use super::{CACHE_DIR, CARGO_TARGET, Candidate, Facts, Kind, Level, Rule, WORKTREE};
+use super::{CACHE_DIR, CARGO_TARGET, Candidate, Facts, Kind, Level, Rule, SCRATCH, WORKTREE};
 use crate::temp::ms_of;
 use crate::worktree::{git, git_within};
 
@@ -228,6 +228,9 @@ pub fn find_candidates(scan: &Scan, rules: &[Rule], lv: Level, now: Ms) -> Vec<C
             out.push(look(scan, repo, w, &base, now, idle));
         }
     }
+    if let Some(idle) = runs(&|k| *k == Kind::Scratch).map(|p| p.idle_secs.unwrap_or(0)) {
+        out.extend(scratch_candidates(scan, now, idle));
+    }
     for r in rules {
         if let (
             Kind::CacheDir {
@@ -257,6 +260,55 @@ pub fn find_candidates(scan: &Scan, rules: &[Rule], lv: Level, now: Ms) -> Vec<C
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path).then(a.kind.cmp(&b.kind)));
+    out
+}
+
+/// Sessions' scratch folders, <root>/<project>/<session> in each scratch
+/// root, each with when anything in it last changed (looked at no further
+/// than a change within idle) and whether its session is working. Only
+/// real folders, never links.
+pub fn scratch_candidates(scan: &Scan, now: Ms, idle: u64) -> Vec<Candidate> {
+    let since = now - (idle as Ms).saturating_mul(1000);
+    let mut out = Vec::new();
+    for root in &scan.scratch {
+        for proj in dirs_in(root) {
+            for dir in dirs_in(&proj) {
+                let name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let s = scan
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == name || (name.len() >= 8 && s.id.starts_with(&name)));
+                let last = last_touched(&dir, since);
+                out.push(Candidate {
+                    path: dir,
+                    kind: SCRATCH.into(),
+                    facts: Facts {
+                        mtime: Some(last),
+                        session: s.map(|s| s.id.clone()).unwrap_or_default(),
+                        working: s.is_some_and(|s| s.working),
+                        ..Facts::default()
+                    },
+                    ..Candidate::default()
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The real folders in p, not links, by name.
+fn dirs_in(p: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_dir(p))
+        .collect();
+    out.sort();
     out
 }
 
@@ -353,10 +405,15 @@ fn ok(dir: &Path, args: &[&str]) -> bool {
 
 /// How a worktree's commits are kept, "" when they aren't: its branch is
 /// in the default branch, or its upstream is gone and every patch is in
-/// it, or it's detached at a commit the default branch has.
+/// it, or it's detached at a commit the default branch has, or else it's on
+/// a branch, which removing the worktree keeps. Only a detached worktree's
+/// own commits are ever not kept.
 fn merged(repo: &Path, w: &GitWorktree, base: &str) -> String {
     if base.is_empty() {
-        return String::new();
+        if w.branch.is_empty() {
+            return String::new();
+        }
+        return format!("its commits stay on {}", w.branch);
     }
     if w.branch.is_empty() {
         if ok(&w.path, &["merge-base", "--is-ancestor", "HEAD", base]) {
@@ -379,7 +436,8 @@ fn merged(repo: &Path, w: &GitWorktree, base: &str) -> String {
             w.branch
         );
     }
-    String::new()
+    // Removing the worktree keeps its branch, and the branch its commits.
+    format!("its commits stay on {}", w.branch)
 }
 
 /// When anything in a worktree last changed, outside node_modules, and its

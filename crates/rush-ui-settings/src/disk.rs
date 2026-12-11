@@ -353,7 +353,8 @@ pub fn what_it_does(r: &Rule) -> String {
     match &r.kind {
         Kind::CargoTarget => "A cargo target goes whole once no build touched it for its idle time, unless a session is working on it.".into(),
         Kind::CargoArtifacts => "In a cargo target that stays, deps artifacts and incremental sessions past its age go; of each crate's builds the newest keep stay, and older ones go once superseded that long.".into(),
-        Kind::Worktree => "A linked worktree goes once its commits are in its base branch, nothing is uncommitted, nothing changed for its idle time and nothing works there. Its branch stays.".into(),
+        Kind::Worktree => "A linked worktree goes once nothing is uncommitted, nothing changed for its idle time and nothing works there, whatever the free space. Its branch stays, with its commits; a detached one goes only once its commit is in the base branch.".into(),
+        Kind::Scratch => "A session's scratch folder goes once nothing in it changed for its idle time, its session isn't working and nothing uses it: the oldest first, until there's enough free.".into(),
         Kind::CacheDir { path, why, each, go_clean } => {
             if *go_clean {
                 let at = if path.is_empty() { "where Go keeps it".to_string() } else { path.clone() };

@@ -29,6 +29,7 @@ pub use cargo::{
 };
 pub use find::{
     GitWorktree, Scan, Session, cache_dirs, find_candidates, last_touched, parse_worktrees,
+    scratch_candidates,
 };
 pub use plan::plan;
 pub use propose::{
@@ -37,7 +38,7 @@ pub use propose::{
 };
 pub use ruleset::{
     DISK_RULES_FILE, DISK_RULES_LOCK, Kind, Params, Proposal, Rule, RulesFile, built_in_rules,
-    load_rules, merge_built_in, rules_path, update_rules,
+    load_rules, merge_built_in, rules_path, runs_always, update_rules,
 };
 
 use std::path::PathBuf;
@@ -89,6 +90,8 @@ pub const CARGO_TARGET: &str = "cargo-target";
 pub const WORKTREE: &str = "worktree";
 /// A folder a cache-dir rule names.
 pub const CACHE_DIR: &str = "cache-dir";
+/// A session's scratch folder: <scratch root>/<project>/<session>.
+pub const SCRATCH: &str = "scratch";
 /// What a tool-command rule runs: not a folder.
 pub const TOOL_COMMAND: &str = "tool-command";
 
