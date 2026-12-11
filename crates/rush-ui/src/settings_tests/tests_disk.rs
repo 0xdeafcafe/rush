@@ -306,7 +306,7 @@ fn disk_page_shows_switch_levels_and_rules() {
     // As start::install does once hosts can start sessions (the process's
     // first; set here so the test doesn't hang on another's order).
     disk::on_research(rush_ui_projects_machine::research::research_now);
-    let (mut m, _d) = model(240, 60);
+    let (mut m, _d) = model(240, 70);
     set_settings_page(&mut m, PAGE_DISK);
     let b = body(&m, 230);
     for want in [
@@ -337,7 +337,7 @@ fn disk_page_shows_switch_levels_and_rules() {
 /// says it's off and changed, and r puts it back.
 #[test]
 fn disk_rule_switched_and_reset() {
-    let (mut m, _d) = model(240, 60);
+    let (mut m, _d) = model(240, 70);
     set_settings_page(&mut m, PAGE_DISK);
     to_row(&mut m, "kache's store");
     press(&mut m, "space");
@@ -363,7 +363,7 @@ fn disk_rule_switched_and_reset() {
 /// in full; dismissing takes x twice.
 #[test]
 fn disk_proposal_accepted_after_seeing_its_command() {
-    let (mut m, _d) = model(240, 60);
+    let (mut m, _d) = model(240, 70);
     let long = "--older-than-thirty-days-and-not-in-any-lockfile";
     update_rules(|f| {
         f.proposed.push(proposal(
@@ -409,7 +409,7 @@ fn disk_proposal_accepted_after_seeing_its_command() {
 /// their config.json keys, and General keeps only the memory row.
 #[test]
 fn disk_rows_moved_from_general() {
-    let (mut m, _d) = model(240, 60);
+    let (mut m, _d) = model(240, 70);
     set_settings_page(&mut m, PAGE_DISK);
     let secs = disk::sections(&m);
     let titles: Vec<&str> = secs.iter().map(|s| s.title.as_str()).collect();
@@ -502,7 +502,7 @@ fn disk_rows_moved_from_general() {
 /// projects only once opted in, and each switch says what it costs.
 #[test]
 fn spotlight_and_time_machine_rows() {
-    let (mut m, _d) = model(240, 60);
+    let (mut m, _d) = model(240, 70);
     set_settings_page(&mut m, PAGE_DISK);
     let secs = disk::sections(&m);
     let quiet = secs
@@ -555,7 +555,7 @@ fn spotlight_and_time_machine_rows() {
 #[cfg(target_os = "macos")]
 #[test]
 fn scratch_volume_made_only_on_yes() {
-    let (mut m, _d) = model(240, 60);
+    let (mut m, _d) = model(240, 70);
     set_settings_page(&mut m, PAGE_DISK);
     let secs = disk::sections(&m);
     let sec = secs
