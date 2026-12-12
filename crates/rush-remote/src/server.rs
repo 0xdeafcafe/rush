@@ -231,6 +231,10 @@ impl Server {
         }
         match segs.as_slice() {
             ["api", "machines"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.machines()),
+            ["api", "agents"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.agents()),
+            ["api", "agents", kind, "choices"] if !kind.is_empty() => {
+                allow(get, "GET, HEAD").unwrap_or_else(|| self.agent_choices(kind))
+            }
             ["api", "sessions"] => match m {
                 "GET" | "HEAD" => self.list(),
                 "POST" => self.start_session(r),
@@ -348,6 +352,39 @@ impl Server {
             me: false,
         }));
         write_json(&out)
+    }
+
+    // A read never signs an agent in. Only ask the selected agent for
+    // models: a lister can talk to a local model server.
+    fn agents(&self) -> Response {
+        let agents: Vec<_> = rush_host::kind::installed(&self.reg)
+            .into_iter()
+            .map(|a| json!({"kind": a.kind().as_str(), "name": a.name()}))
+            .collect();
+        write_json(&agents)
+    }
+
+    fn agent_choices(&self, kind: &str) -> Response {
+        let Some(a) = rush_host::kind::installed(&self.reg)
+            .into_iter()
+            .find(|a| a.kind().as_str() == kind)
+        else {
+            return fail(404, "agent unavailable on this machine");
+        };
+        let mut choices = self.reg.choices_of(kind).unwrap_or_default();
+        if choices.models.is_empty()
+            && let Some(lister) = a.model_lister()
+            && let Some(profile) = self.reg.profiles_of(&a).first()
+        {
+            choices.models = lister.list_models(profile);
+        }
+        let models: Vec<_> = choices
+            .models
+            .iter()
+            .map(|m| json!({"id": m.id, "note": m.note, "context": m.context}))
+            .collect();
+        let efforts: Vec<_> = choices.efforts.iter().map(|e| &e.id).collect();
+        write_json(&json!({"models": models, "efforts": efforts}))
     }
 
     /// This machine's sessions, each with whether its host is running.

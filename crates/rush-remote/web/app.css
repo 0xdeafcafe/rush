@@ -95,3 +95,33 @@
 .say th{color:var(--color-bright);font-weight:var(--font-weight-semibold)}
 /* Safari on a phone zooms in on a focused field whose text is under 16px */
 @media (pointer:coarse){input,textarea,select,.field,.composer textarea{font-size:16px}}
+
+.session-filter{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:.5rem;padding:1rem .75rem 0}
+.session-filter .field{min-width:0;height:2.5rem}
+.session-filter select{max-width:10rem}
+.session-filter button:disabled{visibility:hidden}
+#list:has(+ #oth #othlist) .empty[role=status]{display:none}
+#actions #new{color:var(--color-ground);background:var(--color-orange);font-weight:600;padding-inline:.75rem}
+#actions #new:hover{filter:brightness(1.1)}
+.row-sub .why .text-faint{color:var(--color-dim)}
+.session-filter select,.session-filter button,#mkform select{cursor:pointer}
+button.rule{width:100%;text-align:left;cursor:pointer}
+button.rule:is(:hover,:focus-visible) b{color:var(--color-orange)}
+@media(max-width:36rem){
+  .session-filter{grid-template-columns:minmax(0,1fr) auto;gap:.375rem}
+  .session-filter input{grid-column:1/-1}
+  .session-filter select{max-width:none}
+  .appbar{gap:.25rem;padding-inline:.5rem}
+  .appbar:has(#new){flex-wrap:wrap;padding-bottom:.375rem}
+  #actions:has(#new){width:100%;justify-content:space-between;flex-wrap:wrap}
+  #actions select{max-width:7rem}
+  .appbar-title:has(+ #actions #new) small{flex-wrap:wrap}
+  #actions .key{min-height:2.25rem}
+}
+.agent-options{display:flex;flex-wrap:wrap;gap:.75rem}
+.agent-options label{flex:1 1 9rem;min-width:0;color:var(--color-sub)}
+.agent-options label:first-child{flex-grow:3;flex-basis:15rem}
+.agent-options .field{display:block;margin-top:.25rem;height:2.5rem}
+#mkform fieldset{min-width:0}
+#modelNote{overflow-wrap:anywhere}
+#modelNote:empty{display:none}

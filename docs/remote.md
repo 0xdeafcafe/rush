@@ -16,7 +16,16 @@ server in front of those hosts. This is the simpler plan that replaced
 - **`rush serve`** (`internal/remote`) runs on every machine. It listens on
   `127.0.0.1:7878` by default, and only ever runs work on its own machine.
   - `GET /api/sessions` lists sessions, like `rush session list`.
+  - `GET /api/agents` lists installed session agents on the chosen machine,
+    each with its `kind` and `name`. This checks installation only. A session
+    can still require a sign-in or key. `GET /api/agents/{kind}/choices`
+    returns that agent's `models` (each with `id`, `note` and `context` in
+    tokens, zero when unknown) and `efforts` (ids). An unavailable kind
+    answers 404. Neither endpoint returns account details.
   - `POST /api/sessions` starts one, through `rush session start`'s own code.
+    The web form sends `cwd`, `prompt`, `agent`, `model` and `effort`. Blank
+    choices keep the machine's defaults. The model field also accepts a
+    typed id. *Other agent* accepts a kind on a peer without the catalogue.
   - `GET /api/sessions/{id}/events` is a Server-Sent Events stream. A running
     host's lines are decoded and sent as neutral events (`{"t":…,"e":…}`),
     with the host's replay first. A host that isn't running sends its saved
@@ -120,12 +129,10 @@ server in front of those hosts. This is the simpler plan that replaced
   (`ui.Model.Follow`), showing and doing what you ask but leaving switching
   logins, sleep, orphans, tidying and notifications to it; with none, it
   leads, and a rush opened on the Mac later takes over.
-- **Web app** (`internal/remote/web`) is embedded plain HTML and JS, in
-  rush's own look (one monospace face, its colours from `internal/ui/style.go`,
-  dark and light). Its CSS is Tailwind, built from `webstyle/app.css` by
-  `go generate ./internal/remote` (which installs Tailwind 4 in a scratch
-  folder) and committed, so `go install` needs no Node; styles the Tailwind
-  build has no class for are hand-written after it, in its variables. Routes
+- **Web app** (`crates/rush-remote/web`) is plain HTML and JS with a
+  committed stylesheet, embedded by `crates/rush-remote/src/web.rs`.
+  The browser checks in `tools/web-check.cjs` run against fixture data
+  with Chrome and `playwright-core` on Node's module path. Routes
   are the hash alone (`#/`, `#/s/<machine>/<id>`, `#/new`, `#/devices`,
   `#/fleet`); each screen is a scope whose streams and timers end when you
   leave it, and whose late answers are dropped, so nothing draws over the
@@ -134,7 +141,14 @@ server in front of those hosts. This is the simpler plan that replaced
   changes, a keepalive every 15s, and first the browser's own device id); a
   peer without it is polled. It also serves a PWA manifest and a service
   worker.
-  - A conversation pages its history back as you scroll up (the endpoint
+  - On home and fleet, press `/` to find sessions. Words match across
+    name, id, machine, folder, agent, model and activity. Pick a state
+    to narrow the list, or press Escape in search to clear both filters.
+    A matching run stays visible when its parent is filtered out.
+    Click a state heading to fold it until the next search or filter change.
+    The totals above the list include hidden sessions.
+  - A conversation renders streaming text once per animation frame and
+    pages its history back as you scroll up (the endpoint
     above), keeps only a window of it in the DOM, and draws what a turn
     holds as the TUI does: tool calls with their arguments and output,
     files read and edited (a diff), todos, thinking, plans, subagent

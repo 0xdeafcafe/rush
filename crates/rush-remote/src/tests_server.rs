@@ -60,6 +60,87 @@ fn cookie(t: &str) -> String {
 }
 
 #[test]
+fn start_choices_are_private_and_loaded_per_agent() {
+    use rush_core::adapter::{
+        self, Choice, Choices, Chooser, Conn, Driver, ModelLister, Sink, StartOptions,
+    };
+    use serde_json::json;
+
+    struct Picker;
+
+    impl Adapter for Picker {
+        fn kind(&self) -> Kind {
+            Kind::from("picker")
+        }
+        fn name(&self) -> String {
+            "Test picker".into()
+        }
+        fn features(&self) -> Features {
+            Features::default()
+        }
+        fn level(&self) -> Level {
+            Level::default()
+        }
+        fn profiles(&self) -> Vec<Profile> {
+            vec![Profile {
+                dir: "/private/profile".into(),
+                ..Profile::default()
+            }]
+        }
+        rush_core::has!(driver: Driver, chooser: Chooser, model_lister: ModelLister);
+    }
+    impl Driver for Picker {
+        fn start(&self, _: StartOptions, _: Arc<dyn Sink>) -> adapter::Result<Box<dyn Conn>> {
+            panic!("browsing agents must never start a session")
+        }
+    }
+    impl Chooser for Picker {
+        fn choices(&self) -> Choices {
+            Choices {
+                efforts: vec![Choice {
+                    id: "high".into(),
+                    ..Choice::default()
+                }],
+                ..Choices::default()
+            }
+        }
+    }
+    impl ModelLister for Picker {
+        fn list_models(&self, p: &Profile) -> Vec<Choice> {
+            assert_eq!(p.dir, "/private/profile");
+            vec![Choice {
+                id: "provider/model".into(),
+                note: "Fast".into(),
+                context: 8192,
+            }]
+        }
+    }
+    let _h = home();
+    let s = server(vec![]);
+    s.reg.register(Picker);
+    s.reg.register(Paged); // a reader without a driver
+    let b = bearer(TOKEN);
+    let headers = [("Authorization", b.as_str())];
+    for path in ["/api/agents", "/api/agents/picker/choices"] {
+        assert_eq!(call(&s, "GET", path, "", &[]).status, 401);
+        assert_eq!(call(&s, "POST", path, "{}", &headers).status, 405);
+    }
+    let get = |path| call(&s, "GET", path, "", &headers);
+    assert_eq!(
+        page_json(get("/api/agents")),
+        json!([{"kind":"picker", "name":"Test picker"}])
+    );
+    assert_eq!(
+        page_json(get("/api/agents/picker/choices")),
+        json!({
+            "models":[{"id":"provider/model","note":"Fast","context":8192}], "efforts":["high"]
+        })
+    );
+    assert_eq!(get("/api/agents/paged/choices").status, 404);
+    assert_eq!(get("/api/agents/missing/choices").status, 404);
+}
+
+#[test]
 fn auth_origin_and_ops() {
     let _h = home();
     let s = server(vec![]);

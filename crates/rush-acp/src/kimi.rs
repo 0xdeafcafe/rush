@@ -312,7 +312,11 @@ impl ModelLister for Kimi {
                 context: m.max_context_size,
             })
             .collect();
-        out.sort_by(|a, b| a.id.cmp(&b.id));
+        // The first model can take the provider's short name in the
+        // agent catalogue. Respect the same default as kimi_credential.
+        out.sort_by(|a, b| {
+            (a.id != cfg.default_model, &a.id).cmp(&(b.id != cfg.default_model, &b.id))
+        });
         out
     }
 }
@@ -421,6 +425,22 @@ mod tests {
             kind: Kind::from("kimi"),
             dir: path_str(dir),
             ..Profile::default()
+        }
+    }
+
+    #[test]
+    fn configured_default_leads_the_picker() {
+        let d = tempfile::tempdir().unwrap();
+        for (default, want) in [
+            ("k3", ["k3", "custom", "fast"]),
+            ("gone", ["custom", "fast", "k3"]),
+        ] {
+            let config = format!(
+                "default_model = \"{default}\"\n[models.fast]\n[models.k3]\n[models.custom]\n"
+            );
+            std::fs::write(d.path().join("config.toml"), config).unwrap();
+            let models = Kimi::new().list_models(&profile(d.path()));
+            assert_eq!(models.into_iter().map(|m| m.id).collect::<Vec<_>>(), want);
         }
     }
 

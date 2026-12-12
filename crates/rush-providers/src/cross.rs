@@ -485,11 +485,10 @@ impl Adapter for Pair {
         history_reader: HistoryReader,
         history_follower: HistoryFollower,
     );
-    /// A Claude Code pair's own models, with Claude Code's modes: what a
-    /// session's picker and the agents rush offers other sessions name
-    /// ("glm-5.3"), rather than Claude's names it maps to them.
+    /// The pair's own models, with the harness's modes. Pi's models.json
+    /// and the session and subagent pickers use the same provider ids.
     fn chooser(&self) -> Option<&dyn Chooser> {
-        (self.harness == CLAUDE && !self.models.is_empty()).then_some(self as &dyn Chooser)
+        (!self.models.is_empty()).then_some(self as &dyn Chooser)
     }
     /// Its models' window, where rush sets it (zai_env).
     fn context_windower(&self) -> Option<&dyn ContextWindower> {
@@ -510,6 +509,7 @@ impl Chooser for Pair {
             .iter()
             .map(|m| Choice {
                 id: (*m).to_string(),
+                context: if self.zai { ZAI_WINDOW } else { 0 },
                 ..Choice::default()
             })
             .collect();
@@ -835,6 +835,32 @@ mod tests {
             let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "the key's file is {mode:o}");
         }
+    }
+
+    #[test]
+    fn provider_choices_follow_the_pair_in_both_harnesses() {
+        let reg = Registry::new();
+        for p in pairs(&reg) {
+            reg.register(p);
+        }
+        for (kind, window) in [
+            ("glm-pi", 0),
+            ("glm-claude", ZAI_WINDOW),
+            ("deepseek-pi", 0),
+        ] {
+            let choices = reg.choices_of(kind).unwrap();
+            assert!(choices.efforts.is_empty());
+            assert_eq!(
+                choices
+                    .models
+                    .iter()
+                    .map(|m| m.id.as_str())
+                    .collect::<Vec<_>>(),
+                pair(&reg, kind).models
+            );
+            assert!(choices.models.iter().all(|m| m.context == window));
+        }
+        assert!(reg.choices_of("openai-plan-pi").is_none());
     }
 
     // A pair is its provider in its harness: named so, its harness's
