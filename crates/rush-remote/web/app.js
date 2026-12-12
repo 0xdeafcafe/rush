@@ -754,6 +754,7 @@ function sessionScreen(id, init) {
   };
   $('#main').innerHTML = `<button id=jump class="key key-plain jump hidden" aria-label="to the newest">↓</button>
     <nav class=tabs id=tabs aria-label="this session"><button class=tab data-t=c>conversation</button><button class=tab data-t=agents>agents</button><button class=tab data-t=shells>shells</button><button class=tab data-t=changes>changes</button><button class=tab data-t=overview>overview</button></nav>
+    <button id=earlier class="key key-plain hidden">show earlier</button>
     <div id=log class="pt-1"></div><div id=asks></div><div id=tabpane class="px-3 pt-2 hidden"></div>
     <div class=composer id=composer><div id=pics class=chips></div>
       <fieldset class=box><legend></legend><span class=prompt>❯</span><textarea id=txt rows=1 placeholder="message for this agent" enterkeyhint=send></textarea><button class="key key-on h-7" id=send>send</button></fieldset>
@@ -858,6 +859,7 @@ function sessionScreen(id, init) {
     pending.clear();
     if (tab === 'shells') drawShells();
     if (tab === 'agents' && agentsChanged) drawAgents();
+    $('#earlier').classList.toggle('hidden', replaying || tab !== 'c' || !more || lo > 0);
     if (!replaying && stick && tab === 'c') scrollTo(0, document.body.scrollHeight);
   };
   const down = () => { if (sc.live && !frame) frame = requestAnimationFrame(paint); };
@@ -872,7 +874,7 @@ function sessionScreen(id, init) {
     lastY = scrollY;
     const j = $('#jump');
     if (j) j.classList.toggle('hidden', stick || tab !== 'c');
-    if (!replaying && tab === 'c' && scrollY < 80) earlier();
+    if (!replaying && tab === 'c' && !bottom && scrollY < 80) { stick = false; earlier(); }
   };
   addEventListener('scroll', onScroll, {passive: true});
   sc.on(() => removeEventListener('scroll', onScroll));
@@ -901,11 +903,12 @@ function sessionScreen(id, init) {
     }
     if (lo === 0 && more) page();
   };
+  $('#earlier').onclick = () => { stick = false; earlier(); };
   const topOff = () => { const t = $('#older'); if (t) t.remove(); };
   const page = async () => {
     if (busy || !more || !sc.live) return;
     busy = true;
-    const gen = generation;
+    const gen = generation, exact = cursor?.startsWith('replay-');
     const t = el('<div class="px-3 py-2 text-faint" id=older>…</div>');
     log.prepend(t);
     let again = false;
@@ -927,14 +930,16 @@ function sessionScreen(id, init) {
         (e.t !== 'plan' || (n === planAt && !plan))
         && !(e.t === 'message' && e.e?.ID && seenIds.has(e.e.ID))
         && !(e.t === 'message' && known(e)));
-      if (!kept.length) return;
+      if (!kept.length) { again = more && !!cursor; return; }
       const k = kept.length;
       // what the page holds sits above everything evts had: their indexes
       // move up by k, the drawn nodes with them.
       const seam = log.firstElementChild;
       for (const n of log.children) if (n._i !== undefined) n._i += k;
       evts = kept.concat(evts);
-      lo += k;
+      // This page is already visible. Only trim advances the first
+      // visible index, or another scroll near the top draws it twice.
+      lo = 0;
       const f = document.createDocumentFragment();
       kept.forEach((e, i) => { if (e.e?.ID) seenIds.add(e.e.ID); apply(e, true, i, f); });
       const h0 = document.body.scrollHeight;
@@ -944,10 +949,10 @@ function sessionScreen(id, init) {
       // message, live before the page was asked for): drop the page's copy
       // when the pair renders the same
       const above = seam?.previousElementSibling;
-      if (above && above._i !== undefined && seam?._i !== undefined && above.outerHTML === seam.outerHTML) above.remove();
+      if (!exact && above && above._i !== undefined && seam?._i !== undefined && above.outerHTML === seam.outerHTML) above.remove();
       if (more && lo === 0 && (!k || log.scrollHeight < innerHeight * 1.5)) again = true;
     } catch (e) { if (sc.live && gen === generation) { topOff(); failed(e); } }
-    finally { if (gen === generation) { busy = false; if (again) page(); } }
+    finally { if (gen === generation) { busy = false; down(); if (again) page(); } }
   };
 
   // keeps the log a window: when it holds more than CAP items and you're at
@@ -1156,8 +1161,8 @@ function sessionScreen(id, init) {
     }
     switch (e.t) {
       case 'reset': break; // the stream handles it where it reads it
-      case 'cut': more = true; break;
-      case 'sent': if (prep) break; live = null; put(`<div class=you><span class=who>you</span><div>${esc(v.Text)}${v.Images && v.Images.length ? ` <span class="font-normal text-dim">+ ${v.Images.length} image${v.Images.length > 1 ? 's' : ''}</span>` : ''}</div></div>`); break;
+      case 'cut': if (!prep) { more = true; cursor = v.cursor || null; } break;
+      case 'sent': if (!prep) live = null; put(`<div class=you><span class=who>you</span><div>${esc(v.Text)}${v.Images && v.Images.length ? ` <span class="font-normal text-dim">+ ${v.Images.length} image${v.Images.length > 1 ? 's' : ''}</span>` : ''}</div></div>`); break;
       case 'delta': if (v.Kind === 0 && !prep) {
         if (!live) { live = put('<div class=say></div>'); live._s = ''; }
         live._s += v.Text; pending.add(live); down();
@@ -1381,6 +1386,7 @@ function sessionScreen(id, init) {
     const j = $('#jump');
     if (j) j.classList.toggle('hidden', !conv || stick);
     pane.classList.toggle('hidden', conv);
+    $('#earlier').classList.toggle('hidden', !conv || replaying || !more || lo > 0);
     if (conv) {
       stopTab(); pane.innerHTML = ''; pane.onclick = null;
       if (was) { scrollTo(0, back); stick = innerHeight + back >= document.body.scrollHeight - 120; }
@@ -1409,7 +1415,7 @@ function sessionScreen(id, init) {
   };
   const stream = () => {
     es?.close();
-    const source = es = new EventSource(base + `/api/sessions/${encodeURIComponent(id)}/events?resume=1`);
+    const source = es = new EventSource(base + `/api/sessions/${encodeURIComponent(id)}/events?resume=1&tail=1`);
     source.onmessage = m => {
       if (!sc.live || source !== es) return;
       const e = JSON.parse(m.data);

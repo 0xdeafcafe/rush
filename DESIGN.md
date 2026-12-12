@@ -106,7 +106,12 @@ and turn end extends an ordered digest. A reconnect with a matching
 `Last-Event-ID` keeps the displayed history and resumes after that record.
 A changed prefix or shifted replay window starts a fresh snapshot. The
 host's first info line ends replay, so opening a long session lands at
-the newest message in one paint. The Agents tab combines live subagent
+the newest message in one paint. A fresh browser view asks for `tail=1`.
+The server scans the local replay but sends at most 80 settled records
+targeting 256 KiB, plus current state and unfinished text. A single larger
+record stays whole. Earlier pages name the last omitted record by digest,
+then use the transcript cursor once the replay is exhausted. No browser
+transcript cache is needed. The Agents tab combines live subagent
 tasks with Claude sidechains, Codex thread spawns indexed by profile and
 parent in the rollout head cache, and hosted sessions linked by `spawnedBy`.
 A Codex collab spawn can name its receiver only at completion, when rush
