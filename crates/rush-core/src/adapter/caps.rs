@@ -543,6 +543,12 @@ pub trait SpawnFinder {
 /// An adapter whose subagents keep sessions of their own, apart from the
 /// one that started them (Codex's spawn_agent threads).
 pub trait ChildFinder {
+    /// Native threads directly started by parent in this profile, when
+    /// the adapter can enumerate them independently of their spawn calls.
+    fn children(&self, _p: &Profile, _parent: &str) -> Vec<Session> {
+        Vec::new()
+    }
+
     /// The run session parent started as child (its call's input.child),
     /// begun after start, in p.
     fn find_child(&self, p: &Profile, parent: &str, child: &str, start: Ms) -> Option<Session>;

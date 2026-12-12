@@ -25,6 +25,7 @@ libc.workspace = true
 ring = "0.17"
 
 [dev-dependencies]
+rush-codex = { path = "../rush-codex" }
 rush-testenv = { path = "../rush-testenv" }
 tempfile.workspace = true
 

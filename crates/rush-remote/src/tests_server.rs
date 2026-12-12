@@ -60,6 +60,87 @@ fn cookie(t: &str) -> String {
 }
 
 #[test]
+fn start_choices_are_private_and_loaded_per_agent() {
+    use rush_core::adapter::{
+        self, Choice, Choices, Chooser, Conn, Driver, ModelLister, Sink, StartOptions,
+    };
+    use serde_json::json;
+
+    struct Picker;
+
+    impl Adapter for Picker {
+        fn kind(&self) -> Kind {
+            Kind::from("picker")
+        }
+        fn name(&self) -> String {
+            "Test picker".into()
+        }
+        fn features(&self) -> Features {
+            Features::default()
+        }
+        fn level(&self) -> Level {
+            Level::default()
+        }
+        fn profiles(&self) -> Vec<Profile> {
+            vec![Profile {
+                dir: "/private/profile".into(),
+                ..Profile::default()
+            }]
+        }
+        rush_core::has!(driver: Driver, chooser: Chooser, model_lister: ModelLister);
+    }
+    impl Driver for Picker {
+        fn start(&self, _: StartOptions, _: Arc<dyn Sink>) -> adapter::Result<Box<dyn Conn>> {
+            panic!("browsing agents must never start a session")
+        }
+    }
+    impl Chooser for Picker {
+        fn choices(&self) -> Choices {
+            Choices {
+                efforts: vec![Choice {
+                    id: "high".into(),
+                    ..Choice::default()
+                }],
+                ..Choices::default()
+            }
+        }
+    }
+    impl ModelLister for Picker {
+        fn list_models(&self, p: &Profile) -> Vec<Choice> {
+            assert_eq!(p.dir, "/private/profile");
+            vec![Choice {
+                id: "provider/model".into(),
+                note: "Fast".into(),
+                context: 8192,
+            }]
+        }
+    }
+    let _h = home();
+    let s = server(vec![]);
+    s.reg.register(Picker);
+    s.reg.register(Paged); // a reader without a driver
+    let b = bearer(TOKEN);
+    let headers = [("Authorization", b.as_str())];
+    for path in ["/api/agents", "/api/agents/picker/choices"] {
+        assert_eq!(call(&s, "GET", path, "", &[]).status, 401);
+        assert_eq!(call(&s, "POST", path, "{}", &headers).status, 405);
+    }
+    let get = |path| call(&s, "GET", path, "", &headers);
+    assert_eq!(
+        page_json(get("/api/agents")),
+        json!([{"kind":"picker", "name":"Test picker"}])
+    );
+    assert_eq!(
+        page_json(get("/api/agents/picker/choices")),
+        json!({
+            "models":[{"id":"provider/model","note":"Fast","context":8192}], "efforts":["high"]
+        })
+    );
+    assert_eq!(get("/api/agents/paged/choices").status, 404);
+    assert_eq!(get("/api/agents/missing/choices").status, 404);
+}
+
+#[test]
 fn auth_origin_and_ops() {
     let _h = home();
     let s = server(vec![]);
@@ -339,6 +420,10 @@ struct FakeHost {
 }
 
 fn fake_host(id: &str, name: &str, cwd: &str) -> FakeHost {
+    fake_host_with_replay(id, name, cwd, Vec::new())
+}
+
+fn fake_host_with_replay(id: &str, name: &str, cwd: &str, replay: Vec<u8>) -> FakeHost {
     let dir = rush_host::dir(id);
     std::fs::create_dir_all(&dir).unwrap();
     let info = Info {
@@ -360,7 +445,8 @@ fn fake_host(id: &str, name: &str, cwd: &str) -> FakeHost {
     std::thread::spawn(move || {
         for c in ln.incoming() {
             let Ok(mut c) = c else { return };
-            let mut l = br#"{"info":"#.to_vec();
+            let mut l = replay.clone();
+            l.extend_from_slice(br#"{"info":"#);
             l.extend(serde_json::to_vec(&i2).unwrap());
             l.extend_from_slice(b",\"type\":\"agtop_info\"}\n");
             let _ = c.write_all(&l);
@@ -803,6 +889,72 @@ fn events_of_a_stopped_session() {
 }
 
 #[test]
+fn browser_resumes_a_live_ring_at_the_host_info_boundary() {
+    let _h = home();
+    let s = server(vec![]);
+    let mut replay = rush_host::lines::echo_line("start here", &[], None);
+    replay.push(b'\n');
+    let _host = fake_host_with_replay("aa11aa11", "live", "", replay);
+    let get = |after: &str, n| {
+        let r = call(
+            &s,
+            "GET",
+            "/api/sessions/aa11aa11/events?resume=1",
+            "",
+            &[("Authorization", &bearer(TOKEN)), ("Last-Event-ID", after)],
+        );
+        stream(r, n)
+    };
+    let first = get("", 3);
+    let id = first.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    assert!(
+        first.contains("start here") && first.contains(r#""t":"ready""#),
+        "{first}"
+    );
+    let next = get(id, 2);
+    assert!(
+        next.contains(r#""t":"resume""#) && next.contains(r#""t":"ready""#),
+        "{next}"
+    );
+    assert!(!next.contains("start here") && !next.contains("reset"));
+}
+
+#[test]
+fn browser_reconnect_skips_the_delivered_prefix_and_detects_rewrites() {
+    let _h = home();
+    let id = "1234abcd";
+    let s = paged_server(id, "plain", 3);
+    let get = |after: &str, n| {
+        let r = call(
+            &s,
+            "GET",
+            &format!("/api/sessions/{id}/events?resume=1"),
+            "",
+            &[("Authorization", &bearer(TOKEN)), ("Last-Event-ID", after)],
+        );
+        stream(r, n)
+    };
+    let first = get("", 5);
+    let ids: Vec<_> = first
+        .lines()
+        .filter_map(|l| l.strip_prefix("id: "))
+        .collect();
+    assert_eq!(ids.len(), 3, "{first}");
+    assert!(first.contains(r#""t":"ready""#));
+    let rest = get(ids[1], 3);
+    assert!(
+        rest.contains(r#""t":"resume""#) && rest.contains("line 002"),
+        "{rest}"
+    );
+    assert!(!rest.contains("line 001") && !rest.contains("reset"));
+    assert!(rest.contains(ids[2]));
+    let path = rush_host::dir(id).join("pro/s1.log");
+    std::fs::write(path, "replaced\nline 001\nline 002\n").unwrap();
+    let rewritten = get(ids[2], 1);
+    assert!(rewritten.contains(r#""t":"restart""#), "{rewritten}");
+}
+
+#[test]
 fn the_sessions_stream_starts_with_the_list() {
     let _h = home();
     let s = server(vec![]);
@@ -1047,6 +1199,7 @@ impl HistoryReader for Files {
 fn paged_server(id: &str, kind: &str, lines: usize) -> Arc<Server> {
     let reg = rush_core::adapter::Registry::new();
     reg.register(Paged);
+    reg.register(rush_codex::Codex::with_env("", "", || true));
     reg.register(Files {
         kind: "plain",
         ext: "log",
@@ -1440,4 +1593,61 @@ fn the_feed_is_served() {
         );
         assert_eq!(r.status, 400, "{name}");
     }
+}
+
+#[test]
+fn agents_include_only_this_parents_codex_threads_and_hosted_runs() {
+    let _h = home();
+    let id = "2345abcd";
+    let server = paged_server(id, "codex", 0);
+    let dir = rush_host::dir(id).join("pro/sessions/2026/12/12");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (kid, parent) in [("mine", "s1"), ("other", "s2")] {
+        let records = [
+            serde_json::json!({"type":"session_meta","payload":{"id":kid,"source":{"subagent":{"thread_spawn":{"parent_thread_id":parent,"agent_path":"/root/trace"}}}}}),
+            serde_json::json!({"type":"turn_context","payload":{"model":"gpt-test"}}),
+            serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Found the cause"}]}}),
+            serde_json::json!({"type":"event_msg","payload":{"type":"task_complete"}}),
+        ];
+        let mut body = String::new();
+        for mut record in records {
+            record["timestamp"] = "2026-12-12T12:00:00Z".into();
+            body.push_str(&record.to_string());
+            body.push('\n');
+        }
+        std::fs::write(dir.join(format!("rollout-x-{kid}.jsonl")), body).unwrap();
+    }
+    let mut child = Info {
+        id: "abcd1234".into(),
+        kind: "kimi".into(),
+        name: "Review".into(),
+        ..Info::default()
+    };
+    child.meta.insert("spawnedBy".into(), id.into());
+    let home = rush_host::dir(&child.id);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("info.json"), serde_json::to_vec(&child).unwrap()).unwrap();
+    let get = |suffix: &str| {
+        call(
+            &server,
+            "GET",
+            &format!("/api/sessions/{id}/subagents{suffix}"),
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        )
+    };
+    let listing = page_json(get(""));
+    let agents = listing["subagents"].as_array().unwrap();
+    assert_eq!(agents.len(), 2, "{listing}");
+    assert_eq!(agents[0]["id"], "mine");
+    assert_eq!(agents[0]["model"], "gpt-test");
+    assert_eq!(agents[0]["description"], "trace");
+    assert_eq!(agents[0]["activity"], "Found the cause");
+    assert_eq!(agents[1]["hosted"], child.id);
+    assert!(
+        page_json(get("/mine/events"))
+            .to_string()
+            .contains("Found the cause")
+    );
+    assert_eq!(get("/other/events").status, 404);
 }

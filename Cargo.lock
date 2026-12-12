@@ -1750,6 +1750,7 @@ dependencies = [
  "libc",
  "ring",
  "rush-bundled",
+ "rush-codex",
  "rush-convo",
  "rush-core",
  "rush-events",
