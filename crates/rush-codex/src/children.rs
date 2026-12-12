@@ -74,30 +74,46 @@ fn child_of(file: &Path, parent: &str, child: &str) -> Option<Session> {
         return None;
     }
     let m = parse(l.payload?.get());
-    if !m.is_object() {
+    let (owner, session) = spawned(&m, file, ms(&l.timestamp))?;
+    (owner == parent && matches_child(&session, child)).then_some(session)
+}
+
+pub(crate) fn matches_child(session: &Session, child: &str) -> bool {
+    !child.is_empty() && (session.id == child || session.detail == path_base(child))
+}
+
+/// Only native thread spawns have a conversation of their own in the
+/// Agents tab. In particular, guardian reviews are also tagged subagent.
+pub(crate) fn spawned(m: &serde_json::Value, file: &Path, at: Ms) -> Option<(String, Session)> {
+    let spawn = get(get(get(m, "source")?, "subagent")?, "thread_spawn")?;
+    let nested = s(spawn, "parent_thread_id");
+    let parent = if nested.is_empty() {
+        s(m, "parent_thread_id")
+    } else {
+        nested
+    };
+    let id = s(m, "id");
+    if !spawn.is_object() || parent.is_empty() || id.is_empty() {
         return None;
     }
-    let spawn = get(&m, "source")
-        .and_then(|x| get(x, "subagent"))
-        .and_then(|x| get(x, "thread_spawn"))
-        .cloned()
-        .unwrap_or_default();
-    let id = s(&m, "id");
-    if s(&m, "parent_thread_id") != parent && s(&spawn, "parent_thread_id") != parent {
-        return None;
-    }
-    if id != child && path_base(s(&spawn, "agent_path")) != path_base(child) {
-        return None;
-    }
-    let at = ms(&l.timestamp);
-    Some(Session {
-        id: id.to_string(),
-        name: s(&spawn, "agent_nickname").to_string(),
-        transcript: file.to_string_lossy().into_owned(),
-        created_at: at,
-        updated_at: at,
-        ..Session::default()
-    })
+    let path = s(spawn, "agent_path");
+    Some((
+        parent.to_owned(),
+        Session {
+            id: id.to_owned(),
+            name: s(spawn, "agent_nickname").to_owned(),
+            detail: if path.is_empty() {
+                String::new()
+            } else {
+                path_base(path)
+            },
+            model: s(spawn, "model").to_owned(),
+            transcript: file.to_string_lossy().into_owned(),
+            created_at: at,
+            updated_at: at,
+            ..Session::default()
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -147,5 +163,20 @@ mod tests {
             ("mine", "Arendt", KIND)
         );
         assert!(find_child(&p, "nobody", "trace_bug", t0()).is_none());
+        use rush_core::adapter::{ChildFinder, Discoverer};
+        let codex = crate::adapter::Codex::with_env(&p.dir, "", || true);
+        assert!(codex.past(&p).is_empty());
+        let reads = codex.past_reads();
+        let kids = codex.children(&p, "parent");
+        assert_eq!(kids.len(), 1);
+        assert_eq!(kids[0].id, "mine");
+        assert_eq!(kids[0].detail, "trace_bug");
+        assert_eq!(kids[0].transcript, s.transcript);
+        assert!(codex.children(&p, "nobody").is_empty());
+        assert_eq!(
+            codex.find_child(&p, "parent", "trace_bug", 0).unwrap().id,
+            kids[0].id
+        );
+        assert_eq!(codex.past_reads(), reads);
     }
 }

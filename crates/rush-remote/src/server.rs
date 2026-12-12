@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -28,6 +28,7 @@ use rush_host::{Away, Info};
 use rush_state::Time;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::config::{Config, current, hex, rand_bytes};
 use crate::ctx::Ctx;
@@ -104,6 +105,7 @@ pub struct Server {
     pub reg: Registry,
     /// The pause after a bad sign-in (tests: none).
     pub bad_guess: Duration,
+    hosts: Mutex<rush_host::Lister>,
     pub(crate) pairs: PairCodes,
     pub(crate) devs: Devices,
     pub(crate) live: LiveConns,
@@ -120,6 +122,7 @@ impl Server {
             push: None,
             reg,
             bad_guess: Duration::from_secs(1),
+            hosts: Mutex::default(),
             pairs: PairCodes::default(),
             devs: Devices::default(),
             live: LiveConns::default(),
@@ -387,11 +390,21 @@ impl Server {
         write_json(&json!({"models": models, "efforts": efforts}))
     }
 
+    /// Session lists and the Agents tab share parsed info files. Lister
+    /// checks the directory and file metadata for changes on each call.
+    fn hosts(&self) -> Arc<Vec<Arc<Info>>> {
+        self.hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list_shared()
+    }
+
     /// This machine's sessions, each with whether its host is running.
     pub fn sessions(&self) -> Vec<Session> {
-        rush_host::list()
-            .into_iter()
+        self.hosts()
+            .iter()
             .map(|info| {
+                let info = Info::clone(info);
                 let alive = rush_host::alive(info.host_pid);
                 Session { info, alive }
             })
@@ -730,6 +743,12 @@ impl Server {
             return fail(404, "no such session");
         }
         let full = r.query_get("full").as_deref() == Some("1");
+        let resume = r.query_get("resume").as_deref() == Some("1");
+        let mut after = if resume {
+            r.header("last-event-id").to_owned()
+        } else {
+            String::new()
+        };
         let (id, ctx, reg) = (id.to_string(), r.ctx.clone(), self.reg.clone());
         let mut resp = Response::stream(
             200,
@@ -749,13 +768,14 @@ impl Server {
                     };
                     if rush_host::alive(info.host_pid) {
                         if let Ok(c) = rush_host::Client::dial(&id) {
-                            send(w, "reset", &Value::Null);
+                            let mut replay = Replay::begin(w, resume, &after);
                             if !info.replay_from.is_zero() {
-                                send_history(&reg, &info, info.replay_from, full, &mut |b| {
-                                    sse(w, Some(&b));
+                                history_events(&reg, &info, info.replay_from, full, &mut |t, b| {
+                                    replay.event(w, t, &b);
                                 });
                             }
-                            let ok = pump(&ctx, &c, w);
+                            let ok = pump(&ctx, &c, w, &mut replay);
+                            after = replay.last;
                             c.close();
                             if !ok || ctx.done() {
                                 return;
@@ -764,20 +784,19 @@ impl Server {
                         }
                     } else if shown.is_none_or(|s| s != info.updated_at) {
                         // Polls the info file each second while the host is down.
-                        send(w, "reset", &Value::Null);
-                        send(
-                            w,
-                            "info",
-                            &serde_json::to_value(&info).unwrap_or(Value::Null),
-                        );
-                        send_history(&reg, &info, Time::default(), full, &mut |b| {
-                            sse(w, Some(&b));
+                        let mut replay = Replay::begin(w, resume, &after);
+                        let data = serde_json::to_value(&info).unwrap_or(Value::Null);
+                        if !resume {
+                            send(w, "info", &data);
+                        }
+                        history_events(&reg, &info, Time::default(), full, &mut |t, b| {
+                            replay.event(w, t, &b);
                         });
-                        shown = Some(if info.updated_at.is_zero() {
-                            Time::from_unix(1, 0)
-                        } else {
-                            info.updated_at
-                        });
+                        if !replay.finish(w) || (resume && !send(w, "info", &data)) {
+                            return;
+                        }
+                        after = replay.last;
+                        shown = Some(info.updated_at);
                     } else if n.is_multiple_of(15) && !sse(w, None) {
                         return;
                     }
@@ -1003,31 +1022,78 @@ impl Server {
         }))
     }
 
-    /// The session's subagents as Claude Code records them beside its
-    /// transcript, with what each last said.
+    /// Claude sidechains, native child threads and sessions hosted by
+    /// rush (including a different agent started through run_agent).
     fn subagents(&self, id: &str) -> Response {
         if !valid_id(id) {
             return fail(404, "no such session");
         }
-        let empty = || write_json(&json!({ "subagents": [] }));
         let Ok(info) = rush_host::read_info(id) else {
-            return empty();
+            return write_json(&json!({ "subagents": [] }));
         };
-        let Some((_, s)) = history_parts(&self.reg, &info) else {
-            return empty();
-        };
-        let list = rush_convo::list_subagents(&s.transcript);
-        let out: Vec<Value> = list
+        let mut out = Vec::new();
+        if let Some((a, s)) = history_parts(&self.reg, &info) {
+            if !s.transcript.is_empty() {
+                for sa in rush_convo::list_subagents(&s.transcript) {
+                    out.push(json!({
+                        "id": sa.id, "type": sa.typ, "description": sa.description,
+                        "model": sa.model, "depth": sa.depth, "toolUseId": sa.tool_use_id,
+                        "born": sa.born, "modified": sa.modified, "size": sa.size,
+                        "activity": last_said(&sa.path),
+                    }));
+                }
+            }
+            if let Some(finder) = a.child_finder() {
+                for mut child in finder.children(&s.profile, &s.id) {
+                    let mut activity = String::new();
+                    if let Some(reader) = a.tail_reader()
+                        && let Ok((events, _)) = reader.history_tail(&child, 64 << 10)
+                    {
+                        for ev in events {
+                            match ev {
+                                Event::Init(i) if !i.model.is_empty() => child.model = i.model,
+                                Event::Message(m) if m.role == "assistant" => {
+                                    if !m.model.is_empty() {
+                                        child.model = m.model;
+                                    }
+                                    for p in m.parts {
+                                        if p.kind == event::PartKind::Text
+                                            && !p.text.trim().is_empty()
+                                        {
+                                            activity = p.text.trim().chars().take(200).collect();
+                                        }
+                                    }
+                                    child.state.clear();
+                                }
+                                Event::TurnEnd(t) => {
+                                    child.state =
+                                        if t.err.is_empty() { "done" } else { "failed" }.into()
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    out.push(json!({
+                        "id": child.id, "type": child.name, "description": child.detail,
+                        "model": child.model, "state": child.state, "activity": activity,
+                        "born": child.created_at, "modified": child.updated_at,
+                    }));
+                }
+            }
+        }
+        for child in self
+            .hosts()
             .iter()
-            .map(|sa| {
-                json!({
-                    "id": sa.id, "type": sa.typ, "description": sa.description,
-                    "model": sa.model, "depth": sa.depth, "toolUseId": sa.tool_use_id,
-                    "born": sa.born, "modified": sa.modified, "size": sa.size,
-                    "activity": last_said(&sa.path),
-                })
-            })
-            .collect();
+            .filter(|c| c.meta.get("spawnedBy") == Some(&info.id))
+        {
+            out.push(json!({
+                "id": format!("host-{}", child.id), "hosted": child.id,
+                "toolUseId": child.meta.get("spawnStep"),
+                "type": child.kind, "description": child.name, "model": child.model,
+                "state": child.state, "activity": child.detail, "born": child.started_at.to_ms(),
+                "modified": child.updated_at.to_ms(),
+            }));
+        }
         write_json(&json!({ "subagents": out }))
     }
 
@@ -1044,10 +1110,26 @@ impl Server {
         let Some((a, s)) = history_parts(&self.reg, &info) else {
             return empty();
         };
-        let Some(sa) = rush_convo::list_subagents(&s.transcript)
-            .into_iter()
-            .find(|x| x.id == sub)
-        else {
+        // Resolve the id under this parent. A thread id supplied by a
+        // browser is never itself a transcript path or a global lookup.
+        let native = a.child_finder().and_then(|finder| {
+            finder
+                .children(&s.profile, &s.id)
+                .into_iter()
+                .find(|kid| kid.id == sub)
+        });
+        let ss = if let Some(child) = native {
+            child
+        } else if !s.transcript.is_empty()
+            && let Some(sa) = rush_convo::list_subagents(&s.transcript)
+                .into_iter()
+                .find(|x| x.id == sub)
+        {
+            AgentSession {
+                transcript: sa.path,
+                ..AgentSession::default()
+            }
+        } else {
             return fail(404, "no such subagent");
         };
         let Some(hr) = a.history_reader() else {
@@ -1058,10 +1140,6 @@ impl Server {
             .and_then(|l| l.trim().parse::<usize>().ok())
             .unwrap_or(200)
             .clamp(1, 1000);
-        let ss = AgentSession {
-            transcript: sa.path.clone(),
-            ..AgentSession::default()
-        };
         let mut keep: VecDeque<Event> = VecDeque::new();
         let _ = hr.history(&ss, 0, rush_core::adapter::SLICE, &mut |slice| {
             for ev in slice {
@@ -1500,19 +1578,105 @@ pub(crate) fn sse_headers(r: &mut Response) {
 pub(crate) fn sse(w: &mut dyn Write, data: Option<&[u8]>) -> bool {
     match data {
         None => w.write_all(b": \n\n").is_ok(),
-        Some(d) => {
-            let mut b = Vec::with_capacity(d.len() + 8);
-            b.extend_from_slice(b"data: ");
-            b.extend_from_slice(d);
-            b.extend_from_slice(b"\n\n");
-            w.write_all(&b).is_ok()
+        Some(d) => sse_data(w, None, d),
+    }
+}
+
+// The HTTP writer flushes on every write. Send the id and payload in
+// one frame so checkpointing adds no extra flushes.
+fn sse_data(w: &mut dyn Write, id: Option<&str>, data: &[u8]) -> bool {
+    let mut b = Vec::with_capacity(data.len() + 8 + id.map_or(0, |s| s.len() + 5));
+    if let Some(id) = id {
+        b.extend_from_slice(b"id: ");
+        b.extend_from_slice(id.as_bytes());
+        b.push(b'\n');
+    }
+    b.extend_from_slice(b"data: ");
+    b.extend_from_slice(data);
+    b.extend_from_slice(b"\n\n");
+    w.write_all(&b).is_ok()
+}
+
+/// Browser SSE checkpoints. A host drops deltas as each message settles
+/// and sends fresh info after its ring. Hash the durable conversation in
+/// order, including repeated identical messages, independent of those
+/// temporary lines. Never buffer the ring or trust an offset from a client.
+struct Replay {
+    enabled: bool,
+    replaying: bool,
+    after: String,
+    last: String,
+    hash: Sha256,
+    failed: bool,
+}
+
+impl Replay {
+    fn begin(w: &mut dyn Write, enabled: bool, after: &str) -> Self {
+        let failed = after.is_empty()
+            && !sse(
+                w,
+                Some(if enabled {
+                    br#"{"t":"reset","e":{"replay":true}}"#
+                } else {
+                    br#"{"e":null,"t":"reset"}"#
+                }),
+            );
+        Self {
+            enabled,
+            replaying: true,
+            after: after.into(),
+            last: String::new(),
+            hash: Sha256::new(),
+            failed,
         }
+    }
+
+    fn event(&mut self, w: &mut dyn Write, t: &str, data: &[u8]) -> bool {
+        if self.failed {
+            return false;
+        }
+        if !self.enabled {
+            self.failed = !sse(w, Some(data));
+            return !self.failed;
+        }
+        let checkpoint = matches!(t, "message" | "turn_end" | "sent");
+        if checkpoint {
+            self.hash.update((data.len() as u64).to_be_bytes());
+            self.hash.update(data);
+            self.last = hex(&self.hash.clone().finalize()[..16]);
+        }
+        if !self.after.is_empty() {
+            if checkpoint && self.last == self.after {
+                self.after.clear();
+                self.failed = !sse(w, Some(br#"{"t":"resume"}"#));
+            }
+        } else {
+            self.failed = !sse_data(w, checkpoint.then_some(self.last.as_str()), data);
+        }
+        !self.failed
+    }
+
+    fn finish(&mut self, w: &mut dyn Write) -> bool {
+        if self.failed {
+            return false;
+        }
+        if !self.enabled || !self.replaying {
+            return true;
+        }
+        self.replaying = false;
+        if !self.after.is_empty() {
+            // A rewrite or rolling window changed the prefix. Ask for a
+            // fresh snapshot, clearing EventSource's automatic cursor.
+            sse_data(w, Some(""), br#"{"t":"restart"}"#);
+            return false;
+        }
+        sse(w, Some(br#"{"t":"ready"}"#))
     }
 }
 
 /// Passes a host's lines on as events until the host or the client goes;
 /// false is the client gone.
-fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write) -> bool {
+fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay) -> bool {
     use std::sync::mpsc::RecvTimeoutError;
     let keep = Duration::from_secs(15);
     let mut last = std::time::Instant::now();
@@ -1523,10 +1687,14 @@ fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write) -> bool {
         // Waits a second at a time, to see the end.
         match c.lines.recv_timeout(Duration::from_secs(1)) {
             Ok(l) => {
-                if let Some(b) = wire_line(&l)
-                    && !sse(w, Some(&b))
-                {
-                    return false;
+                if let Some((t, b)) = wire_event(&l) {
+                    // write_client ends the initial replay with its info.
+                    if t == "info" && !replay.finish(w) {
+                        return false;
+                    }
+                    if !replay.event(w, t, &b) {
+                        return false;
+                    }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return true,
@@ -1543,9 +1711,13 @@ fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write) -> bool {
 
 /// A host's line as the web app reads it, None for what it has no use for.
 pub fn wire_line(l: &[u8]) -> Option<Vec<u8>> {
+    wire_event(l).map(|(_, bytes)| bytes)
+}
+
+fn wire_event(l: &[u8]) -> Option<(&'static str, Vec<u8>)> {
     use rush_host::lines::Line;
     let (t, e) = match rush_host::decode(l).ok()? {
-        Line::Event(ev) => return event::marshal(&ev).ok().map(String::into_bytes),
+        Line::Event(ev) => return Some((ev.name()?, event::marshal(&ev).ok()?.into_bytes())),
         Line::Info(i) => ("info", serde_json::to_value(&*i).ok()?),
         Line::Answered(id) => ("answered", json!({ "ID": id })),
         Line::Error(e) => ("error", json!({ "Error": e })),
@@ -1560,7 +1732,7 @@ pub fn wire_line(l: &[u8]) -> Option<Vec<u8>> {
         Line::Stamp(t) => ("stamp", json!({ "At": t })),
         _ => return None,
     };
-    Some(tagged(t, &e))
+    Some((t, tagged(t, &e)))
 }
 
 /// How many of a transcript's last events a stream starts with, and how
@@ -1713,6 +1885,16 @@ pub fn send_history(
     full: bool,
     emit: &mut dyn FnMut(Vec<u8>),
 ) {
+    history_events(reg, info, before, full, &mut |_, b| emit(b))
+}
+
+fn history_events(
+    reg: &Registry,
+    info: &Info,
+    before: Time,
+    full: bool,
+    emit: &mut dyn FnMut(&str, Vec<u8>),
+) {
     let Some((a, s)) = history_parts(reg, info) else {
         return;
     };
@@ -1770,11 +1952,11 @@ pub fn send_history(
         evs
     };
     if cut {
-        emit(br#"{"t":"cut"}"#.to_vec());
+        emit("cut", br#"{"t":"cut"}"#.to_vec());
     }
     for ev in &evs {
         if let Ok(b) = event::marshal(ev) {
-            emit(b.into_bytes());
+            emit(ev.name().unwrap_or_default(), b.into_bytes());
         }
     }
 }

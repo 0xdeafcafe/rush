@@ -101,6 +101,17 @@ without a cache, while leaving typed ids open. Kimi lists its configured
 default first. GLM and DeepSeek expose the same provider ids in Pi as in
 Claude Code. Only the GLM pair in Claude Code advertises its 1M window.
 
+The browser opts into SSE checkpoints. Each completed message, sent prompt
+and turn end extends an ordered digest. A reconnect with a matching
+`Last-Event-ID` keeps the displayed history and resumes after that record.
+A changed prefix or shifted replay window starts a fresh snapshot. The
+host's first info line ends replay, so opening a long session lands at
+the newest message in one paint. The Agents tab combines live subagent
+tasks with Claude sidechains, Codex thread spawns indexed by profile and
+parent in the rollout head cache, and hosted sessions linked by `spawnedBy`.
+A Codex collab spawn can name its receiver only at completion, when rush
+binds the original call to the child and starts tracking its turns.
+
 `rush pr` and `rush watch` are library entry points (`pr_cmd`,
 `watch_cmd`; `*_in` with an `Env` for tests). gh is one trait
 (`rush_watch::gh::Gh`, a fake per test thread with `set_thread_gh`), so
