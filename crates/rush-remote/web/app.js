@@ -781,7 +781,7 @@ function sessionScreen(id, init) {
   // more). Scrolling to the top fills the window in — from evts when it
   // still holds what's missing, else from the server, a page at a time.
   const CAP = 600, PAGE = 300;
-  let evts = [], lo = 0, cursor = null, more = false, busy = false;
+  let evts = [], lo = 0, cursor = null, more = false, busy = false, generation = 0;
   const seenIds = new Set();
   const op = o => post(`/sessions/${encodeURIComponent(id)}/op`, o).then(() => true, e => { failed(e); return false; });
 
@@ -851,13 +851,14 @@ function sessionScreen(id, init) {
   // Keep events in order, including asks and final messages. Only the
   // expensive markdown, shells view and layout wait for the next paint.
   const pending = new Set();
-  let frame = 0;
+  let frame = 0, replaying = false;
   const paint = () => {
     frame = 0;
     for (const node of pending) if (node.isConnected) node.innerHTML = md(node._s);
     pending.clear();
     if (tab === 'shells') drawShells();
-    if (stick && tab === 'c') scrollTo(0, document.body.scrollHeight);
+    if (tab === 'agents' && agentsChanged) drawAgents();
+    if (!replaying && stick && tab === 'c') scrollTo(0, document.body.scrollHeight);
   };
   const down = () => { if (sc.live && !frame) frame = requestAnimationFrame(paint); };
   sc.on(() => cancelAnimationFrame(frame));
@@ -871,7 +872,7 @@ function sessionScreen(id, init) {
     lastY = scrollY;
     const j = $('#jump');
     if (j) j.classList.toggle('hidden', stick || tab !== 'c');
-    if (scrollY < 80) earlier();
+    if (!replaying && tab === 'c' && scrollY < 80) earlier();
   };
   addEventListener('scroll', onScroll, {passive: true});
   sc.on(() => removeEventListener('scroll', onScroll));
@@ -904,13 +905,14 @@ function sessionScreen(id, init) {
   const page = async () => {
     if (busy || !more || !sc.live) return;
     busy = true;
+    const gen = generation;
     const t = el('<div class="px-3 py-2 text-faint" id=older>…</div>');
     log.prepend(t);
     let again = false;
     try {
       const q = (cursor ? `?cursor=${encodeURIComponent(cursor)}&` : '?') + `limit=${PAGE}`;
       const v = await (await api(`/sessions/${encodeURIComponent(id)}/events/before${q}`)).json();
-      if (!sc.live) return;
+      if (!sc.live || gen !== generation) return;
       if (v.reset) return stream(); // the transcript was rewritten: the stream says so
       more = !!v.more;
       cursor = v.cursor || null;
@@ -944,8 +946,8 @@ function sessionScreen(id, init) {
       const above = seam?.previousElementSibling;
       if (above && above._i !== undefined && seam?._i !== undefined && above.outerHTML === seam.outerHTML) above.remove();
       if (more && lo === 0 && (!k || log.scrollHeight < innerHeight * 1.5)) again = true;
-    } catch (e) { topOff(); failed(e); }
-    finally { busy = false; if (again) page(); }
+    } catch (e) { if (sc.live && gen === generation) { topOff(); failed(e); } }
+    finally { if (gen === generation) { busy = false; if (again) page(); } }
   };
 
   // keeps the log a window: when it holds more than CAP items and you're at
@@ -1148,6 +1150,10 @@ function sessionScreen(id, init) {
       return n;
     };
     const v = e.e || {};
+    if (!prep && (e.t.startsWith('task_') || e.t === 'background')) {
+      agentsChanged = true;
+      if (tab === 'agents' || tab === 'shells') down();
+    }
     switch (e.t) {
       case 'reset': break; // the stream handles it where it reads it
       case 'cut': more = true; break;
@@ -1161,7 +1167,7 @@ function sessionScreen(id, init) {
         if (v.ID) seenIds.add(v.ID);
         if (v.Role === 'assistant') {
           for (const p of v.Parts || []) {
-            if (p.Kind === 0 && p.Text.trim()) { if (!prep && live) { pending.delete(live); live.innerHTML = md(p.Text); live = null; down(); } else put(`<div class=say>${md(p.Text)}</div>`); }
+            if (p.Kind === 0 && p.Text.trim()) { if (!prep && live) { pending.delete(live); live._i = i; live.innerHTML = md(p.Text); live = null; down(); } else put(`<div class=say>${md(p.Text)}</div>`); }
             else if (p.Kind === 2 && p.Call) { const c = put(callEl(p.Call)); c._call = p.Call; calls.set(p.Call.ID, c); }
           }
         } else for (const p of v.Parts || []) {
@@ -1176,9 +1182,9 @@ function sessionScreen(id, init) {
       case 'approval': case 'question': if (prep) break; { drop(v.ID); const a = askEl(e.t, v); asks.set(v.ID, a); $('#asks').append(a); down(); navigator.vibrate && navigator.vibrate(60); } break;
       case 'approval_cancelled': case 'answered': drop(v.ID); break;
       case 'task_started': if (prep) break; tasks.set(v.ID, v); drawDetails(); break;
-      case 'task_updated': case 'task_done': if (prep) break; { const t = tasks.get(v.ID) || {ID: v.ID}; if (v.Status) t.done = true; tasks.set(v.ID, t); drawDetails(); } break;
+      case 'task_updated': case 'task_done': if (prep) break; { const t = tasks.get(v.ID) || {ID: v.ID}; if (v.Status || e.t === 'task_done') { t.done = true; t.result = v.Status; t.status = v.Err || v.Summary; } if (v.Label) t.Label = v.Label; tasks.set(v.ID, t); drawDetails(); } break;
       case 'task_progress': if (prep) break; { const t = tasks.get(v.ID); if (t) { t.status = v.Summary || v.LastTool; drawDetails(); } } break;
-      case 'background': if (prep) break; { const ids = new Set((v.Tasks || []).map(t => t.ID)); tasks.forEach((t, k) => { if (!ids.has(k)) t.done = true; }); (v.Tasks || []).forEach(t => { if (!tasks.has(t.ID)) tasks.set(t.ID, t); }); drawDetails(); } break;
+      case 'background': if (prep) break; { const ids = new Set((v.Tasks || []).map(t => t.ID)); tasks.forEach((t, k) => { if (!ids.has(k)) t.done = true; }); (v.Tasks || []).forEach(t => { tasks.set(t.ID, {...tasks.get(t.ID), ...t, done:false}); }); drawDetails(); } break;
       case 'plan': {
         const todos = v.Todos || [], now = todos.find(t => t.Status === 'in_progress');
         const h = todoBox(now ? now.Label : 'plan', todos);
@@ -1200,36 +1206,62 @@ function sessionScreen(id, init) {
   // than rebuilding, and each tab draws into the one pane. The hash names
   // the tab, so it's a place you can come back to (and 'all', the old
   // link, still reads as the conversation).
-  let tab = '', back = 0, tabTimer = null, lastSubs = [];
+  let tab = '', back = 0, tabTimer = null, lastSubs = [], recorded = [], agentsChanged = false;
   const pane = $('#tabpane');
   const stopTab = () => { if (tabTimer) { clearInterval(tabTimer); tabTimer = null; } };
   const tok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n || 0);
   const dur = ms => { const m = Math.round((ms || 0) / 6e4); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
 
-  // subagents: what each is, what it last said, and its own conversation
-  // one tap in. Whether one is running is read off the parent's card for
-  // the call that started it, when the window still holds it.
+  // A spawn call may finish long before its child. A live task knows
+  // when the child finishes, even before its transcript becomes available.
   const subCard = s => {
     const c = s.toolUseId && calls.get(s.toolUseId);
-    const st = c && $('summary .run', c) ? '<span class=st-working>✻ running</span>'
-      : c && $('summary .ok', c) ? (c.dataset.err !== undefined ? '<span class=text-red>✗ failed</span>' : '<span class=st-idle>✓ done</span>') : '';
+    const status = s.state || (c && $('summary .run', c) ? 'working'
+      : c && $('summary .ok', c) ? (c.dataset.err !== undefined ? 'failed' : 'done') : '');
+    const st = status === 'working' ? '<span class=st-working>✻ running</span>'
+      : status === 'failed' ? '<span class=text-red>✗ failed</span>'
+      : status === 'done' ? '<span class=st-idle>✓ done</span>' : status ? state(status) : '';
     const when = s.modified || s.born;
     return `<div class=row-top><b>⇉ ${esc(s.description || s.type || s.id)}</b>${when ? `<time data-t="${new Date(when).toISOString()}">${ago(new Date(when).toISOString())}</time>` : ''}</div>
       <div class=row-sub>${s.activity ? `<span>${esc(s.activity)}</span>` : '<span class=text-faint>nothing said yet</span>'}</div>
       <div class=row-sub>${st ? `<span>${st}</span>` : ''}${s.model ? `<span>${esc(s.model)}</span>` : ''}${s.depth > 1 ? `<span>depth ${s.depth}</span>` : ''}</div>`;
   };
-  const drawAgents = v => {
-    lastSubs = v.subagents || [];
-    if (!lastSubs.length) { pane.innerHTML = `<div class=empty><p>no subagents</p></div>`; return; }
-    keyed(pane, lastSubs, s => s.id, () => el('<button class=row></button>'), (e, s) => { e.dataset.sub = s.id; e.innerHTML = subCard(s); });
+  const drawAgents = () => {
+    agentsChanged = false;
+    lastSubs = recorded.map(s => ({...s}));
+    const byId = new Map(lastSubs.map(s => [s.id, s]));
+    const byCall = new Map(lastSubs.filter(s => s.toolUseId).map(s => [s.toolUseId, s]));
+    for (const t of tasks.values()) {
+      if (t.Kind !== 1) continue;
+      let row = byId.get(t.ID) || byCall.get(t.CallID);
+      if (!row) {
+        row = {id:t.ID, toolUseId:t.CallID, pending:true};
+        lastSubs.push(row);
+      }
+      row.description ||= t.Label || t.Agent;
+      row.model ||= calls.get(t.CallID)?._call.Input?.Agent;
+      row.state = !t.done ? 'working' : t.result === 'failed' ? 'failed' : t.result === 'killed' ? 'stopped' : 'done';
+      if (t.status && (!t.done || !row.activity)) row.activity = t.status;
+    }
+    if (!lastSubs.length) { pane.innerHTML = '<div class=empty><p>no subagents</p></div>'; return; }
+    $('.empty', pane)?.remove();
+    keyed(pane, lastSubs, s => s.id, () => el('<button class=row></button>'), (e, s) => {
+      e.dataset.sub = s.id;
+      e.disabled = !!s.pending;
+      e.title = s.pending ? 'Transcript unavailable' : s.hosted ? 'Open session' : 'Open conversation';
+      const html = subCard(s);
+      if (html !== e._html) { e.innerHTML = html; e._html = html; }
+    });
   };
   const openSub = s => {
+    if (s.hosted) return go(`#/s/${encodeURIComponent(machine)}/${encodeURIComponent(s.hosted)}`);
     const d = sheet(`<fieldset class=box><legend>⇉ ${esc(s.description || s.id)}${s.model ? ` · <span class=text-dim>${esc(s.model)}</span>` : ''}</legend><div id=sublog><div class="skeleton h-40"></div></div></fieldset>`, 'subagent');
     api(`/sessions/${encodeURIComponent(id)}/subagents/${encodeURIComponent(s.id)}/events?limit=400`)
       .then(r => r.json(), () => null)
       .then(v => {
         const box = $('#sublog', d);
-        if (!box || !v) return;
+        if (!box) return;
+        if (!v) { box.textContent = 'Could not load conversation'; return; }
         box.innerHTML = '';
         const cs = new Map();
         for (const e of v.events || []) {
@@ -1247,6 +1279,7 @@ function sessionScreen(id, init) {
             if (p.Kind === 3 && p.Output) { const c = cs.get(p.Output.CallID); if (c) callOut(c, p.Output); }
           }
         }
+        if (!box.childElementCount) box.textContent = 'Nothing said yet';
       });
   };
 
@@ -1255,7 +1288,7 @@ function sessionScreen(id, init) {
   // output one tap in.
   const drawShells = () => {
     const rows = [];
-    for (const t of tasks.values()) if (!t.done) rows.push({top: t.Label || t.ID, sub: t.status || 'running', stop: t.ID});
+    for (const t of tasks.values()) if (!t.done && t.Kind !== 1) rows.push({top: t.Label || t.ID, sub: t.status || 'running', stop: t.ID});
     for (const c of calls.values()) {
       const k = c._call;
       if (!k || k.Kind !== K.SHELL || !k.Input?.Background) continue;
@@ -1310,7 +1343,18 @@ function sessionScreen(id, init) {
     pane.innerHTML = '';
     pane.onclick = null;
     if (tab === 'agents') {
-      const poll = () => api(`/sessions/${encodeURIComponent(id)}/subagents`).then(r => r.json(), () => null).then(v => { if (v && sc.live && tab === 'agents') drawAgents(v); });
+      drawAgents();
+      let fetching = false;
+      const poll = async () => {
+        if (fetching) return;
+        fetching = true;
+        try {
+          const v = await (await api(`/sessions/${encodeURIComponent(id)}/subagents`)).json();
+          if (sc.live && tab === 'agents') { recorded = v.subagents || []; drawAgents(); }
+        } catch (e) {
+          if (sc.live && tab === 'agents' && !lastSubs.length) pane.innerHTML = '<div class=empty>Could not load agents</div>';
+        } finally { fetching = false; }
+      };
       poll();
       tabTimer = setInterval(poll, 5000);
       pane.onclick = e => { const b = e.target.closest('[data-sub]'); if (!b) return; const s = lastSubs.find(x => x.id === b.dataset.sub); if (s) openSub(s); };
@@ -1359,17 +1403,36 @@ function sessionScreen(id, init) {
   // before it. What it sends is kept in evts, drawn into the log.
   let es = null;
   const clearAll = () => {
+    generation++; busy = false; agentsChanged = true;
     pending.clear(); log.innerHTML = ''; asks.clear(); $('#asks').innerHTML = ''; decEl = null; tasks.clear(); calls.clear();
     live = null; plan = null; evts = []; lo = 0; cursor = null; more = false; seenIds.clear();
   };
   const stream = () => {
-    if (es) es.close();
-    clearAll();
-    es = new EventSource(base + `/api/sessions/${encodeURIComponent(id)}/events`);
-    es.onmessage = m => {
-      if (!sc.live) return;
+    es?.close();
+    const source = es = new EventSource(base + `/api/sessions/${encodeURIComponent(id)}/events?resume=1`);
+    source.onmessage = m => {
+      if (!sc.live || source !== es) return;
       const e = JSON.parse(m.data);
-      if (e.t === 'reset') return clearAll();
+      if (e.t === 'restart') return stream();
+      if (e.t === 'reset') {
+        clearAll();
+        replaying = !!e.e?.replay;
+        log.hidden = replaying;
+        stick = true;
+        return;
+      }
+      if (e.t === 'resume') {
+        // The last checkpoint covers whole messages. The host replays
+        // unfinished text from its first delta, or sends the final answer.
+        if (live) { pending.delete(live); live.remove(); live = null; }
+        while (evts.at(-1)?.t === 'delta') evts.pop();
+        return;
+      }
+      if (e.t === 'ready') {
+        replaying = false; log.hidden = false;
+        down();
+        return;
+      }
       evts.push(e);
       apply(e, false, evts.length - 1, null);
       trim();

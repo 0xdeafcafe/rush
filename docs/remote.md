@@ -31,8 +31,13 @@ server in front of those hosts. This is the simpler plan that replaced
     with the host's replay first. A host that isn't running sends its saved
     transcript tail instead. Reading never wakes a sleeping host. History
     starts with the transcript's last 600 events (a `cut` event says there's
-    more); `?full=1` sends all of it (up to 50,000), which the web app's
-    *Show earlier* and `rush remote attach` ask for.
+    more). `?full=1` sends up to 50,000 events for `rush remote attach`.
+    The browser uses `?resume=1` and shows the initial tail at `ready`.
+    On reconnect, EventSource sends its last checkpoint in `Last-Event-ID`.
+    A match returns `resume` and only the events after that checkpoint,
+    preserving earlier pages and scroll position. A rewritten or shifted
+    prefix returns `restart` for a new snapshot. Reloading the page opens
+    a fresh stream. No transcript is stored in browser storage.
   - `GET /api/sessions/{id}/events/before?cursor=…&limit=…` pages that history
     back: one page a call, each page's events oldest first (the app sets them
     above the seam it cut at), the answer carrying the next cursor and whether
@@ -49,11 +54,12 @@ server in front of those hosts. This is the simpler plan that replaced
     window (the transcript's, else the one its agent runs the model with),
     what it has spent, its models with what each has cost, and its tools by
     count.
-  - `GET /api/sessions/{id}/subagents` lists them as they sit beside the
-    transcript (type, description, model, the call that spawned them, depth,
-    born), each with what it last said, and
-    `GET /api/sessions/{id}/subagents/{sub}/events` pages a subagent's own
-    transcript back like the session's.
+  - `GET /api/sessions/{id}/subagents` returns Claude sidechains, Codex
+    child threads and Rush-hosted children, with model and recent activity.
+    `GET /api/sessions/{id}/subagents/{sub}/events` reads a native child's
+    own transcript, scoped to that parent. Hosted children carry a `hosted`
+    session id and open directly. The Agents tab also shows live subagent
+    tasks while their transcripts are still unavailable.
   - `GET /api/feed` serves rush's shared local board (`rush feed list`)
     whole — threads with their messages, each author backfilled with the
     project its session says when the chirp didn't carry one — and whether

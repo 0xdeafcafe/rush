@@ -468,7 +468,23 @@ impl MediaReader for Codex {
 }
 
 impl ChildFinder for Codex {
+    fn children(&self, p: &Profile, parent: &str) -> Vec<Session> {
+        if p.dir.is_empty() {
+            let mut profile = p.clone();
+            profile.dir = self.home_dir().unwrap_or_default();
+            return self.heads.children(&profile, parent);
+        }
+        self.heads.children(p, parent)
+    }
+
     fn find_child(&self, p: &Profile, parent: &str, child: &str, start: Ms) -> Option<Session> {
+        if start <= 0 || p.dir.is_empty() {
+            return self
+                .children(p, parent)
+                .into_iter()
+                .rev()
+                .find(|s| children::matches_child(s, child));
+        }
         children::find_child(p, parent, child, start)
     }
 }

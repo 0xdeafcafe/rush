@@ -42,6 +42,13 @@ async function check(browser) {
     if (p === '/api/agents/glm-pi/choices') return send({models:[{id:'glm-5.3'}], efforts:[]});
     if (p === '/api/sessions' && req.method() === 'POST') { posts.push(req.postDataJSON()); return send({id:'first'}); }
     if (p === '/api/sessions') return send(sessions);
+    if (p === '/api/sessions/first/subagents') return send({subagents:[
+      {id:'native', description:'Trace the issue', model:'gpt-test', activity:'Reading code'},
+      {id:'host-child', hosted:'child', description:'Check imports', model:'glm-5.3', state:'blocked'}
+    ]});
+    if (p === '/api/sessions/first/subagents/native/events') return send({events:[
+      {t:'message', e:{Role:'assistant',Parts:[{Kind:0,Text:'**Found the cause**'}]}}
+    ]});
     if (p === '/m/lab/api/sessions') return send([{...sessions[0], name:'Remote job'}]);
     if (p === '/api/feed') return send({on:false});
     return route.fulfill({status:404});
@@ -134,6 +141,61 @@ async function check(browser) {
   });
   await page.waitForSelector('.say b');
   assert.equal(await page.innerText('.say'), 'Final');
+  await page.evaluate(() => {
+    const es = streams.at(-1);
+    es.emit({t:'reset',e:{replay:true}});
+    es.emit({t:'message',e:{Role:'assistant',Parts:[{Kind:0,Text:'Kept'}]}});
+  });
+  assert.equal(await page.isVisible('#log'), false);
+  await page.evaluate(() => {
+    const es = streams.at(-1);
+    es.emit({t:'ready'});
+    window.kept = document.querySelector('.say');
+    es.emit({t:'delta',e:{Kind:0,Text:'Partial'}});
+    es.emit({t:'resume'});
+    es.emit({t:'delta',e:{Kind:0,Text:'Partial reply'}});
+    es.emit({t:'ready'});
+  });
+  await page.getByText('Partial reply', {exact:true}).waitFor();
+  assert(await page.evaluate(() => kept === document.querySelector('.say')));
+  assert.deepEqual(await page.locator('#log .say').allTextContents(), ['Kept','Partial reply']);
+  await page.evaluate(() => {
+    const old = streams.at(-1);
+    old.emit({t:'restart'});
+    const es = streams.at(-1);
+    if (!old.closed || es === old || !es.url.endsWith('?resume=1')) throw Error('stale stream');
+    es.emit({t:'reset',e:{replay:true}});
+    old.emit({t:'delta',e:{Kind:0,Text:'stale'}});
+    es.emit({t:'message',e:{Role:'assistant',Parts:[{Kind:0,Text:'Rewritten'}]}});
+    es.emit({t:'ready'});
+  });
+  assert.equal(await page.innerText('#log'), 'Rewritten');
+  await page.fill('#txt', 'draft');
+  await page.click('#tabs [data-t=agents]');
+  await page.waitForSelector('[data-sub=native]');
+  await page.evaluate(() => {
+    const es = streams.at(-1);
+    es.emit({t:'task_started', e:{Kind:1,ID:'native',CallID:'spawn',Label:'Trace the issue'}});
+    es.emit({t:'task_started', e:{Kind:1,ID:'early',Label:'Before first write'}});
+  });
+  await page.waitForSelector('[data-sub=early]:disabled');
+  assert.equal(await page.locator('#tabpane .row').count(), 3);
+  assert.match(await page.innerText('[data-sub=native]'), /running/);
+  await shot('agents-mobile');
+  await page.evaluate(() => streams.at(-1).emit({t:'task_done',e:{ID:'native',Status:'completed'}}));
+  await page.waitForSelector('[data-sub=native] .st-idle');
+  await page.click('[data-sub=native]');
+  assert.equal(await page.innerText('#sublog b'), 'Found the cause');
+  await page.keyboard.press('Escape');
+  await page.click('#tabs [data-t=shells]');
+  await page.waitForSelector('#tabs [data-t=shells].tab-on');
+  assert.doesNotMatch(await page.innerText('#tabpane'), /Before first write/);
+  await page.click('#tabs [data-t=c]');
+  await page.waitForSelector('#txt');
+  assert.equal(await page.inputValue('#txt'), 'draft');
+  await page.click('#tabs [data-t=agents]');
+  await page.click('[data-sub=host-child]');
+  await page.waitForFunction(() => streams.at(-1).url.includes('/sessions/child/events'));
   await page.setViewportSize({width:1280,height:780});
   await page.waitForSelector('#sidelist .row');
   await page.evaluate(() => { location.hash = '#/s/lab/first'; });
@@ -153,7 +215,7 @@ async function check(browser) {
   await page.fill('.session-filter input','lab');
   assert.deepEqual(await page.locator('#fsess .row b').allTextContents(), ['Remote job']);
   assert.deepEqual(errors, []);
-  console.log('Passed: filters, provider choices, start, streaming, navigation, fleet.');
+  console.log('Passed: filters, provider choices, start, streaming, reconnect, agents, navigation, fleet.');
   console.log('Identical snapshot: %d row mutations. 300 deltas: %d markdown write.', mutations, writes);
 }
 (async () => {
