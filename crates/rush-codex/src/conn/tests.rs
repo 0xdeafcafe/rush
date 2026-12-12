@@ -1470,3 +1470,30 @@ fn session_yes_outlives_a_restart() {
     assert_eq!(a.id, "r3");
     drop(c);
 }
+
+#[test]
+fn collab_spawn_links_the_receiver_when_the_call_finishes() {
+    let mut st = root();
+    let mut item = json!({"threadId":"root", "item":{"type":"collabAgentToolCall",
+        "id":"spawn", "tool":"spawnAgent", "prompt":"Check imports", "model":"gpt-test"}});
+    note(&mut st, "item/started", item.clone());
+    item["item"]["receiverThreadIds"] = json!(["child"]);
+    item["item"]["status"] = "completed".into();
+    let events = note(&mut st, "item/completed", item);
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, Event::CallUpdated(c) if c.call.input.child == "child"))
+    );
+    assert!(events.iter().any(|ev| matches!(ev, Event::TaskStarted(t)
+        if t.id == "child" && t.call_id == "spawn" && t.kind == TaskKind::Subagent)));
+    let done = note(
+        &mut st,
+        "turn/completed",
+        json!({"threadId":"child", "turn":{"id":"t1", "status":"completed"}}),
+    );
+    assert!(
+        done.iter()
+            .any(|ev| matches!(ev, Event::TaskDone(t) if t.id == "child"))
+    );
+}

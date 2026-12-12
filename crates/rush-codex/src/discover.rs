@@ -53,6 +53,7 @@ struct Head {
     modified: SystemTime,
     size: u64,
     s: Option<Session>,
+    child: Option<Box<(String, Session)>>,
 }
 
 /// A profile's past threads as last listed, and when.
@@ -198,6 +199,44 @@ impl Heads {
         out
     }
 
+    /// Reuse discovery's rollout heads without copying the whole past
+    /// list on each refresh of one thread's children.
+    pub(crate) fn children(&self, p: &Profile, parent: &str) -> Vec<Session> {
+        if parent.is_empty() || p.dir.is_empty() {
+            return Vec::new();
+        }
+        let now = now();
+        let fresh = self
+            .pasts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(p)
+            .is_some_and(|l| (0..PAST_EVERY).contains(&(now - l.at)));
+        if !fresh {
+            self.past_at(p, now);
+        }
+        let root = Path::new(&p.dir).join("sessions");
+        let heads = self.heads.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<_> = heads
+            .iter()
+            .filter_map(|(path, head)| {
+                let (owner, kid) = head.child.as_deref()?;
+                if owner != parent || !path.starts_with(&root) {
+                    return None;
+                }
+                let mut kid = kid.clone();
+                kid.kind = Kind::from(KIND);
+                kid.profile = p.clone();
+                Some(kid)
+            })
+            .collect();
+        drop(heads);
+        out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        let mut seen = HashSet::new();
+        out.retain(|k| seen.insert(k.id.clone()));
+        out
+    }
+
     /// Something under p's home changed (None: anything may have): its
     /// past threads are listed again at the next `past`.
     pub fn changed(&self, p: &Profile, paths: Option<&[PathBuf]>) {
@@ -336,7 +375,8 @@ impl Heads {
     /// Reads a rollout's head, and keeps it.
     fn read(&self, path: PathBuf, modified: SystemTime, size: u64) -> Option<Session> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        let s = read_head(&path, mod_ms(modified));
+        let mut child = None;
+        let s = read_head(&path, mod_ms(modified), &mut child);
         let mut m = self.heads.lock().unwrap_or_else(|e| e.into_inner());
         m.insert(
             path,
@@ -344,13 +384,18 @@ impl Heads {
                 modified,
                 size,
                 s: s.clone(),
+                child,
             },
         );
         s
     }
 }
 
-fn read_head(path: &Path, modified: Ms) -> Option<Session> {
+fn read_head(
+    path: &Path,
+    modified: Ms,
+    child: &mut Option<Box<(String, Session)>>,
+) -> Option<Session> {
     let f = File::open(path).ok()?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
     let mut s = Session {
@@ -381,6 +426,12 @@ fn read_head(path: &Path, modified: Ms) -> Option<Session> {
                 if m.is_object() {
                     meta = true;
                     if is_subagent(&m) {
+                        if let Some((parent, mut kid)) =
+                            crate::children::spawned(&m, path, s.created_at)
+                        {
+                            kid.updated_at = modified;
+                            *child = Some(Box::new((parent, kid)));
+                        }
                         sub = true;
                         return false;
                     }

@@ -910,8 +910,26 @@ impl State {
             })];
         };
         let mut out = Vec::new();
-        let started = self.calls.remove(&it.id).is_some();
-        if !started || it.typ == "webSearch" {
+        let started = self.calls.remove(&it.id);
+        // Some versions announce a spawn as a collab tool and only
+        // supply its receiver at completion. Tie its task and the
+        // original call to that thread, just like subAgentActivity.
+        if it.typ == "collabAgentToolCall"
+            && it.tool == "spawnAgent"
+            && it.status != "failed"
+            && !call.input.child.is_empty()
+        {
+            if started.is_some() {
+                out.push(Event::CallUpdated(Box::new(CallUpdated {
+                    call: call.clone(),
+                })));
+            }
+            let label = call.input.prompt.lines().next().unwrap_or_default();
+            out.extend(self.adopt(&call.input.child, &it.id, label));
+        } else if started.is_none() && it.typ == "subAgentActivity" && it.kind == "started" {
+            out.extend(self.adopt(&it.agent_thread_id, &it.id, &call.input.description));
+        }
+        if started.is_none() || it.typ == "webSearch" {
             // Web searches say what they searched only at the end.
             out.push(self.call_message(call));
         }
