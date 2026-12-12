@@ -14,7 +14,7 @@ async function check(browser) {
   const page = await browser.newPage({serviceWorkers:'block', viewport:{width:1280, height:780}});
   page.setDefaultTimeout(5000);
   const errors = [], posts = [];
-  let kimiReads = 0;
+  let kimiReads = 0, pages = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   let release;
   const delayed = new Promise(resolve => { release = resolve; });
@@ -42,6 +42,10 @@ async function check(browser) {
     if (p === '/api/agents/glm-pi/choices') return send({models:[{id:'glm-5.3'}], efforts:[]});
     if (p === '/api/sessions' && req.method() === 'POST') { posts.push(req.postDataJSON()); return send({id:'first'}); }
     if (p === '/api/sessions') return send(sessions);
+    if (p === '/api/sessions/first/events/before') {
+      pages.push(url.searchParams.get('cursor'));
+      return send({events:[{t:'sent',e:{Text:'Older prompt'}}],more:false});
+    }
     if (p === '/api/sessions/first/subagents') return send({subagents:[
       {id:'native', description:'Trace the issue', model:'gpt-test', activity:'Reading code'},
       {id:'host-child', hosted:'child', description:'Check imports', model:'glm-5.3', state:'blocked'}
@@ -163,13 +167,27 @@ async function check(browser) {
     const old = streams.at(-1);
     old.emit({t:'restart'});
     const es = streams.at(-1);
-    if (!old.closed || es === old || !es.url.endsWith('?resume=1')) throw Error('stale stream');
+    if (!old.closed || es === old || !es.url.endsWith('?resume=1&tail=1')) throw Error('stale stream');
     es.emit({t:'reset',e:{replay:true}});
     old.emit({t:'delta',e:{Kind:0,Text:'stale'}});
     es.emit({t:'message',e:{Role:'assistant',Parts:[{Kind:0,Text:'Rewritten'}]}});
     es.emit({t:'ready'});
   });
   assert.equal(await page.innerText('#log'), 'Rewritten');
+  await page.evaluate(() => {
+    const es = streams.at(-1);
+    es.emit({t:'reset',e:{replay:true}});
+    es.emit({t:'cut',e:{cursor:'replay-first'}});
+    for (let n = 420; n < 500; n++)
+      es.emit({t:'message',e:{Role:'assistant',Parts:[{Kind:0,Text:'Line '+n}]}});
+    es.emit({t:'ready'});
+  });
+  await page.waitForFunction(() => scrollY > 0 && innerHeight + scrollY >= document.body.scrollHeight - 2);
+  assert.deepEqual(pages, []);
+  await page.evaluate(() => scrollTo(0,0));
+  await page.getByText('Older prompt',{exact:true}).waitFor();
+  assert.deepEqual(pages, ['replay-first']);
+  assert.equal(await page.locator('#log .say').count(), 80);
   await page.fill('#txt', 'draft');
   await page.click('#tabs [data-t=agents]');
   await page.waitForSelector('[data-sub=native]');
