@@ -23,8 +23,8 @@ pub(crate) struct CachedModel {
 /// whoever set it there runs on it.
 pub(crate) fn read_models(dir: &str) -> Vec<CachedModel> {
     let mut models = cached_models(dir);
-    if let Some(slug) = configured_model(dir)
-        && !models.is_empty()
+    if !models.is_empty()
+        && let Some(slug) = configured_model(dir)
         && !models.iter().any(|m| m.slug.eq_ignore_ascii_case(&slug))
     {
         // As big a context as the cache's model of its name (sol) has.
@@ -77,7 +77,20 @@ fn configured_model(dir: &str) -> Option<String> {
 /// The models Codex offers the account signed in at dir, as its models
 /// cache last had them: the ones its picker lists, with what each is for.
 pub(crate) fn list_models(dir: &str) -> Vec<Choice> {
-    read_models(dir)
+    let models = read_models(dir);
+    // With no cache the picker can still offer the configured model.
+    // Keep read_models empty so model_id still accepts other typed ids.
+    if models.is_empty() {
+        return configured_model(dir)
+            .into_iter()
+            .map(|id| Choice {
+                id,
+                note: "Codex's default model, set in its config.toml".into(),
+                ..Choice::default()
+            })
+            .collect();
+    }
+    models
         .into_iter()
         .filter(|m| !m.slug.is_empty() && m.visibility == "list")
         .map(|m| Choice {
@@ -249,6 +262,22 @@ mod tests {
         assert_eq!(model_id("anything", &[]).unwrap(), "anything");
         // A GPT the cache doesn't list yet goes to the server as named.
         assert_eq!(model_id("GPT-6.2-Sol", &models).unwrap(), "gpt-6.2-sol");
+    }
+
+    #[test]
+    fn picker_before_the_first_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "model = 'custom'").unwrap();
+        for cache in [None, Some("{}"), Some("broken")] {
+            if let Some(data) = cache {
+                std::fs::write(dir.path().join("models_cache.json"), data).unwrap();
+            }
+            let offered = list_models(home);
+            assert_eq!(offered.len(), 1);
+            assert_eq!(offered[0].id, "custom");
+            assert_eq!(model_id("other", &read_models(home)).unwrap(), "other");
+        }
     }
 
     // A model config.toml sets that the cache doesn't list comes first,
