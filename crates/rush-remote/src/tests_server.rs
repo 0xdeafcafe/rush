@@ -1651,3 +1651,106 @@ fn agents_include_only_this_parents_codex_threads_and_hosted_runs() {
     );
     assert_eq!(get("/other/events").status, 404);
 }
+
+#[test]
+fn a_fresh_browser_load_is_a_page_of_both_live_and_saved_history() {
+    let _h = home();
+    let mut replay = Vec::new();
+    for n in 0..500 {
+        let msg = line_message(format!("line {n:03}").as_bytes());
+        replay.extend(rush_host::lines::event_line(&msg).unwrap());
+        replay.push(b'\n');
+    }
+    let _host = fake_host_with_replay("aa11aa12", "live", "", replay);
+    let s = paged_server("aa11aa13", "plain", 500);
+    let _long = paged_server("aa11aa14", "plain", 700);
+    for (id, total) in [("aa11aa12", 500), ("aa11aa13", 500), ("aa11aa14", 700)] {
+        let get = |suffix: &str, after: &str| {
+            call(
+                &s,
+                "GET",
+                &format!("/api/sessions/{id}/events{suffix}"),
+                "",
+                &[("Authorization", &bearer(TOKEN)), ("Last-Event-ID", after)],
+            )
+        };
+        let first = stream(get("?resume=1&tail=1", ""), 83);
+        assert!(
+            first.contains(r#""t":"ready""#) && first.contains(&format!("line {:03}", total - 1)),
+            "{id}"
+        );
+        assert_eq!(first.matches("id: ").count(), 80);
+        assert!(!first.contains("line 419") && !first.contains("line 000"));
+        let last = first
+            .lines()
+            .filter_map(|l| l.strip_prefix("id: "))
+            .next_back()
+            .unwrap();
+        let next = stream(get("?resume=1&tail=1", last), 2);
+        assert!(next.contains("resume") && next.contains("ready") && !next.contains("line "));
+        let mut cursor = first
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .find(|v| v["t"] == "cut")
+            .unwrap()["e"]["cursor"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut at = total - 80;
+        while at > 0 {
+            assert!(cursor.starts_with("replay-") || cursor == "600");
+            let older = page_json(get(&format!("/before?cursor={cursor}&limit=100"), ""));
+            let end = at;
+            let got = older["events"].as_array().unwrap();
+            assert!(
+                !got.is_empty() && got.len() <= 100,
+                "{id} at {at}: {cursor}"
+            );
+            at -= got.len() as i32;
+            assert_eq!(got[0]["e"]["Parts"][0]["Text"], format!("line {at:03}"));
+            assert_eq!(
+                got.last().unwrap()["e"]["Parts"][0]["Text"],
+                format!("line {:03}", end - 1)
+            );
+            cursor = older["cursor"].as_str().unwrap().to_owned();
+            assert_eq!(older["more"], at > 0);
+        }
+    }
+}
+
+#[test]
+fn browser_tail_keeps_outstanding_requests_and_the_latest_large_record() {
+    let _h = home();
+    let s = server(vec![]);
+    let mut replay = Vec::new();
+    let mut append = |event| {
+        replay.extend(rush_host::lines::event_line(&event).unwrap());
+        replay.push(b'\n');
+    };
+    append(Event::TaskStarted(rush_core::event::TaskStarted {
+        id: "still-running".into(),
+        ..Default::default()
+    }));
+    append(Event::Question(rush_core::event::Question {
+        id: "still-open".into(),
+        ..Default::default()
+    }));
+    append(line_message(b"old text"));
+    append(line_message(&vec![b'z'; 270_000]));
+    let _host = fake_host_with_replay("aa11aa15", "live", "", replay);
+    let got = stream(
+        call(
+            &s,
+            "GET",
+            "/api/sessions/aa11aa15/events?resume=1&tail=1",
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        ),
+        6,
+    );
+    assert!(got.contains("still-running") && got.contains("still-open"));
+    assert!(!got.contains("old text") && got.contains("replay-"));
+    assert!(got.contains(&"z".repeat(270_000)));
+    assert!(got.contains(r#""t":"ready""#));
+}

@@ -32,7 +32,12 @@ server in front of those hosts. This is the simpler plan that replaced
     transcript tail instead. Reading never wakes a sleeping host. History
     starts with the transcript's last 600 events (a `cut` event says there's
     more). `?full=1` sends up to 50,000 events for `rush remote attach`.
-    The browser uses `?resume=1` and shows the initial tail at `ready`.
+    The browser uses `?resume=1&tail=1`. A fresh load shows up to 80 recent
+    messages, sent prompts and turn ends at `ready`. The server keeps the
+    page within 256 KiB unless the newest record alone exceeds it. Pending
+    questions, task state, the latest plan and partial text travel separately.
+    This applies to live hosts and saved transcripts. Older records load on
+    scroll or through *show earlier*.
     On reconnect, EventSource sends its last checkpoint in `Last-Event-ID`.
     A match returns `resume` and only the events after that checkpoint,
     preserving earlier pages and scroll position. A rewritten or shifted
@@ -41,7 +46,10 @@ server in front of those hosts. This is the simpler plan that replaced
   - `GET /api/sessions/{id}/events/before?cursor=…&limit=…` pages that history
     back: one page a call, each page's events oldest first (the app sets them
     above the seam it cut at), the answer carrying the next cursor and whether
-    there's more. The first pull has no cursor. A cursor is `<end>-<at>` — two
+    there's more. A `cut` can supply a `replay-<digest>` cursor for earlier
+    records in the replay. The server scans up to that record locally and
+    returns one page, even when no transcript is available. Once the replay
+    runs out the transcript takes over. A byte cursor is `<end>-<at>` — two
     byte lengths into the transcript — while the adapter has a history window
     (Claude Code, Codex); without one it is `<drop>`, a count of the newest
     events to skip, which follows appends but not rewrites: a transcript that

@@ -13,7 +13,7 @@
 //! reachedAt (:100, :120), devices.go's handlers (:200, :209) and watch.go's
 //! push handlers (:15, :23).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -744,6 +744,7 @@ impl Server {
         }
         let full = r.query_get("full").as_deref() == Some("1");
         let resume = r.query_get("resume").as_deref() == Some("1");
+        let tail = resume && !full && r.query_get("tail").as_deref() == Some("1");
         let mut after = if resume {
             r.header("last-event-id").to_owned()
         } else {
@@ -768,7 +769,7 @@ impl Server {
                     };
                     if rush_host::alive(info.host_pid) {
                         if let Ok(c) = rush_host::Client::dial(&id) {
-                            let mut replay = Replay::begin(w, resume, &after);
+                            let mut replay = Replay::begin(w, resume, &after, tail);
                             if !info.replay_from.is_zero() {
                                 history_events(&reg, &info, info.replay_from, full, &mut |t, b| {
                                     replay.event(w, t, &b);
@@ -784,7 +785,7 @@ impl Server {
                         }
                     } else if shown.is_none_or(|s| s != info.updated_at) {
                         // Polls the info file each second while the host is down.
-                        let mut replay = Replay::begin(w, resume, &after);
+                        let mut replay = Replay::begin(w, resume, &after, tail);
                         let data = serde_json::to_value(&info).unwrap_or(Value::Null);
                         if !resume {
                             send(w, "info", &data);
@@ -831,17 +832,72 @@ impl Server {
         let Ok(info) = rush_host::read_info(id) else {
             return empty();
         };
-        let Some((a, s)) = history_parts(&self.reg, &info) else {
+        let cur = r.query_get("cursor");
+        if let Some(end) = cur.as_deref().and_then(|c| c.strip_prefix("replay-")) {
+            if end.len() != 32 || !end.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return fail(400, "bad cursor");
+            }
+            if let Some(page) = self.replay_page(&info, end, limit) {
+                return page;
+            }
+            // The ring rolled over or the host went to sleep. Fall back
+            // to the transcript, where the browser deduplicates the seam.
+            return self.transcript_page(&info, None, limit);
+        }
+        self.transcript_page(&info, cur.as_deref(), limit)
+    }
+
+    // Replay cursors name the last omitted record. Read up to it on the
+    // machine, without copying the entire ring to the phone or storing it
+    // between requests. Appends after that point cannot shift a page.
+    fn replay_page(&self, info: &Info, end: &str, limit: usize) -> Option<Response> {
+        let mut page = BrowserPage::default();
+        let mut hash = Sha256::new();
+        let mut found = false;
+        let live = rush_host::alive(info.host_pid);
+        if !live || !info.replay_from.is_zero() {
+            let before = if live {
+                info.replay_from
+            } else {
+                Time::default()
+            };
+            history_events(&self.reg, info, before, false, &mut |t, b| {
+                if !found {
+                    found = page.scan(&mut hash, end, limit, t, b);
+                }
+            });
+        }
+        if live && !found {
+            let c = rush_host::Client::dial(&info.id).ok()?;
+            while let Ok(l) = c.lines.recv_timeout(Duration::from_secs(5)) {
+                if let Some((t, b)) = wire_event(&l) {
+                    if t == "info" {
+                        break;
+                    }
+                    found = page.scan(&mut hash, end, limit, t, b);
+                    if found {
+                        break;
+                    }
+                }
+            }
+        }
+        found.then(|| page.json())
+    }
+
+    fn transcript_page(&self, info: &Info, cur: Option<&str>, limit: usize) -> Response {
+        let empty = || write_json(&json!({ "events": [], "more": false }));
+        let Some((a, s)) = history_parts(&self.reg, info) else {
             return empty();
         };
-        let cur = r.query_get("cursor");
-        if let Some(w) = a.history_window() {
+        if let Some(w) = a.history_window()
+            && !s.transcript.is_empty()
+        {
             // The byte cursor: <end>-<at>, the transcript's length where
             // paging began and the line to read down to.
             let size = std::fs::metadata(&s.transcript)
                 .map(|m| m.len())
                 .unwrap_or(0);
-            let (end, at) = match cur.as_deref() {
+            let (end, at) = match cur {
                 None => (size, size),
                 Some(c) => match parse_cursor(c) {
                     Some(x) if x.1 <= x.0 => x,
@@ -889,7 +945,7 @@ impl Server {
             // pages so far have covered. Numbered from the end, so a read
             // capped to what a page needs stays put; what's appended
             // while paging moves a page of these adapters' sessions.
-            let drop = match cur.as_deref() {
+            let drop = match cur {
                 None => 0,
                 Some(c) => match c.trim().parse::<usize>() {
                     Ok(n) => n,
@@ -902,7 +958,7 @@ impl Server {
                 .history(&s, 0, rush_core::adapter::SLICE, &mut |slice| {
                     for ev in slice {
                         keep.push_back(ev);
-                        if keep.len() > drop + limit {
+                        if keep.len() > drop.saturating_add(limit) {
                             keep.pop_front();
                             below = true;
                         }
@@ -1597,6 +1653,168 @@ fn sse_data(w: &mut dyn Write, id: Option<&str>, data: &[u8]) -> bool {
     w.write_all(&b).is_ok()
 }
 
+const BROWSER_RECORDS: usize = 80;
+const BROWSER_BYTES: usize = 256 << 10;
+
+fn checkpoint(hash: &mut Sha256, kind: &str, data: &[u8]) -> Option<String> {
+    if !matches!(kind, "message" | "turn_end" | "sent") {
+        return None;
+    }
+    hash.update((data.len() as u64).to_be_bytes());
+    hash.update(data);
+    Some(hex(&hash.clone().finalize()[..16]))
+}
+
+/// One page of the host ring and the saved transcript together. Keep
+/// the newest record even if it alone is larger than the byte budget.
+/// The digest still covers the full prefix, so an ordinary reconnect
+/// can continue across the boundary of the page first shown.
+#[derive(Default)]
+struct BrowserPage {
+    records: VecDeque<(String, Vec<u8>)>,
+    bytes: usize,
+    cursor: String,
+    more: bool,
+    // The latest plan, open questions and current tasks survive the
+    // window. Keep their order relative to the messages they update.
+    state: BTreeMap<(String, String), (usize, usize, Vec<u8>)>,
+    sequence: usize,
+    position: usize,
+    partial: String,
+}
+
+impl BrowserPage {
+    fn cut(&mut self, data: &[u8]) {
+        self.more = true;
+        if let Ok(v) = serde_json::from_slice::<Value>(data)
+            && let Some(cursor) = v["e"]["cursor"].as_str()
+        {
+            self.cursor = cursor.to_owned();
+        }
+    }
+
+    fn scan(&mut self, hash: &mut Sha256, end: &str, limit: usize, t: &str, data: Vec<u8>) -> bool {
+        if t == "cut" {
+            self.cut(&data);
+        }
+        let Some(id) = checkpoint(hash, t, &data) else {
+            return false;
+        };
+        let found = id == end;
+        self.push_record(id, data, limit);
+        found
+    }
+
+    fn push_record(&mut self, id: String, data: Vec<u8>, limit: usize) {
+        self.partial.clear();
+        self.bytes += data.len();
+        self.position += 1;
+        self.records.push_back((id, data));
+        while self.records.len() > 1 && (self.records.len() > limit || self.bytes > BROWSER_BYTES) {
+            let (id, data) = self.records.pop_front().unwrap();
+            self.bytes -= data.len();
+            self.cursor = format!("replay-{id}");
+            self.more = true;
+        }
+    }
+
+    fn state(&mut self, t: &str, data: &[u8]) {
+        let key = match t {
+            "cut" => {
+                self.cut(data);
+                return;
+            }
+            "delta" => {
+                if let Ok(Event::Delta(d)) = event::unmarshal(data)
+                    && d.kind == event::PartKind::Text
+                {
+                    self.partial.push_str(&d.text);
+                }
+                return;
+            }
+            "plan" | "background" | "error" => (t.to_owned(), String::new()),
+            "question" | "approval" | "answered" | "approval_cancelled" | "task_started"
+            | "task_updated" | "task_progress" | "task_done" | "call_updated" => {
+                let Ok(v) = serde_json::from_slice::<Value>(data) else {
+                    return;
+                };
+                let e = &v["e"];
+                let id = e["ID"]
+                    .as_str()
+                    .or_else(|| e["Call"]["ID"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                match t {
+                    "question" | "approval" => ("ask".into(), id),
+                    "answered" | "approval_cancelled" => {
+                        self.state.remove(&("ask".into(), id));
+                        return;
+                    }
+                    "task_started" => {
+                        self.state.remove(&("task_progress".into(), id.clone()));
+                        self.state.remove(&("task_updated".into(), id.clone()));
+                        (t.to_owned(), id)
+                    }
+                    "task_done" => ("task_updated".into(), id),
+                    _ => (t.to_owned(), id),
+                }
+            }
+            _ => return, // stamps, archived exchanges and other events the browser never draws
+        };
+        self.sequence += 1;
+        self.state
+            .insert(key, (self.position, self.sequence, data.to_vec()));
+    }
+
+    fn send(self, w: &mut dyn Write) -> bool {
+        if self.more && !sse(w, Some(&tagged("cut", &json!({"cursor":self.cursor})))) {
+            return false;
+        }
+        let first = self.position - self.records.len();
+        let mut state: Vec<_> = self
+            .state
+            .into_iter()
+            .filter_map(|((kind, _), (pos, seq, data))| {
+                if pos < first && matches!(kind.as_str(), "call_updated" | "error") {
+                    return None;
+                }
+                Some((pos, seq, data))
+            })
+            .collect();
+        state.sort_by_key(|(_, seq, _)| *seq);
+        let mut state = state.into_iter().peekable();
+        for (n, (id, b)) in self.records.into_iter().enumerate() {
+            while state.peek().is_some_and(|(pos, _, _)| *pos <= first + n) {
+                if !sse(w, Some(&state.next().unwrap().2)) {
+                    return false;
+                }
+            }
+            if !sse_data(w, Some(&id), &b) {
+                return false;
+            }
+        }
+        for (_, _, b) in state {
+            if !sse(w, Some(&b)) {
+                return false;
+            }
+        }
+        self.partial.is_empty()
+            || sse(
+                w,
+                Some(&tagged("delta", &json!({"Kind":0,"Text":self.partial}))),
+            )
+    }
+
+    fn json(self) -> Response {
+        let events: Vec<Value> = self
+            .records
+            .into_iter()
+            .filter_map(|(_, b)| serde_json::from_slice(&b).ok())
+            .collect();
+        write_json(&json!({"events":events, "more":self.more, "cursor":self.cursor}))
+    }
+}
+
 /// Browser SSE checkpoints. A host drops deltas as each message settles
 /// and sends fresh info after its ring. Hash the durable conversation in
 /// order, including repeated identical messages, independent of those
@@ -1607,11 +1825,12 @@ struct Replay {
     after: String,
     last: String,
     hash: Sha256,
+    page: Option<BrowserPage>,
     failed: bool,
 }
 
 impl Replay {
-    fn begin(w: &mut dyn Write, enabled: bool, after: &str) -> Self {
+    fn begin(w: &mut dyn Write, enabled: bool, after: &str, tail: bool) -> Self {
         let failed = after.is_empty()
             && !sse(
                 w,
@@ -1627,6 +1846,7 @@ impl Replay {
             after: after.into(),
             last: String::new(),
             hash: Sha256::new(),
+            page: (tail && after.is_empty()).then(BrowserPage::default),
             failed,
         }
     }
@@ -1639,11 +1859,18 @@ impl Replay {
             self.failed = !sse(w, Some(data));
             return !self.failed;
         }
-        let checkpoint = matches!(t, "message" | "turn_end" | "sent");
-        if checkpoint {
-            self.hash.update((data.len() as u64).to_be_bytes());
-            self.hash.update(data);
-            self.last = hex(&self.hash.clone().finalize()[..16]);
+        let id = checkpoint(&mut self.hash, t, data);
+        let checkpoint = id.is_some();
+        if let Some(id) = id {
+            self.last = id;
+        }
+        if let Some(page) = self.page.as_mut() {
+            if checkpoint {
+                page.push_record(self.last.clone(), data.to_vec(), BROWSER_RECORDS);
+            } else {
+                page.state(t, data);
+            }
+            return true;
         }
         if !self.after.is_empty() {
             if checkpoint && self.last == self.after {
@@ -1668,6 +1895,11 @@ impl Replay {
             // A rewrite or rolling window changed the prefix. Ask for a
             // fresh snapshot, clearing EventSource's automatic cursor.
             sse_data(w, Some(""), br#"{"t":"restart"}"#);
+            return false;
+        }
+        if let Some(page) = self.page.take()
+            && !page.send(w)
+        {
             return false;
         }
         sse(w, Some(br#"{"t":"ready"}"#))
@@ -1952,7 +2184,16 @@ fn history_events(
         evs
     };
     if cut {
-        emit("cut", br#"{"t":"cut"}"#.to_vec());
+        // A saved count-based transcript can continue directly above
+        // this tail. Starting again at zero would repeat id-less lines.
+        if before.is_zero() && (a.history_window().is_none() || s.transcript.is_empty()) {
+            emit(
+                "cut",
+                tagged("cut", &json!({"cursor": evs.len().to_string()})),
+            );
+        } else {
+            emit("cut", br#"{"t":"cut"}"#.to_vec());
+        }
     }
     for ev in &evs {
         if let Ok(b) = event::marshal(ev) {
