@@ -756,3 +756,122 @@ fn renaming_isnt_the_prompt() {
     assert!(!m.input.is_empty());
     assert_eq!(super::keybind::key_contexts(&m), [Context::List]);
 }
+
+/// A file sheet is a snapshot, even when a session has several different
+/// scratch folders. The agent in the open session wins over the list.
+#[test]
+fn files_collects_nested_outputs_and_refreshes_the_preview() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut m, _) = open();
+    rush_state::set_thread_dir(Some(root.clone()));
+    let tmp = root.join("systmp/rush/project/c2");
+    let kept = root.join("keep/project/c2");
+    let outside = root.join("systmp/movie");
+    let session = root.join("sessions/c2");
+    for d in [&tmp, &kept, &outside, &session] {
+        fs::create_dir_all(d).unwrap();
+    }
+    symlink(&tmp, session.join("tmp")).unwrap();
+    symlink(&kept, session.join("keep")).unwrap();
+    fs::create_dir(tmp.join("nested")).unwrap();
+    let md = tmp.join("nested/my report.MD");
+    fs::write(&md, "# Results\n\n**First draft**").unwrap();
+    fs::write(kept.join("figure.png"), "unreadable").unwrap();
+    fs::write(outside.join("clip.mov"), "").unwrap();
+    fs::write(root.join("systmp/unrelated.md"), "unrelated").unwrap();
+    symlink(&root, tmp.join("escape")).unwrap();
+    symlink(&md, tmp.join("duplicate.md")).unwrap();
+    fs::create_dir(tmp.join("node_modules")).unwrap();
+    fs::write(tmp.join("node_modules/noise.md"), "ignored").unwrap();
+    let a = m.agents.iter_mut().find(|a| a.job.id == "c2").unwrap();
+    a.left.push(rush_core::agent::Left {
+        path: outside.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    // A folder listed by both the host and the adapter counts once.
+    a.scratch.push(adapter::TempDir {
+        path: tmp.to_string_lossy().into_owned(),
+        keep: true,
+    });
+    m.command("#files");
+    let s = screen(&mut m).join("\n");
+    for want in [
+        "Agent files",
+        "1 of 3",
+        "figure.png",
+        "Kept",
+        "my report.MD",
+        "clip.mov",
+    ] {
+        assert!(s.contains(want), "missing {want} in {s}");
+    }
+    for name in ["noise.md", "unrelated.md", "duplicate.md"] {
+        assert!(!s.contains(name), "{s}");
+    }
+    press(&mut m, "]");
+    assert!(screen(&mut m).join("\n").contains("Space for Quick Look"));
+    press(&mut m, "]");
+    assert!(screen(&mut m).join("\n").contains("Enter to play"));
+    press(&mut m, "]");
+    let s = screen(&mut m).join("\n");
+    assert!(
+        s.contains("First draft") && !s.contains("**First draft**"),
+        "{s}"
+    );
+    fs::write(&md, "Revised report").unwrap();
+    press(&mut m, "r");
+    assert!(screen(&mut m).join("\n").contains("Revised report"));
+    press(&mut m, "v");
+    m.w = 58;
+    assert!(screen(&mut m).join("\n").contains("Revised report"));
+    press(&mut m, "esc");
+    fs::remove_file(&md).unwrap();
+    press(&mut m, "r");
+    assert!(screen(&mut m).join("\n").contains("No matches"));
+    press(&mut m, "esc");
+    assert!(m.sheet.is_none());
+    rush_state::set_thread_dir(None);
+}
+
+#[test]
+fn files_all_searches_local_agents_and_renders_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = list();
+    for (i, a) in m.agents.iter_mut().enumerate() {
+        let folder = dir.path().join(i.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(format!("note-{i}.txt")), "hello").unwrap();
+        a.scratch.push(adapter::TempDir {
+            path: folder.to_string_lossy().into_owned(),
+            keep: true,
+        });
+    }
+    let pic = dir.path().join("0/green.png");
+    image::RgbImage::from_pixel(100, 50, image::Rgb([10, 200, 30]))
+        .save(&pic)
+        .unwrap();
+    m.command("#files all");
+    let s = screen(&mut m).join("\n");
+    assert!(s.contains("1 of 3") && s.contains("note-1.txt"), "{s}");
+    typed(&mut m, "/green");
+    press(&mut m, "enter");
+    let s = screen(&mut m).join("\n");
+    assert!(s.contains("1 of 1") && s.contains("green.png"), "{s}");
+    assert!(
+        m.overlay_body()
+            .unwrap()
+            .iter()
+            .flat_map(|r| &r.spans)
+            .any(|s| s.style.bg == rush_core::text::Color::Rgb(10, 200, 30))
+    );
+    press(&mut m, "esc");
+    press(&mut m, "esc");
+    m.agents[1].peer = "away".into();
+    m.command("#files all");
+    let s = screen(&mut m).join("\n");
+    assert!(s.contains("1 of 2") && !s.contains("note-1.txt"), "{s}");
+}

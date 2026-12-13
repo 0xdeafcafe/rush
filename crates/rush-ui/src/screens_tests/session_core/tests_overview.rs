@@ -91,6 +91,14 @@ fn overview_has_its_scratch() {
         s[y]
     );
     assert_eq!(s[y + 1].trim(), "/tmp/rush-steer · 3M");
+    assert!(s[y + 2].contains("Browse files"));
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("overview.md"), "Open from Overview").unwrap();
+    conn(&mut m, &key).info.began.temp_dir = d.path().to_string_lossy().into_owned();
+    m.session.as_mut().unwrap().sel = "go:files".into();
+    screen(&mut m);
+    press(&mut m, "enter");
+    assert!(screen(&mut m).join("\n").contains("Open from Overview"));
 }
 
 /// The Overview lists the agent's pull requests and the pages it

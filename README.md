@@ -52,6 +52,7 @@ Type and press enter: that's a new agent. Everything else hangs off the same box
 - `!` runs a shell command of your own, right there in the conversation, without waiting for the agent or interrupting it.
 - `@` tags another agent or a file.
 - `ctrl+k` goes anywhere: an agent, a view, turn `#12`, or a search across every transcript you've got (`in:name`, `is:failed`, `file:x`).
+- `#files` previews images, videos, Markdown and other files from the agent's scratch and kept folders. Use `#files all` for every local agent in the list, `/` to search, `v` for a larger preview and `enter` to open the original.
 - `#ask` asks rush about itself, and can change its settings for you.
 
 ## Commands you run where you read them
