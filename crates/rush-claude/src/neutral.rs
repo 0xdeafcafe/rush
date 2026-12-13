@@ -35,6 +35,7 @@ impl Neutral {
     /// apart from these), so they're injected.
     pub(crate) fn message(&mut self, m: Message) -> event::Message {
         let mut out = event::Message {
+            recorded_at: 0,
             role: match m.role {
                 Role::User => "user",
                 Role::Assistant => "assistant",

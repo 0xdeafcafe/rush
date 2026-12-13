@@ -130,10 +130,9 @@ impl Source {
                 decode,
             });
         }
-        let ad = reg.get(migrated(a.kind.as_str()).as_str())?;
-        if ad.history_follower().is_none() && ad.history_reader().is_none() {
-            return None;
-        }
+        let ad = reg.session_reader(migrated(a.kind.as_str()).as_str(), |a| {
+            a.history_follower().is_some() || a.history_reader().is_some()
+        })?;
         // As Go's openHistory (internal/ui/history.go:45): the history its
         // adapter listed, in the profile it was found in, else where the
         // adapter says the session keeps it. A past Codex session is found
@@ -973,6 +972,8 @@ pub fn header(a: Option<&Agent>, v: &SessionView, w: usize, now: Ms, reg: &Regis
     } else if a.job.live() {
         let mut s = spb("working", ORANGE);
         if let Some(t) = v.sess.live()
+            && t.start > 0
+            && now > t.start
             && !t.left_open(now, v.o.between_turns)
         {
             s.text.push_str(&format!(" · {}", dur(now - t.start)));

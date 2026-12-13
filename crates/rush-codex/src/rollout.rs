@@ -240,6 +240,7 @@ struct Tagged {
 /// Turns a rollout's lines into events, a turn at a time.
 #[derive(Default)]
 pub(crate) struct Replay {
+    recorded_at: i64,
     out: Vec<Event>,
 
     turn: Vec<Tagged>,
@@ -274,6 +275,7 @@ impl Replay {
 
     /// Reads one rollout line, already split into its envelope.
     pub fn read(&mut self, l: &Envelope) {
+        self.recorded_at = ms(&l.timestamp);
         let payload = l.payload.map_or("null", RawValue::get);
         match &*l.typ {
             "session_meta" => {
@@ -329,7 +331,12 @@ impl Replay {
         }
     }
 
-    fn add(&mut self, src: Src, ev: Event) {
+    fn add(&mut self, src: Src, mut ev: Event) {
+        match &mut ev {
+            Event::Message(m) => m.recorded_at = self.recorded_at,
+            Event::TurnEnd(e) => e.recorded_at = self.recorded_at,
+            _ => {}
+        }
         self.turn.push(Tagged { src, ev: Some(ev) });
     }
 
@@ -845,7 +852,7 @@ pub(crate) fn response_call(ri: &Value) -> Call {
                 None => args.get("command").unwrap_or(&Value::Null),
             };
             c.kind = Kind::Shell;
-            c.input.command = argv(cmd);
+            c.input.command = crate::items::script(&argv(cmd));
             c.input.cwd = st(&args, "workdir");
             c.input.timeout = int(&args, "timeout_ms").unwrap_or(0);
         }

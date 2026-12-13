@@ -603,6 +603,50 @@ fn billing_and_an_older_rush() {
     assert_eq!(line(&m, info("plan", 0)), "");
 }
 
+#[test]
+fn split_header_keeps_the_icon_and_clickable_navigation() {
+    let mut m = opened("default");
+    m.full = false;
+    m.w = 188;
+    m.cfg.list_only = false;
+    m.cfg.hide_logo = false;
+    let rows = m.header();
+    assert_eq!(m.top_h(), rows.len());
+    assert!(rows.iter().any(|l| l.plain().contains("RUSH")));
+    let y = m.text_at();
+    let column = |row: usize, word: &str| {
+        let line = rows[row].plain();
+        rush_core::text::width(&line[..line.find(word).unwrap()])
+    };
+    let x = column(y, "Projects");
+    assert!(matches!(m.header_tab_at(x, y), Some((_, false))));
+    let x = column(y + 1, "Wall");
+    assert!(matches!(m.header_tab_at(x, y + 1), Some((_, true))));
+}
+
+#[test]
+fn working_time_requires_a_known_start() {
+    for (at, want) in [
+        (0, "working"),
+        (NOW + 10, "working"),
+        (NOW - 960_000, "working · 16m"),
+    ] {
+        let mut m = opened("default");
+        m.session
+            .as_mut()
+            .unwrap()
+            .sess
+            .sent("go".into(), vec![], at);
+        let info = crate::host::Info {
+            state: "working".into(),
+            ..Default::default()
+        };
+        let mut o = super::agent::Of::read(&m, KEY).unwrap();
+        o.info = Some(&info);
+        assert_eq!(super::agent::state_words(&o, NOW).plain(), want);
+    }
+}
+
 /// The name, then its @handle, then its state (mention.go:47 nameHandle).
 #[test]
 fn the_handle_after_the_name() {

@@ -149,6 +149,9 @@ pub struct Delta {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Message {
+    /// Timestamp from a saved history. Live events use the host's clock.
+    #[serde(skip)]
+    pub recorded_at: Ms,
     /// user, assistant
     pub role: String,
     #[serde(rename = "ID")]
@@ -324,6 +327,9 @@ pub struct Status {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct TurnEnd {
+    /// Timestamp from a saved history. Live events use the host's clock.
+    #[serde(skip)]
+    pub recorded_at: Ms,
     /// done, interrupted, max_turns, error, ...
     pub reason: String,
     /// What went wrong, if something did.

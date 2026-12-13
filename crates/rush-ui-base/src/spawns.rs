@@ -125,7 +125,7 @@ pub fn spawn_subs<'a>(
 ) -> Vec<rush_convo::Subagent> {
     let mut out: Vec<rush_convo::Subagent> = runs
         .into_iter()
-        .filter(|(_, r)| !r.path.is_empty())
+        .filter(|(_, r)| !r.path.is_empty() || !r.hosted.is_empty())
         .map(|(id, r)| {
             // Its rush session's name first: a model titles it from what
             // it was asked, where a spawn_agent call has no title of its
@@ -428,27 +428,44 @@ pub fn find_spawn(
     profiles.extend(a.profiles());
     if !w.sp.child.is_empty() {
         // Its children keep no sessions rush can find without it.
-        let f = a.child_finder()?;
+        let reader = reg.session_reader(a.kind().as_str(), |r| r.child_finder().is_some())?;
+        let f = reader.child_finder()?;
         return profiles.iter().find_map(|p| {
             f.find_child(p, parent, &w.sp.child, w.start)
                 .filter(|s| !taken.contains(&s.transcript))
+                .map(|mut s| {
+                    s.kind = a.kind();
+                    s.profile.kind = a.kind();
+                    if !p.name.is_empty() {
+                        s.profile.name.clone_from(&p.name);
+                    }
+                    if !p.dir.is_empty() {
+                        s.profile.dir.clone_from(&p.dir);
+                    }
+                    s
+                })
         });
     }
     if let Some(f) = a.spawn_finder() {
         return f.find_spawn(&profiles, &w.dir, w.start, &fits);
     }
-    let d = a.discoverer()?;
+    let reader = reg.session_reader(a.kind().as_str(), |r| r.discoverer().is_some())?;
+    let d = reader.discoverer()?;
     let mut best: Option<rush_core::adapter::Session> = None;
     for p in a.profiles() {
         let mut list = d.live(&p);
         if now - w.end > 60_000 {
             list.extend(d.past(&p));
         }
-        for s in list {
+        for mut s in list {
             if !fits(&s) || !s.cwd.is_empty() && !w.dir.is_empty() && !same_dir(&s.cwd, &w.dir) {
                 continue;
             }
             if best.as_ref().is_none_or(|b| s.created_at < b.created_at) {
+                if reader.kind() != a.kind() {
+                    s.kind = a.kind();
+                    s.profile = p.clone();
+                }
                 best = Some(s);
             }
         }

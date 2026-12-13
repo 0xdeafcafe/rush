@@ -278,8 +278,10 @@ fn exchange_replay_folds_and_keeps_origin() {
     }
     let mut o = o;
     o.open.insert(r.into(), false);
-    // Folded, its start and its end, how many lines lie between counted.
-    assert!(render(&s, &o).contains(" of 11 lines"), "collapse ignored");
+    let folded = render(&s, &o);
+    let row = folded.lines().find(|l| l.contains("Reviewer")).unwrap();
+    assert!(row.contains("first line") && row.contains("▸"), "{folded}");
+    assert!(!folded.contains("last line"), "{folded}");
     assert_eq!(exchange_peer(r), Some("from"));
     let copied = s.exchange_text(r).unwrap();
     assert!(copied.contains(&e.text) && copied.contains("Reviewer"));

@@ -331,6 +331,18 @@ Claude, fleet, the other adapters) builds on these.
   behind it. The host says each ask still open again after every turn's
   end, and a trim puts the latest line of each open ask back at the
   ring's end (rush-host `server/openasks.rs`; Go let both go).
+- **The split view keeps the Rush bottle.** Beside it the place tabs
+  come first, their pages next and fleet counts below. The conversation
+  gives the title and state room before adding an optional handle.
+  Ordinary agent exchanges fold to one selectable row each. Opening one
+  shows the full card. Images and pull request news keep their own views.
+- **A session belongs to its provider and profile.** For a capability
+  the provider leaves to its harness, the registry uses that harness's
+  reader in the provider's own folder. A shared plan home is listed once.
+  A hosted child can show its work before its session file arrives. Its
+  host id holds its place as the transcript and session link become
+  available. Task progress fills the dock until a reading can supply
+  activity, step counts and timings.
 - **A subagent's ask is its parent's.** A spawned agent waiting on you
   is folded under its parent like one at work (Go kept it a row of its
   own): the parent's row is blocked on it, saying who asks what, and
@@ -464,8 +476,9 @@ Claude, fleet, the other adapters) builds on these.
   does; any other by its own `HistoryFollower` (`worker::spawn_history`,
   through `fswait::follow`; `Note::History { events, reset, more }`),
   else read once by its `HistoryReader`, each slice sent once the next
-  is read so the last says it's the last. History events carry no times
-  yet, so they are applied as of time 0. `SessionView::caught_up` is
+  is read so the last says it's the last. Codex and Pi preserve saved
+  message and turn-end times during local history replay. A live host's
+  clock still wins. With no known start the header shows the state alone. `SessionView::caught_up` is
   whether the reading has reached what's written: a transcript's turn
   is ended for a stopped agent only then (between two slices it's still
   being read), and an adapter's history's never by the list (Go's

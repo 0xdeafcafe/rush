@@ -688,6 +688,11 @@ impl Session {
     /// Folds one event from any agent into the session at time now (0 when
     /// unknown): Go's Apply of an event.Event, and applyNeutral.
     pub fn apply(&mut self, ev: &Event, now: Ms) {
+        let now = match ev {
+            Event::Message(m) if now == 0 => m.recorded_at,
+            Event::TurnEnd(e) if now == 0 => e.recorded_at,
+            _ => now,
+        };
         self.applied += 1;
         self.saw(now);
         if let Some(i) = self.live_idx()

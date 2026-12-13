@@ -96,6 +96,15 @@ impl Model {
         best.map(|a| (n, a.key.clone(), one_line(&a.display_name)))
     }
 
+    /// In a wide split keep the places and their pages together above
+    /// the fleet counts. Keep the whole icon and the same body origin.
+    pub(crate) fn navigation_first(&self) -> bool {
+        if self.w < NARROW || self.on_place() || self.ext.calls.hosted_id()(self).is_some() {
+            return false;
+        }
+        self.keys_beside || crate::split::side_by_side(self)
+    }
+
     /// The rows above the body: the header and a rule. With clanker the
     /// header is as tall as he is and the three rows of text (the counts,
     /// the places, the pages) sit beside him from his head down
@@ -167,9 +176,9 @@ impl Model {
         line([sp("✻", ORANGE), plain(" "), sp(self.account.clone(), DIM)])
     }
 
-    /// The header's three rows, w wide: the counts and the account along
-    /// the first, the places and the machine along the second, the pages
-    /// of the place you're in along the third, with clanker down the left.
+    /// The header's three rows, w wide. In a split the places and pages
+    /// lead, with counts below. Elsewhere the counts come first. The
+    /// account and machine stay right aligned beside the first two rows.
     /// Also the places' and the pages' rows as drawn, for clicks, and what
     /// the top bar had no room for.
     pub fn head_rows(&self, w: usize) -> (Vec<Line>, [String; 2], Drops) {
@@ -192,28 +201,40 @@ impl Model {
         let gauges = tb.and_then(|tb| (tb.gauges)(self));
         let mut drops = Drops::new();
 
+        let nav = self.navigation_first();
+        let mut places = Line::new();
+        for (i, tab) in self.tabs().into_iter().enumerate() {
+            if i > 0 {
+                places.spans.push(plain(" "));
+            }
+            join(&mut places, tab);
+        }
         // The first row's left: its counts, longest words first.
         let left0 = |short: bool| {
             let mut l = lead(0);
             l.spans
                 .push(Span::new("rush", Style::fg(TEXT).bold().italic()));
+            if nav {
+                l.spans.push(plain("   "));
+                join(&mut l, places.clone());
+                return l;
+            }
             for c in self.counts(t, short) {
                 l.spans.push(plain("   "));
                 join(&mut l, c);
             }
             l
         };
-        // The second row's left: the places.
+        // The second row holds the pages in a split, the places elsewhere.
         let mut tabs = lead(1);
-        for (i, tb) in self.tabs().into_iter().enumerate() {
-            if i > 0 {
-                tabs.spans.push(plain(" "));
-            }
-            join(&mut tabs, tb);
+        if nav {
+            tabs.spans.push(plain("        "));
+            let room = w.saturating_sub(tabs.width() + 2);
+            join(&mut tabs, self.pages_line(room));
+        } else {
+            join(&mut tabs, places.clone());
         }
-        // The third row: the pages, a row of their own under the places,
-        // as many as fit; down its right, a newer rush, which keeps its
-        // room before the pages.
+        // Keep room for a newer rush at the end of the third row.
         let mut pages = lead(2);
         let notice = self.update_notice().map(|n| {
             let room = w.saturating_sub(pages.width() + 6);
@@ -225,7 +246,23 @@ impl Model {
         });
         let taken = notice.as_ref().map_or(0, |n| n.width() + 4);
         let room = w.saturating_sub(pages.width() + 2 + taken);
-        join(&mut pages, self.pages_line(room));
+        if nav {
+            for short in [false, true] {
+                let mut counts = Line::new();
+                for c in self.counts(t, short) {
+                    if !counts.spans.is_empty() {
+                        counts.spans.push(plain("   "));
+                    }
+                    join(&mut counts, c);
+                }
+                if counts.width() <= room || short {
+                    join(&mut pages, counts);
+                    break;
+                }
+            }
+        } else {
+            join(&mut pages, self.pages_line(room));
+        }
         if let Some(n) = notice.filter(|n| n.width() > 0) {
             pages = spread(pages, n, w);
         }
@@ -325,7 +362,11 @@ impl Model {
             row1 = pick.unwrap_or_else(|| fit(tabs.clone(), w));
         }
         let (row1, row2) = (fit(row1, w), fit(pages, w));
-        let text = [row1.plain(), row2.plain()];
+        let text = if nav {
+            [row0.plain(), row1.plain()]
+        } else {
+            [row1.plain(), row2.plain()]
+        };
         (vec![fit(row0, w), row1, row2], text, drops)
     }
 
@@ -352,9 +393,8 @@ impl Model {
             (tb.dropped)(self, drops);
         }
         self.header_text = text;
-        let pages_y = self.text_at() + 2;
-        let row = self.header_text[1].clone();
-        self.note_update_notice(pages_y, &row);
+        let notice_y = self.text_at() + 2;
+        self.note_update_notice(notice_y, &text_rows[2].plain());
         // clanker whole, his rows above and below the text's three.
         let mut out = Vec::new();
         if self.cfg.hide_logo {

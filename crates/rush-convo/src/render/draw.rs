@@ -1398,6 +1398,37 @@ impl<'a> Drawer<'a> {
         let r = format!("exchange:{}:{}:{}", e.direction, e.id, peer.session_id);
         let open = self.o.open.get(&r).copied().unwrap_or(self.o.verbose);
         let room = (self.cw.min(CAP_ROW) as isize - GUTTER as isize - 4).clamp(20, 96) as usize;
+        // Keep the peer and a preview inline. The same reference still
+        // opens the full card, copies it and jumps to the other session.
+        let inline = e.images.is_empty() && pr_news_parts(&e.text).is_none();
+        if !open && inline {
+            let direction = if e.direction == "sent" {
+                "→ "
+            } else {
+                "← "
+            };
+            let name = first_non_empty(&[&peer.name, &peer.kind, "agent"]);
+            let who = paint(C_TEXT, &one_line(name)).truncate(room / 3, &faint("…"));
+            let preview = one_line(&exchange_body(e, &e.text));
+            let head = self
+                .sp(GUTTER)
+                .and(paint(C_BLUE, direction))
+                .and(who)
+                .and(dim(&format!("  {noun}  ")));
+            let hint = if self.o.selected == r {
+                key_hint("space", "expands")
+            } else {
+                faint("▸")
+            };
+            let room = self.cw.saturating_sub(head.width() + hint.width() + 3);
+            self.add(
+                &r,
+                Color::Default,
+                head.and(sub(&preview).truncate(room, &faint("…"))),
+                hint,
+            );
+            return;
+        }
         let all = self.message_markdown(&exchange_body(e, &e.text), room);
         let mut more = false;
         let mut rows = if open {
@@ -1437,7 +1468,7 @@ impl<'a> Drawer<'a> {
             foot = foot.and(dim(" · ")).and(key_hint("space", "expands"));
         } else if more {
             foot = foot.and(dim(" · more"));
-        } else if open && all.len() > EXCHANGE_FOLD && picked {
+        } else if open && picked && (inline || all.len() > EXCHANGE_FOLD) {
             foot = foot.and(dim(" · ")).and(key_hint("space", "folds"));
         }
         self.gap();
