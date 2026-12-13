@@ -72,11 +72,16 @@ fn done_asks_while_working() {
     assert!(m.agents[0].done && h.stopped_all.lock().unwrap().len() == 1);
 }
 
-// ctrl+x hides one, which leaves the list and stops.
+// ctrl+x asks first, even for an idle one; ctrl+x again hides it, which
+// leaves the list and stops.
 #[test]
 fn ctrl_x_hides() {
     let (mut m, h) = model(vec![agent("a", State::Done), agent("b", State::Done)]);
     m.sel = "a".into();
+    m.press("ctrl+x");
+    assert_eq!(m.confirm.as_ref().unwrap().question, "Hide a?");
+    assert!(m.agents.iter().any(|a| a.key == "a"), "kept until yes");
+    assert!(h.stopped_all.lock().unwrap().is_empty());
     m.press("ctrl+x");
     assert!(m.agents.iter().all(|a| a.key != "a"), "hidden");
     assert_eq!(*h.stopped_all.lock().unwrap(), ["a"]);

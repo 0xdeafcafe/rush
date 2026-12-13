@@ -195,8 +195,8 @@ fn restart_outside_rush_relaunches() {
     );
 }
 
-/// ctrl+x in the Session hides its agent at once; one whose turn ended
-/// with work it left running asks first (dismiss).
+/// ctrl+x in the Session asks before it hides its agent; one whose turn
+/// ended with work it left running asks to stop it (dismiss).
 #[test]
 fn ctrl_x_hides_the_agent() {
     let fake = Fake::new();
