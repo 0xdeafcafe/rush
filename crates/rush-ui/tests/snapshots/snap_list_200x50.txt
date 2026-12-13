@@ -1,12 +1,12 @@
      !
-    ▄▄▄▄      rush   ● 1 needs you   ✻ 2 working                                                                                                                                               default
-   ▀▀▀▀▀▀      Agents   Projects   Harnesses   Settings                                                                                                                  0% cpu · – · 37.0G free · 80%
-    RUSH      Agents   Wall   [ ]
+    ▄▄▄▄      rush    Agents   Projects   Harnesses   Settings                                                                                                                                 default
+   ▀▀▀▀▀▀             Agents   Wall   [ ]                                                                                                                                0% cpu · – · 37.0G free · 80%
+    RUSH      ● 1 needs you   ✻ 2 working
    ▀▀▀▀▀▀
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   AGENTS▾                                   COST   TIME │
 ┃ Needs you  1 · $0.19                                  │    fix the flaky tax rounding test   @fix-the-flaky-tax-roun…  ·  needs you
-▌ └─ ? fix the flaky tax rounding test ✻   $0.19   2m ● │    checkout · main                                                   ✻ Claude Code   Claude Code · open in a terminal · /rush copies it here
+▌ └─ ? fix the flaky tax rounding test ✻   $0.19   2m ● │    checkout · main                                                                 ✻ Claude Code   open in a terminal · /rush copies it here
 ▌      checkout · main                                  │    Conversation ▾   Overview   Changes    [ ] views
 ▌        ╰ asks: Round half up, or half to even?        │───━━━━━━━━━━━━━━━━────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                         │  couldn't read it: No such file or directory (os error 2)                                                                         ▌

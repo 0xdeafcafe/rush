@@ -225,6 +225,7 @@ fn state(m: &Model) -> (String, Color) {
         let mut s = String::from("working");
         if let Some(t) = v.sess.live()
             && !t.left_open(m.now, v.o.between_turns)
+            && t.start > 0
             && m.now > t.start
         {
             s.push(' ');

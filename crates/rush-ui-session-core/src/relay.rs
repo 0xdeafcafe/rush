@@ -257,7 +257,7 @@ pub fn route(m: &mut Model, key: &str, id: &str) -> Result<Route, String> {
     if live && inbox {
         return Ok(Route::Inbox);
     }
-    if home != "claude" {
+    if m.reg.harness_of(&home).as_str() != rush_core::adapter::LEGACY_KIND {
         return Err("its agent has no way to pass a message to a subagent".into());
     }
     if !sa.workflow.is_empty() {

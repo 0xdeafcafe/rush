@@ -151,6 +151,16 @@ pub struct Ctx<'a> {
 pub const DOCK_JOBS_SHOWN: usize = 4;
 
 impl Ctx<'_> {
+    /// Some harnesses stream task progress before a transcript exists.
+    fn progress(&self, sa: &Subagent) -> Option<&Job> {
+        if let Some(id) = sa.id.strip_prefix(super::subs::JOB_SUB_PREFIX) {
+            return self.s.job(id);
+        }
+        self.s
+            .subagent_job(&sa.id, &sa.tool_use_id)
+            .filter(|j| j.running() && (!j.summary.is_empty() || !j.last_tool.is_empty()))
+    }
+
     /// f with how the dock draws its tasks.
     fn with_dock<T>(&self, f: impl FnOnce(&Dock) -> T) -> T {
         let out = |j: &Job| self.r.from_of(self.s, j, self.now).1;
@@ -289,7 +299,6 @@ pub fn running_preview(
             if let Some(st) = c.r.stats.get(&sa.id) {
                 if !st.doing.is_empty() {
                     doing.spans.push(sp(st.doing.clone(), TEXT));
-                    // A history read back has no times: no start, no elapsed.
                     let el = c.now - st.since;
                     if st.since > 0 && el >= 5000 {
                         doing.spans.push(dim(format!(" {}", dur(round_s(el)))));
@@ -309,11 +318,26 @@ pub fn running_preview(
                 if st.steps > 0 {
                     facts.push(plural(st.steps, "step"));
                 }
-                if st.first > 0 {
+                if st.first > 0 && c.now > st.first {
                     facts.push(dur(round_s(c.now - st.first)));
                 }
                 if !st.effort.is_empty() {
                     facts.push(format!("{} effort", st.effort));
+                }
+            } else if let Some(j) = c.progress(sa) {
+                let activity = if !j.summary.is_empty() {
+                    one_line(&j.summary)
+                } else if !j.last_tool.is_empty() {
+                    one_line(&j.last_tool)
+                } else {
+                    "working…".into()
+                };
+                doing.spans.push(sp(activity, TEXT));
+                if j.tool_uses > 0 {
+                    facts.push(plural(j.tool_uses as usize, "step"));
+                }
+                if j.start > 0 && c.now > j.start {
+                    facts.push(dur(round_s(c.now - j.start)));
                 }
             } else {
                 match c.r.hosted_doing(&sa.id) {

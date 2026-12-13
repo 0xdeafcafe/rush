@@ -596,6 +596,12 @@ fn history_in_slices() {
         ..Session::default()
     };
     let whole = read_history(&Pi::new(), &s, 0).unwrap();
+    assert!(messages(&whole)[0].recorded_at > 0);
+    assert!(
+        whole
+            .iter()
+            .any(|e| matches!(e, Event::TurnEnd(t) if t.recorded_at > 0))
+    );
     let mut slices = Vec::new();
     Pi::new()
         .history(&s, 0, 1000, &mut |evs| {
@@ -713,6 +719,10 @@ fn past_and_resume() {
     assert_eq!(s.cwd, "/private/tmp/pitest/work");
     assert!(s.name.starts_with("Use the edit tool"), "{}", s.name);
     assert_eq!(s.transcript, path_s);
+    assert_eq!(
+        rush_core::adapter::Transcripts::find_transcript(&pi, &p, &s.cwd, SESSION_ID),
+        path_s
+    );
     // Written just now, it runs, and is working.
     let live = pi.live(&p);
     assert_eq!((live.len(), live[0].state.as_str()), (1, "working"));

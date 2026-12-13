@@ -1155,6 +1155,7 @@ fn spawned_thread_reports_progress() {
         .collect();
     assert_eq!(progress.len(), 2, "{progress:?}");
     assert_eq!(progress[0].tokens, 1200);
+    assert_eq!(progress[1].summary, "searching for TODO");
     assert!(progress[1].tool_uses == 1 && !progress[1].last_tool.is_empty());
 }
 

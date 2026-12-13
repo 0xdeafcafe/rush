@@ -1,11 +1,11 @@
      !
-    ▄▄▄▄      rush   ● 1 needs you   ✻ 2 working                                                               default
-   ▀▀▀▀▀▀      Agents   Projects   Harnesses   Settings                                  0% cpu · – · 37.0G free · 80%
-    RUSH      Agents   Wall   [ ]
+    ▄▄▄▄      rush    Agents   Projects   Harnesses   Settings                                                 default
+   ▀▀▀▀▀▀             Agents   Wall   [ ]                                                0% cpu · – · 37.0G free · 80%
+    RUSH      ● 1 needs you   ✻ 2 working
    ▀▀▀▀▀▀
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   AGENTS▾                   TIME │
-┃ Needs you  1 · $0.19           │    set up caching for CI   @set-up-caching-for-ci  ·  retired            context 0%
+┃ Needs you  1 · $0.19           │    set up caching for CI   @set-up-caching-for-ci  ·  idle               context 0%
 ┃ └─ ? fix the flaky t… ✻   2m ● │    checkout · main                               retired · its successor carries on
 ┃      checkout · main           │    Conversation ▾   Overview   Changes    [ ] views
 ┃        ╰ asks: Round half up…  │───━━━━━━━━━━━━━━━━───────────────────────────────────────────────────────────────────
