@@ -1,6 +1,6 @@
 {
- "commit": "243c86ca8cc366c42f93fd3ea0e72f0a60818172",
- "at": "2026-12-13T05:04:38Z",
+ "commit": "e076baf65fe73f6dd55d27a8dce8954bb6f8a89a",
+ "at": "2026-12-13T12:25:28Z",
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
@@ -717,6 +717,7 @@
   "render 3000 turns w120: code: cold frame at the end, bytes",
   "render 3000 turns w120: cold frame at the end, bytes",
   "render 3000 turns w120: cold jump to the top (window), bytes",
-  "render 3000 turns w120: normal: cold frame at the end, bytes"
+  "render 3000 turns w120: normal: cold frame at the end, bytes",
+  "ui: threads"
  ]
 }
