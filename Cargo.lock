@@ -1961,6 +1961,7 @@ dependencies = [
  "rush-ui-session-cards",
  "rush-ui-settings",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

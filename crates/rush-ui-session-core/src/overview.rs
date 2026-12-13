@@ -358,6 +358,21 @@ pub fn scratch_section(m: &Model, key: &str, w: usize) -> Vec<(Line, String)> {
         ),
         (fit(row, w), String::new()),
     ];
+    if a.is_some_and(|a| !a.remote && a.peer.is_empty()) {
+        let mut row = fit(
+            line([
+                plain("    "),
+                sp("→ ", BLUE),
+                text("Browse files"),
+                dim(" · scratch and $RUSH_KEEP · enter or #files"),
+            ]),
+            w,
+        );
+        if m.session.as_ref().is_some_and(|v| v.sel == "go:files") {
+            row = super::dock::picked1(row, w, true);
+        }
+        out.push((row, "go:files".into()));
+    }
     if let Some(a) = a.filter(|a| !a.left.is_empty()) {
         // What's still there of it is the Projects place's to read
         // (m.clean.outside): until it has, how many places.

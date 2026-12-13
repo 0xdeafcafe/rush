@@ -130,6 +130,11 @@ pub const FLEET_COMMANDS: &[(&str, &str, &str)] = &[
         "",
     ),
     (
+        "files",
+        "browse images, videos, Markdown and other files in scratch and kept folders",
+        "[all]",
+    ),
+    (
         "clean",
         "delete the agent's temp work; all does every finished agent",
         "[all]",

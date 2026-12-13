@@ -2334,7 +2334,27 @@ worktrees and anything with uncommitted work in `.claude/worktrees` or
 `$RUSH_KEEP`, never `$TMPDIR`, and `$RUSH_KEEP` for what's looked at
 again (30 days).
 Plugins keep theirs in `$RUSH_PLUGIN_DATA` as before. Projects › clean
-doesn't list kept folders yet, nor does the Overview show `$RUSH_KEEP`.
+doesn't list kept folders yet.
+
+**Agent files** (rush-ui-cmdbar `files/`, Rust-only). Overview › Scratch ›
+Browse files or `#files` (`#tmp`) shows the open or selected agent's
+outputs. `#files all` includes every local agent in the list. With no
+selection that is the default. Peer and remote sessions stay on their
+own machines. The sheet reads the host's TMPDIR, the harness's scratch
+folders, the session's keep link and specific paths recorded as writes
+elsewhere in system temp. It never sweeps the system temp folder. On
+open and on r a worker walks breadth first, skipping symlinks and common
+build and cache directories. A partial scan is labelled at 100,000
+entries or 5,000 files. It sorts by modification time, newest first.
+
+The list and preview sit side by side, stacked below 76 cells. [ and ]
+filter by kind, / searches paths and sources, v expands the preview,
+and page up/down scroll it. A worker draws the selected image as Kitty
+graphics or blocks, text or Markdown from the first 64 KiB, or a still
+from macOS Quick Look for movies, documents and other image formats.
+An overwritten image is read afresh on refresh. Enter opens the original
+in its app, space opens Quick Look, f reveals it and c copies its path.
+Closing the sheet leaves no watcher running.
 
 ## One answer for a memory (Rust-only)
 

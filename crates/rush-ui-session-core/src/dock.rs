@@ -1078,6 +1078,12 @@ fn hint(m: &mut Model, key: &str, w: usize, picked: &str) -> Line {
                 (rk.as_str(), "open or close"),
                 ("esc", "back to message"),
             ]
+        } else if picked == "go:files" {
+            &[
+                ("enter", "browse files"),
+                ("↑↓", "pick"),
+                ("esc", "back to message"),
+            ]
         } else if picked == "go:memory" {
             &[
                 ("space", "open the Memory tab"),
