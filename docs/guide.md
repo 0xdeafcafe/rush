@@ -411,7 +411,7 @@ A plugin can also arrange the Agents list for an embedding app: with the `sideba
 | `ctrl+p` `ctrl+r` | stash what's typed or bring it back, the history (in the Prompt, with something typed) |
 | `ctrl+d` | done |
 | `shift+tab` | what the next session starts as: agent, model, effort |
-| `ctrl+x` | stop it, idle; again puts it away in Earlier · `ctrl+] x` hides, restarts, switches or deletes it |
+| `ctrl+x` | asks, then stops it with all it started and hides it; `ctrl+x` again says yes · `ctrl+] x` hides, restarts, switches or deletes it |
 | `ctrl+]` `\|` · `ctrl+]` `-` · `ctrl+]` `k` | the grid: pin the open agent as a live tile in the column beside the Session (`\|`) or the row under it (`-`), both at once if you like, then pick the next agent to open; a click on a tile swaps it in at once (its session stays open while pinned), while a click on a tile's box types into it where it is (its edge turns orange; `esc` in its empty box hands the keys back); drag the column's edge (or the row's, with no column) to resize; `k` takes the newest tile off; the grid is kept across restarts |
 | `alt+/` · `ctrl+]` `q` · `ctrl+]` `i` | the guide: a fast model, floating, from anywhere, that sees your sessions. Ask "what's next?" and it says which needs you and opens it; it answers questions about rush and quick side questions too. `#guide <question>` asks it straight from the box; `ctrl+] i` in a Session puts its thread in the box |
 | `ctrl+]` `z` | recall on and off (off to start): at the foot of the list, a cheap model (sonnet, else haiku or Ollama) reads the open chat's latest exchanges at most once a minute and notes what's decided, what goes against the grain and what's open; click a note to put `About: …` in the box |

@@ -363,9 +363,9 @@ pub fn mark_done(m: &mut Model, a: Option<Agent>) -> Out {
 }
 
 /// ctrl+x: the agent goes for good. It stops with all it set going and
-/// leaves the list; its transcript stays on disk. One mid-turn asks first,
-/// ctrl+x again saying yes; one in a terminal asks too, since that ends it
-/// there (dismiss).
+/// leaves the list; its transcript stays on disk. It always asks first,
+/// ctrl+x again saying yes (Rust-only: Go hid an idle one at once); one in
+/// a terminal gets the close question, since that ends it there (dismiss).
 pub fn dismiss(m: &mut Model, a: Option<Agent>) -> Out {
     let Some(a) = a else {
         return Out::Idle;
@@ -373,19 +373,26 @@ pub fn dismiss(m: &mut Model, a: Option<Agent>) -> Out {
     if a.past || a.interactive {
         return ask_close(m, Some(a));
     }
-    if a.busy() {
-        let again = super::keybind::bound_key(m, "list.stop");
-        let name = a.display_name.clone();
-        let mut c = Confirm::new(format!("Stop {name} and hide it?"), move |m| {
-            close_agent(m, &a)
-        })
-        .detail("it's mid-turn · it stops with all it started · transcript kept on disk");
-        c.yes_text = "stop".into();
-        c.again = again;
-        m.ask(c);
-        return Out::Draw;
-    }
-    close_agent(m, &a)
+    let again = super::keybind::bound_key(m, "list.stop");
+    let name = a.display_name.clone();
+    let (question, yes, detail) = if a.busy() {
+        (
+            format!("Stop {name} and hide it?"),
+            "stop",
+            "it's mid-turn · it stops with all it started · transcript kept on disk",
+        )
+    } else {
+        (
+            format!("Hide {name}?"),
+            "hide",
+            "it stops with all it started and leaves the list · transcript kept on disk",
+        )
+    };
+    let mut c = Confirm::new(question, move |m| close_agent(m, &a)).detail(detail);
+    c.yes_text = yes.into();
+    c.again = again;
+    m.ask(c);
+    Out::Draw
 }
 
 /// The one way to close an agent, esc twice in its Session or ctrl+] x:
