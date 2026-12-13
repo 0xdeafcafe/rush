@@ -143,6 +143,10 @@ pub const LIMIT_CONTINUE: &str = "continue: you're on another account now, with 
 /// into it.
 const QUEUE_LATE: Duration = Duration::from_secs(120);
 
+/// How long a turn waits for its agent to answer an interrupt before rush
+/// stops the agent and ends the turn itself.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(30);
+
 /// How soon a message an agent that steers didn't take is tried again.
 const STEER_RETRY: Duration = Duration::from_secs(5);
 
@@ -241,6 +245,8 @@ pub struct Hooks {
     pub cwd_settle: Duration,
     /// How often at most info.json is rewritten for what it's doing.
     pub info_every: Duration,
+    /// How long an interrupted turn waits for its agent to end it.
+    pub interrupt_grace: Duration,
     /// Stands in for the exec that moves the host onto a newer rush, and
     /// for asking that rush first: for tests. Rust-only.
     pub exec: Option<Exec>,
@@ -303,6 +309,7 @@ impl Hooks {
             heard_wait: Duration::from_secs(1),
             cwd_settle: Duration::from_secs(2),
             info_every: INFO_EVERY,
+            interrupt_grace: INTERRUPT_GRACE,
             exec: None,
             successor: None,
         }
@@ -1970,6 +1977,59 @@ impl Host {
         });
     }
 
+    /// Gives the turn conn is running until the grace to end on the
+    /// interrupt it was sent. An agent that never answers one would leave
+    /// the turn open for good, and every op after it with nothing to act on.
+    fn await_interrupt(&self, conn: &Arc<dyn Conn>) {
+        let st = self.lock();
+        if !same_conn(&st.conn, &Some(conn.clone()))
+            || !matches!(st.info.state.as_str(), "working" | "blocked" | "starting")
+        {
+            return;
+        }
+        let (key, turn) = (st.conn_key, st.turn);
+        self.event(&st, "interrupt-sent", json!({"turn": turn}));
+        drop(st);
+        let h = self.clone();
+        self.timers.after(self.hooks.interrupt_grace, move || {
+            let h2 = h.clone();
+            h.go("interrupt", move |_| h2.interrupt_unanswered(key, turn));
+        });
+    }
+
+    /// The interrupt's grace ran out: if that start's turn is still open,
+    /// its agent is stopped and the turn ends here. The next message
+    /// resumes the conversation in a fresh one.
+    fn interrupt_unanswered(&self, key: u64, turn: i64) {
+        let mut st = self.lock();
+        if st.conn_key != key
+            || st.turn != turn
+            || !matches!(st.info.state.as_str(), "working" | "blocked" | "starting")
+        {
+            return;
+        }
+        let Some(c) = self.detach(&mut st) else {
+            return;
+        };
+        self.event(&st, "interrupt-unanswered", json!({"turn": turn}));
+        st.info.state = "idle".into();
+        let end = event::TurnEnd {
+            reason: "interrupted".into(),
+            err: "its agent did not answer the interrupt".into(),
+            ..Default::default()
+        };
+        st.info.error = end.err.clone();
+        self.record_event(&mut st, Event::TurnEnd(end.clone()));
+        self.turn_done(&mut st, &end);
+        self.retire(&mut st, c);
+        if self.ready(&st) && st.info.limit.is_none() {
+            self.send_queue(&mut st);
+        } else {
+            self.arm_idle(&mut st);
+        }
+        self.publish(&mut st);
+    }
+
     /// Writes the config back, for what changes while running.
     fn save_config(&self, st: &State) {
         let p = dir(&st.cfg.id).join("config.json");
@@ -3495,7 +3555,11 @@ impl Host {
             return Ok(()); // applied on the next start
         };
         match o.op.as_str() {
-            "interrupt" => c.interrupt().map_err(|e| e.to_string()),
+            "interrupt" => {
+                c.interrupt().map_err(|e| e.to_string())?;
+                self.await_interrupt(&c);
+                Ok(())
+            }
             "model" => {
                 let r = c.set_model(&o.model).map_err(|e| e.to_string());
                 if r.is_err() {

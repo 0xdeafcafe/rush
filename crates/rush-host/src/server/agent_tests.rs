@@ -1095,3 +1095,103 @@ fn a_limit_asks_you_but_not_of_a_subagent() {
         assert_eq!(l.ask, asks, "spawned {spawned}");
     }
 }
+
+/// A conn whose agent never answers an interrupt: it only says when it's
+/// closed.
+struct Unanswering(Mutex<std::sync::mpsc::Sender<()>>);
+
+impl Conn for Unanswering {
+    fn send(&self, _: Input) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn answer(&self, _: &str, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn set_model(&self, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn set_mode(&self, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn close(&self) -> adapter::Result<()> {
+        let _ = self.0.lock().unwrap().send(());
+        Ok(())
+    }
+}
+
+// An interrupt its agent never answers: once the grace is over the agent
+// is closed and the turn ends as interrupted, so the next message resumes
+// it in a fresh one. Rust-only.
+#[test]
+fn an_unanswered_interrupt_ends_the_turn() {
+    let _home = Home::new();
+    std::fs::create_dir_all(dir("deafint")).unwrap();
+    let (h, _rx) = super::super::build(
+        super::super::tests::registry(),
+        Hooks {
+            interrupt_grace: Duration::from_millis(20),
+            ..Hooks::quiet()
+        },
+        cfg("deafint"),
+    );
+    let (tx, closed) = std::sync::mpsc::channel();
+    with_conn(&h, Arc::new(Unanswering(Mutex::new(tx))));
+    {
+        let mut st = h.lock();
+        st.info.state = "working".into();
+        st.turn = 1;
+    }
+    h.do_op(crate::op::Op::named("interrupt")).unwrap();
+    closed
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the agent was never closed");
+    let st = h.lock();
+    assert!(st.conn.is_none(), "the agent is still attached");
+    assert_eq!(st.info.state, "idle");
+    assert_eq!(st.info.error, "its agent did not answer the interrupt");
+    let ended = st.ring.iter().any(|l| {
+        let l = String::from_utf8_lossy(l);
+        l.contains("turn_end") && l.contains("interrupted")
+    });
+    assert!(ended, "no turn end went out");
+}
+
+// An interrupt its agent answers in time leaves the agent running.
+#[test]
+fn an_answered_interrupt_keeps_the_agent() {
+    let _home = Home::new();
+    std::fs::create_dir_all(dir("hearint")).unwrap();
+    let (h, _rx) = super::super::build(
+        super::super::tests::registry(),
+        Hooks {
+            interrupt_grace: Duration::from_millis(20),
+            ..Hooks::quiet()
+        },
+        cfg("hearint"),
+    );
+    let (tx, closed) = std::sync::mpsc::channel();
+    let conn: Arc<dyn Conn> = Arc::new(Unanswering(Mutex::new(tx)));
+    with_conn(&h, conn.clone());
+    {
+        let mut st = h.lock();
+        st.info.state = "working".into();
+        st.turn = 1;
+    }
+    h.do_op(crate::op::Op::named("interrupt")).unwrap();
+    {
+        let mut st = h.lock();
+        let end = event::TurnEnd {
+            reason: "interrupted".into(),
+            ..Default::default()
+        };
+        h.on_turn_end(&mut st, &conn, end);
+    }
+    assert!(
+        closed.recv_timeout(Duration::from_millis(500)).is_err(),
+        "an agent that answered was closed"
+    );
+    assert!(h.lock().conn.is_some());
+}
