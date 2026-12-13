@@ -1,8 +1,8 @@
 {
- "commit": "43374c37cec69df30ab9f584e19567e01ddbe944",
+ "commit": "04a9943d0e0b5d5682afd915aa826815e0c3886d",
  "ref": "main",
- "run": "49144351254",
- "at": "2026-12-13T18:19:09Z",
+ "run": "49164332042",
+ "at": "2026-12-13T21:40:51Z",
  "window_s": 60,
  "metrics": {
   "binary: rush, release": {
@@ -75,19 +75,19 @@
   },
   "host: CPU to start, s": {
    "kind": "info",
-   "value": 0.048
+   "value": 0.165
   },
   "host: footprint": {
    "kind": "footprint",
-   "value": 4015360
+   "value": 3802304
   },
   "host: idle CPU": {
    "kind": "cpu",
-   "value": 0.0012
+   "value": 0.0019
   },
   "host: idle wake-ups": {
    "kind": "wakeups",
-   "value": 2.0
+   "value": 1.0
   },
   "host: threads": {
    "kind": "threads",
@@ -99,7 +99,7 @@
   },
   "list, past left out (the feed's): loader alone, retained": {
    "kind": "heap",
-   "value": 2558446
+   "value": 2558542
   },
   "list, past left out (the feed's): rows": {
    "kind": "info",
@@ -107,7 +107,7 @@
   },
   "list: a reading, allocations made": {
    "kind": "allocs",
-   "value": 25267
+   "value": 25257
   },
   "list: loader alone, allocations kept": {
    "kind": "allocs",
@@ -143,11 +143,11 @@
   },
   "menubar feed: CPU to start, s": {
    "kind": "info",
-   "value": 0.103
+   "value": 0.246
   },
   "menubar feed: footprint": {
    "kind": "footprint",
-   "value": 13698304
+   "value": 13878464
   },
   "menubar feed: idle CPU": {
    "kind": "cpu",
@@ -263,19 +263,19 @@
   },
   "plugind: CPU to start, s": {
    "kind": "info",
-   "value": 0.027
+   "value": 0.073
   },
   "plugind: footprint": {
    "kind": "footprint",
-   "value": 4932928
+   "value": 4916544
   },
   "plugind: idle CPU": {
    "kind": "cpu",
-   "value": 0.0157
+   "value": 0.0088
   },
   "plugind: idle wake-ups": {
    "kind": "wakeups",
-   "value": 18.6
+   "value": 12.8
   },
   "plugind: threads": {
    "kind": "threads",
@@ -303,7 +303,7 @@
   },
   "render 300 turns w120: cold layout (all turns), bytes": {
    "kind": "bytes",
-   "value": 30679447
+   "value": 30678125
   },
   "render 300 turns w120: stream: delta, then a frame, allocations": {
    "kind": "allocs",
@@ -407,7 +407,7 @@
   },
   "render 3000 turns w120: code: cold frame at the end, bytes": {
    "kind": "bytes",
-   "value": 3129075
+   "value": 3129068
   },
   "render 3000 turns w120: code: warm frame at the end, allocations": {
    "kind": "allocs",
@@ -523,7 +523,7 @@
   },
   "serve: CPU to start, s": {
    "kind": "info",
-   "value": 0.128
+   "value": 0.141
   },
   "serve: a listing, retained": {
    "kind": "heap",
@@ -531,15 +531,15 @@
   },
   "serve: footprint": {
    "kind": "footprint",
-   "value": 5801216
+   "value": 5637248
   },
   "serve: idle CPU": {
    "kind": "cpu",
-   "value": 0.1446
+   "value": 0.0911
   },
   "serve: idle wake-ups": {
    "kind": "wakeups",
-   "value": 92.1
+   "value": 72.9
   },
   "serve: threads": {
    "kind": "threads",
@@ -547,19 +547,19 @@
   },
   "ui: CPU to start, s": {
    "kind": "info",
-   "value": 2.142
+   "value": 1.98
   },
   "ui: footprint": {
    "kind": "footprint",
-   "value": 29279680
+   "value": 29787520
   },
   "ui: idle CPU": {
    "kind": "cpu",
-   "value": 0.3184
+   "value": 0.3025
   },
   "ui: idle wake-ups": {
    "kind": "wakeups",
-   "value": 250.8
+   "value": 206.8
   },
   "ui: threads": {
    "kind": "threads",
@@ -578,7 +578,7 @@
    "threads seen": [
     7
    ],
-   "ps cpu over the window": 0.15
+   "ps cpu over the window": 0.09
   },
   "host": {
    "threads seen": [
@@ -596,9 +596,10 @@
    "threads seen": [
     8,
     9,
+    10,
     11
    ],
-   "ps cpu over the window": 0.33
+   "ps cpu over the window": 0.31
   }
  }
 }
