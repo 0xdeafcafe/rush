@@ -830,8 +830,34 @@ fn a_found_spawn_is_linked_to_its_session() {
     let kept = d.path().join("spawns.json");
     loader.set_links_path(kept.clone());
     m.kept::<crate::worker::FleetIn>().0 = Some(loader.handle());
+    let ready = fake.spawned.lock().unwrap()[0].clone();
+    {
+        let mut children = fake.spawned.lock().unwrap();
+        children[0].session_id.clear();
+        children[0].transcript.clear();
+        children[0].live = true;
+        children[0].detail = "reading inputs".into();
+    }
     super::subs::kick(&mut m, KEY);
     super::subs::refresh(&mut m, KEY);
+    let runs = &conn(&mut m, KEY).runs;
+    assert!(
+        runs.subs
+            .iter()
+            .any(|sa| sa.id == "spawn:h9" && sa.path.is_empty())
+    );
+    assert_eq!(
+        runs.hosted_doing("spawn:h9").as_deref(),
+        Some("reading inputs")
+    );
+    fake.spawned.lock().unwrap()[0] = ready;
+    m.now += rush_ui_base::spawns::SPAWN_EVERY;
+    super::subs::kick(&mut m, KEY);
+    super::subs::refresh(&mut m, KEY);
+    assert_eq!(
+        conn(&mut m, KEY).runs.spawns["h9"].path,
+        p.to_string_lossy()
+    );
     assert!(
         conn(&mut m, KEY).runs.spawns.contains_key("h9"),
         "not found"

@@ -55,7 +55,7 @@ pub fn kids_of(
     let mut found: Vec<(&String, &SpawnRun)> = r
         .spawns
         .iter()
-        .filter(|(_, sp)| !sp.path.is_empty())
+        .filter(|(_, sp)| !sp.path.is_empty() || !sp.hosted.is_empty())
         .collect();
     found.sort_by(|a, b| a.1.born.cmp(&b.1.born).then(a.0.cmp(b.0)));
     for (id, sp) in found {
@@ -116,7 +116,11 @@ pub fn ran_of(
     reg: &rush_core::adapter::Registry,
 ) -> HashMap<String, rush_convo::render::Spawn> {
     let mut by: HashMap<&str, Vec<&SpawnRun>> = HashMap::new();
-    for sp in r.spawns.values().filter(|sp| !sp.path.is_empty()) {
+    for sp in r
+        .spawns
+        .values()
+        .filter(|sp| !sp.path.is_empty() || !sp.hosted.is_empty())
+    {
         by.entry(sp.step.as_str()).or_default().push(sp);
     }
     let mut out = HashMap::new();
@@ -969,6 +973,18 @@ impl Ask {
             } else {
                 None
             };
+            // A history-backed run already has a full reading here. Use
+            // that same reading for the dock, without a second file read.
+            if !kind.is_empty()
+                && let Some(session) = &s
+                && !session.turns.is_empty()
+            {
+                let ag = super::overview::Agentry { reg, kind };
+                got.stats.insert(
+                    id.clone(),
+                    RunStat::of(session, &self.calls).priced(session, &ag),
+                );
+            }
             r.full.insert(id.clone(), (size, self.now, tailed));
             // One that can't be read isn't asked again until it grows.
             got.full.insert(id.clone(), s.unwrap_or_default());
@@ -1029,7 +1045,9 @@ impl Ask {
 /// Another agent's session read back by its adapter, whole (spawnRun.view's
 /// Sess for an agent not in Claude Code's format).
 fn read_history(reg: &rush_core::adapter::Registry, kind: &str, path: &str) -> Option<Session> {
-    let ad = reg.get(rush_core::adapter::migrated(kind).as_str())?;
+    let ad = reg.session_reader(rush_core::adapter::migrated(kind).as_str(), |a| {
+        a.history_reader().is_some()
+    })?;
     let h = ad.history_reader()?;
     let src = rush_core::adapter::Session {
         kind: rush_core::adapter::Kind::from(kind),
@@ -1150,7 +1168,9 @@ fn read_detail(
             if r.hist.as_ref().is_some_and(|(at, ..)| at != id) {
                 r.hist = None;
             }
-            let Some(ad) = reg.get(rush_core::adapter::migrated(kind).as_str()) else {
+            let Some(ad) = reg.session_reader(rush_core::adapter::migrated(kind).as_str(), |a| {
+                a.history_reader().is_some()
+            }) else {
                 return DetailGot::Failed(format!("rush can't read {kind}'s sessions"));
             };
             let Some(h) = ad.history_reader() else {
@@ -1354,8 +1374,7 @@ pub fn step_state(s: &Session, id: &str) -> (String, bool) {
 impl Runs {
     /// What a spawned agent rush hosts does now, as its host says, for
     /// run id: Some("") while it works without saying what; None for any
-    /// other run, or one that has stopped. Its session isn't read here
-    /// when it isn't Claude Code's (Rust-only).
+    /// other run, or one that has stopped without detail.
     pub fn hosted_doing(&self, id: &str) -> Option<String> {
         let r = self.spawns.get(id.strip_prefix(SPAWN_PREFIX)?)?;
         (!r.hosted.is_empty() && (r.live || !r.detail.is_empty()))
@@ -1429,6 +1448,18 @@ impl Runs {
             }
             if let Some(r) = self.spawns.get_mut(&h.id) {
                 r.missed = 0;
+                if r.path.is_empty() {
+                    r.path = h.transcript;
+                }
+                if r.row.is_empty()
+                    && let Some(row) = spawn_row(&h.profile, &h.session_id)
+                {
+                    links.push(row.clone());
+                    r.row = row;
+                }
+                if !h.model.is_empty() {
+                    r.model = h.model;
+                }
                 r.live = h.live;
                 r.ended = h.ended;
                 r.title = h.title;
@@ -1436,7 +1467,7 @@ impl Runs {
                 r.take_asks(h.needs, h.asking);
                 continue;
             }
-            if self.host_none.contains(&h.id) || h.transcript.is_empty() {
+            if self.host_none.contains(&h.id) && h.step.is_empty() {
                 self.ask_only(h);
                 continue;
             }
@@ -1450,8 +1481,10 @@ impl Runs {
                 step = claim(wins, &h.kind, &h.prompt, h.born, false).to_string();
             }
             if step.is_empty() {
-                // Begun outside every window, it stays so.
-                self.host_none.insert(h.id.clone());
+                // A child's host can arrive before its launch step.
+                if !s.partial && !h.live && h.step.is_empty() {
+                    self.host_none.insert(h.id.clone());
+                }
                 self.ask_only(h);
                 continue;
             }
@@ -1524,7 +1557,10 @@ impl Runs {
             let Some(si) = s.step_by_call(&id) else {
                 continue;
             };
-            let taken = self.spawns.values().any(|x| x.path == f.transcript);
+            let taken = self
+                .spawns
+                .values()
+                .any(|x| x.path == f.transcript || !x.hosted.is_empty() && x.step == id);
             if taken || self.spawns.get(&id).is_some_and(|x| !x.path.is_empty()) {
                 continue;
             }
@@ -1545,7 +1581,11 @@ impl Runs {
                     kind: if kind.is_empty() { sp.kind } else { kind },
                     name: sp.name,
                     prompt: sp.prompt,
-                    model: sp.model,
+                    model: if sp.model.is_empty() {
+                        f.model
+                    } else {
+                        sp.model
+                    },
                     path: f.transcript,
                     born: f.created_at,
                     ..SpawnRun::default()
@@ -1828,7 +1868,14 @@ pub fn refresh(m: &mut Model, key: &str) {
     let kind = a.kind.as_str().to_string();
     let reg = m.reg.clone();
     let claude = reg.reads_as_claude(&kind);
-    let decode = crate::session::decoder(&reg, &kind);
+    // A hosted child can write native transcripts even when its parent
+    // uses a different history format.
+    let decode = if claude {
+        crate::session::decoder(&reg, &kind)
+    } else {
+        reg.native_agent()
+            .and_then(|a| crate::session::decoder(&reg, a.kind().as_str()))
+    };
     let path = a.job.transcript_path.clone();
     let gone = gone(m, key);
     let host_id = a.job.id.clone();
@@ -1922,8 +1969,14 @@ pub fn refresh(m: &mut Model, key: &str) {
     let mut spawn_want = Vec::new();
     if !r.reading {
         let mut has = HashSet::new();
-        for x in r.spawns.values().filter(|x| !x.path.is_empty()) {
-            taken.insert(x.path.clone());
+        for x in r
+            .spawns
+            .values()
+            .filter(|x| !x.path.is_empty() || !x.hosted.is_empty())
+        {
+            if !x.path.is_empty() {
+                taken.insert(x.path.clone());
+            }
             has.insert(x.step.clone());
         }
         let base = if s.info.cwd.is_empty() {

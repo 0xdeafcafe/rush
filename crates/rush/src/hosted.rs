@@ -873,7 +873,7 @@ fn hosted_runs<I: std::borrow::Borrow<rush_host::Info>>(
             continue;
         }
         let live = rush_ui::screens::list_extras::spawns::hosted_live(&i.state);
-        if i.session_id.is_empty() || i.started_at.is_zero() {
+        if i.started_at.is_zero() {
             continue;
         }
         let Ok(mut cfg) = rush_host::read_config(&i.id) else {
@@ -903,10 +903,12 @@ fn hosted_runs<I: std::borrow::Borrow<rush_host::Info>>(
                 born = e.at;
             }
         }
-        let Some((transcript, profile)) = hosted_transcript(reg, k.as_str(), &cfg, &i.session_id)
-        else {
-            continue;
-        };
+        // A child belongs to its parent from launch. Some harnesses
+        // publish the session id or the file only after the first turn.
+        let (transcript, profile) = (!i.session_id.is_empty())
+            .then(|| hosted_transcript(reg, k.as_str(), &cfg, &i.session_id))
+            .flatten()
+            .unwrap_or_else(|| (String::new(), cfg.account.name.clone()));
         // A tier's run by the model it ran on ("top · astra"), Rust-only.
         let name = match i.meta.get("spawnLabel").filter(|l| !l.is_empty()) {
             Some(l) => l.clone(),
@@ -1065,7 +1067,8 @@ fn hosted_transcript(reg: &Registry, k: &str, cfg: &Config, sid: &str) -> Option
     }
     let look = || {
         let a = reg.get(k)?;
-        let d = a.discoverer()?;
+        let reader = reg.session_reader(k, |r| r.discoverer().is_some())?;
+        let d = reader.discoverer()?;
         let mut profiles = vec![cfg.account.clone()];
         profiles.extend(reg.profiles_of(&a));
         for p in &profiles {

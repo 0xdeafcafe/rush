@@ -388,10 +388,24 @@ fn subagent_from_its_task() {
         ),
         ("job:kid", "echoer", "c1")
     );
-    let r = Runs {
+    let mut r = Runs {
         subs: subs.clone(),
         ..Runs::default()
     };
+    s.apply(
+        &Event::TaskProgress(TaskProgress {
+            id: "kid".into(),
+            summary: "reading src/lib.rs".into(),
+            tool_uses: 2,
+            ..Default::default()
+        }),
+        NOW,
+    );
+    let (out, _) = preview(&s, &mut r, "", 100);
+    assert!(
+        out.contains("reading src/lib.rs") && out.contains("2 steps"),
+        "{out}"
+    );
     let jobs = s.subagent_jobs();
     assert!(
         r.state(&s, &subs[0], &jobs, NOW).1,

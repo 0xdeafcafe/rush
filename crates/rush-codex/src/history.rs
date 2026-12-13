@@ -493,6 +493,15 @@ mod tests {
         let path = dir.path().join("rollout.jsonl");
         let r = two_turns(true);
         r.write(&path);
+        let saved = whole(&at(&path));
+        assert!(saved.iter().any(
+            |e| matches!(e, Event::Message(m) if m.role == "user" && m.recorded_at == r.at(3))
+        ));
+        assert!(
+            saved
+                .iter()
+                .any(|e| matches!(e, Event::TurnEnd(t) if t.recorded_at == r.at(7)))
+        );
         let whole = history(&r, 0);
         let all = r.text();
         let most = (all.len() - all.find(r#""c-first""#).unwrap()) as i64;

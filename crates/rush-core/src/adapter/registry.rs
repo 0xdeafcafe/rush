@@ -206,7 +206,7 @@ impl Registry {
     /// Agent k's Preview of the transcript at path; empty when k can't read
     /// one. It reads the disk, so never on the UI.
     pub fn read_preview(&self, k: &str, path: &str, window: i64) -> Preview {
-        self.get(k)
+        self.session_reader(k, |a| a.previewer().is_some())
             .and_then(|a| a.previewer().map(|p| p.preview(path, window)))
             .unwrap_or_default()
     }
@@ -219,7 +219,7 @@ impl Registry {
     /// Where agent k keeps session sid's conversation in cwd, in profile p;
     /// empty when k can't say.
     pub fn transcript_path(&self, k: &str, p: &Profile, cwd: &str, sid: &str) -> String {
-        self.get(k)
+        self.session_reader(k, |a| a.transcript_locator().is_some())
             .and_then(|a| {
                 a.transcript_locator()
                     .map(|t| t.transcript_path(p, cwd, sid))
@@ -231,7 +231,7 @@ impl Registry {
     /// for, as a session that moved to a worktree keeps it where it
     /// started. transcript_path when k doesn't look. It reads the disk.
     pub fn find_transcript(&self, k: &str, p: &Profile, cwd: &str, sid: &str) -> String {
-        if let Some(a) = self.get(k)
+        if let Some(a) = self.session_reader(k, |a| a.transcripts().is_some())
             && let Some(t) = a.transcripts()
         {
             return t.find_transcript(p, cwd, sid);
@@ -323,10 +323,25 @@ impl Registry {
         self.get(k).is_some_and(|a| a.warm())
     }
 
+    /// A rider writes its harness's files in its own profile. Prefer any
+    /// reader it overrides and otherwise use the harness's implementation.
+    pub fn session_reader(
+        &self,
+        k: &str,
+        supports: impl Fn(&dyn Adapter) -> bool,
+    ) -> Option<AdapterRef> {
+        let a = self.get(k)?;
+        if supports(&*a) {
+            return Some(a);
+        }
+        let h = a.rider()?.rides();
+        self.get(h.as_str()).filter(|a| supports(&**a))
+    }
+
     /// A new follower of a session of agent k's subagent runs; None when k
     /// can't follow them.
     pub fn follow_runs(&self, k: &str) -> Option<Box<dyn SubagentRuns>> {
-        self.get(k)
+        self.session_reader(k, |a| a.run_follower().is_some())
             .and_then(|a| a.run_follower().and_then(|f| f.subagent_runs()))
     }
 
