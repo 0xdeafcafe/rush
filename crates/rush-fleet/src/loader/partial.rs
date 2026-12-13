@@ -184,7 +184,11 @@ impl Loader {
         w.ok && now - w.at < WHOLE_EVERY
             && w.skip_past == self.handle.skip_past.load(Ordering::Relaxed)
             && w.priced == self.priced
-            && (w.skip_past || self.others.values().all(|(at, _)| now - at < OTHERS_EVERY))
+            && (w.skip_past
+                || self
+                    .others
+                    .values()
+                    .all(|saved| now - saved.at < OTHERS_EVERY))
             && !self.spend_dirty.iter().any(|k| w.kept.contains(k))
     }
 
@@ -280,11 +284,7 @@ impl Loader {
         }
         agents.extend(w.past.iter().cloned());
         for info in hosted.iter().filter(|i| i.kind != p.kind.as_str()) {
-            let other = Profile {
-                kind: p.kind.clone(),
-                name: info.account.clone(),
-                dir: String::new(),
-            };
+            let other = self.host_profile(info);
             let a = self.hosted_row(
                 &mut w,
                 &told,
@@ -362,12 +362,19 @@ impl Loader {
             &home.discoverer().map(|d| d.live(p)).unwrap_or_default(),
         )];
         for a in self.reg.all().iter() {
-            let Some(d) = a.discoverer() else { continue };
+            let Some(reader) = self.listing_reader(a) else {
+                continue;
+            };
+            let Some(d) = reader.discoverer() else {
+                continue;
+            };
             if a.kind() == p.kind {
                 continue;
             }
             for pp in a.profiles() {
-                out.push(sigs(&d.live(&pp)));
+                if !pp.dir.is_empty() || reader.kind() == a.kind() {
+                    out.push(sigs(&d.live(&pp)));
+                }
             }
         }
         out

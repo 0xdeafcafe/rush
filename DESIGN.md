@@ -331,6 +331,21 @@ Claude, fleet, the other adapters) builds on these.
   behind it. The host says each ask still open again after every turn's
   end, and a trim puts the latest line of each open ask back at the
   ring's end (rush-host `server/openasks.rs`; Go let both go).
+- **The split view keeps the Rush bottle.** Beside it the place tabs
+  come first, their pages next and fleet counts below. The conversation
+  gives the title and state room before adding an optional handle.
+  The connection hint leaves the harness name to the agent label.
+  When no host supplies a kind, the opening card uses the provider
+  that listed the session.
+  Ordinary agent exchanges fold to one selectable row each. Opening one
+  shows the full card. Images and pull request news keep their own views.
+- **A session belongs to its provider and profile.** For a capability
+  the provider leaves to its harness, the registry uses that harness's
+  reader in the provider's own folder. A shared plan home is listed once.
+  A hosted child can show its work before its session file arrives. Its
+  host id holds its place as the transcript and session link become
+  available. Task progress fills the dock until a reading can supply
+  activity, step counts and timings.
 - **A subagent's ask is its parent's.** A spawned agent waiting on you
   is folded under its parent like one at work (Go kept it a row of its
   own): the parent's row is blocked on it, saying who asks what, and
@@ -464,8 +479,9 @@ Claude, fleet, the other adapters) builds on these.
   does; any other by its own `HistoryFollower` (`worker::spawn_history`,
   through `fswait::follow`; `Note::History { events, reset, more }`),
   else read once by its `HistoryReader`, each slice sent once the next
-  is read so the last says it's the last. History events carry no times
-  yet, so they are applied as of time 0. `SessionView::caught_up` is
+  is read so the last says it's the last. Codex and Pi preserve saved
+  message and turn-end times during local history replay. A live host's
+  clock still wins. With no known start the header shows the state alone. `SessionView::caught_up` is
   whether the reading has reached what's written: a transcript's turn
   is ended for a stopped agent only then (between two slices it's still
   being read), and an adapter's history's never by the list (Go's
@@ -563,8 +579,10 @@ Claude, fleet, the other adapters) builds on these.
   rollout tells a turn twice (response_items and item_completed items);
   Go reads a turn whole to choose, so its follower gives the whole
   history every time. Here a turn's events are given as soon as which
-  telling they come from is settled (its first item says), so history
-  slices and a Follow give each event once and never take one back. The
+  telling they come from is settled (its first item says). At the live
+  end of a file a follower also shows an unfinished response-only turn,
+  including child activity. If its first item arrives later the follower
+  resets once to replace those responses with the richer items. The
   live Conn's reader thread pushes into the sink as it reads; the sink is
   told `ended` once the app-server's output ends. Until `start`
   returns, what is said waits in the Conn, then goes on in order; a

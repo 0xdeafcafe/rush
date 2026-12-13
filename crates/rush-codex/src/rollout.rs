@@ -17,8 +17,8 @@
 //!
 //! Go reads a turn whole before it gives its events. Here a turn's events
 //! are given as soon as which account of it they come from is known (its
-//! first item says so), so a history read a slice at a time, and one
-//! followed as it grows, gives each event once and never takes one back.
+//! first item says so). At the live edge a follower can also show a
+//! response-only turn, replacing it if richer items arrive later.
 
 use std::io::{self, BufRead, Read};
 use std::time::Duration;
@@ -240,6 +240,7 @@ struct Tagged {
 /// Turns a rollout's lines into events, a turn at a time.
 #[derive(Default)]
 pub(crate) struct Replay {
+    recorded_at: i64,
     out: Vec<Event>,
 
     turn: Vec<Tagged>,
@@ -247,6 +248,10 @@ pub(crate) struct Replay {
     given: usize,
     /// The turn has item_completed records.
     items: bool,
+    /// A follower already showed this turn's responses at EOF.
+    previewed: bool,
+    /// Items superseded responses the follower already showed.
+    pub(crate) needs_reset: bool,
     /// The last turn started, and whether it still runs.
     turn_id: String,
     in_turn: bool,
@@ -274,6 +279,7 @@ impl Replay {
 
     /// Reads one rollout line, already split into its envelope.
     pub fn read(&mut self, l: &Envelope) {
+        self.recorded_at = ms(&l.timestamp);
         let payload = l.payload.map_or("null", RawValue::get);
         match &*l.typ {
             "session_meta" => {
@@ -329,7 +335,12 @@ impl Replay {
         }
     }
 
-    fn add(&mut self, src: Src, ev: Event) {
+    fn add(&mut self, src: Src, mut ev: Event) {
+        match &mut ev {
+            Event::Message(m) => m.recorded_at = self.recorded_at,
+            Event::TurnEnd(e) => e.recorded_at = self.recorded_at,
+            _ => {}
+        }
         self.turn.push(Tagged { src, ev: Some(ev) });
     }
 
@@ -345,7 +356,22 @@ impl Replay {
             }
         }
         self.turn.clear();
-        (self.given, self.items) = (0, false);
+        (self.given, self.items, self.previewed) = (0, false, false);
+    }
+
+    /// A response-only rollout can stay open for the life of a child.
+    /// At EOF make the same choice as a whole read. Keep the turn's
+    /// accounting open for subsequent lines, including task_complete.
+    pub fn take_live(&mut self) -> Vec<Event> {
+        if !self.items
+            && self.turn[self.given..]
+                .iter()
+                .any(|t| t.src == Src::Response)
+        {
+            self.flush();
+            self.previewed = true;
+        }
+        self.take()
     }
 
     /// The events read so far whose place is settled: every ended turn's,
@@ -441,6 +467,7 @@ impl Replay {
                 }
             }
             "item_completed" => {
+                self.needs_reset |= self.previewed;
                 self.items = true;
                 // An item that completes after its turn ended ran beside
                 // the turns after it.
@@ -845,7 +872,7 @@ pub(crate) fn response_call(ri: &Value) -> Call {
                 None => args.get("command").unwrap_or(&Value::Null),
             };
             c.kind = Kind::Shell;
-            c.input.command = argv(cmd);
+            c.input.command = crate::items::script(&argv(cmd));
             c.input.cwd = st(&args, "workdir");
             c.input.timeout = int(&args, "timeout_ms").unwrap_or(0);
         }

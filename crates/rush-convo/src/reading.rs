@@ -59,8 +59,8 @@ impl Slice {
 }
 
 /// Applies events a history gave to sess: reset, the history was
-/// rewritten and it starts over. History events carry no times, so each is
-/// applied as of an unknown time (0).
+/// rewritten and it starts over. Session::apply uses recorded times where
+/// available, leaving undated events at zero.
 pub fn apply_events(sess: &mut Session, events: &[Event], reset: bool) {
     if reset {
         // What its host saved (its model, "opus 5.5 · 1M") isn't the

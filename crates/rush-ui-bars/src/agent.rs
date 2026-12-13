@@ -586,20 +586,16 @@ fn conn_words(o: &Of) -> Line {
         return one(dim("past conversation · a message resumes it in rush mode"));
     }
     if a.headless {
-        return one(dim(format!("Claude Code · {}", crate::sess::where_(a))));
+        return one(dim(crate::sess::where_(a)));
     }
     if a.interactive {
         return line([
-            dim(format!("Claude Code · {} · ", crate::sess::where_(a))),
+            dim(format!("{} · ", crate::sess::where_(a))),
             sp("/rush", ORANGE),
             dim(" copies it here"),
         ]);
     }
-    line([
-        dim("Claude Code · "),
-        sp("/rush", ORANGE),
-        dim(" moves it here"),
-    ])
+    line([sp("/rush", ORANGE), dim(" moves it here")])
 }
 
 /// left, then right at the far end of w; left alone, cut, when there's
@@ -720,27 +716,30 @@ fn rows_with(
     let left1 = match state {
         None => line([plain(lead), spb(full, BRIGHT)]),
         Some(st) => {
-            let mut state = line([sp("·", DIM), plain("  ")]);
-            join(&mut state, st);
+            // Budget the title and state before any optional text. The
+            // handle often repeats the title and can be left out whole.
+            let mut state = st;
             let low = low_note(m, k);
             if !low.is_empty() {
+                let brief = low.split(" · ").next().unwrap_or(&low);
                 state.spans.push(plain("   "));
-                state.spans.push(sp(low, YELLOW));
+                state.spans.push(sp(brief, YELLOW));
             }
             if let Some(away) = o.info.and_then(|i| i.away.as_ref()) {
-                // In full only where it leaves the name and the bar their
-                // room (away.go:220 awayChip).
                 let wide = hw.saturating_sub(state.width()) >= 120;
                 state.spans.push(plain("   "));
                 join(&mut state, crate::away::away_chip(away, now(m), wide));
             }
-            // A name is often the whole first message; it's cut short so
-            // the state and what's on the right keep their room.
-            let room = 12.max(56.min(hw.saturating_sub(lead.len() + state.width()) / 2));
+            let available = hw.saturating_sub(lead.len() + 5);
+            let room = available.saturating_sub(state.width() + 16).clamp(12, 56);
             let name = rush_draw::truncate(&full, room, "…").into_owned();
-            let mut l = line([plain(lead), spb(name, BRIGHT), plain("   ")]);
-            l.spans.push(name_handle(o.a));
-            l.spans.push(plain("  "));
+            let mut l = line([plain(lead), spb(name, BRIGHT)]);
+            let handle = name_handle(o.a);
+            if width(&full) <= room && l.width() + handle.width() + state.width() + 28 <= hw {
+                l.spans.push(plain("   "));
+                l.spans.push(handle);
+            }
+            l.spans.push(sp("  ·  ", DIM));
             join(&mut l, state);
             l
         }
@@ -917,7 +916,7 @@ pub fn state_words(o: &Of, now: Ms) -> Line {
             spb("stopped mid-turn", RED)
         } else if a.job.live() {
             spb("working", ORANGE)
-        } else if a.pid != 0 {
+        } else if a.pid != 0 || a.job.state == rush_core::agent::State::Idle {
             dim("idle")
         } else if a.rush && !a.successor().is_empty() {
             dim("retired") // Emeritus: handed over for good
@@ -962,10 +961,13 @@ pub fn state_words(o: &Of, now: Ms) -> Line {
     if let Some(t) = sess.and_then(|s| s.live())
         && !t.left_open(now, matches!(info.state.as_str(), "idle" | "stopped"))
     {
-        return line([
-            spb("working", ORANGE),
-            sp(format!(" · {}", dur(now - t.start)), ORANGE),
-        ]);
+        let mut state = one(spb("working", ORANGE));
+        if t.start > 0 && now > t.start {
+            state
+                .spans
+                .push(sp(format!(" · {}", dur_since(now - t.start)), ORANGE));
+        }
+        return state;
     }
     if sess.is_some_and(|s| s.compacting().is_some()) {
         return one(spb("compacting", ORANGE));

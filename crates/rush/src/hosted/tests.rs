@@ -311,6 +311,13 @@ fn hosted_runs_are_the_parents_own() {
     assert!(s.live);
     assert!(s.transcript.ends_with("s-h1.jsonl"), "{}", s.transcript);
     assert!(!s.beside);
+    let mut starting = info("h1", "p", "working");
+    starting.session_id.clear();
+    starting.detail = "reading inputs".into();
+    let early = hosted_runs(&reg, &[starting], "p");
+    assert_eq!(early.len(), 1);
+    assert!(early[0].live && early[0].transcript.is_empty());
+    assert_eq!(early[0].detail, "reading inputs");
     // One its start_agent call started beside it is listed too, as such.
     write("h4", "port the parser");
     let mut sibling = info("h4", "", "working");

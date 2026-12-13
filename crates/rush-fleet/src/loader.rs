@@ -76,6 +76,13 @@ pub const STUCK_NEEDS: &str =
 /// How often other agents' past sessions are listed again: listing reads
 /// the head of every one.
 const OTHERS_EVERY: Ms = MINUTE;
+
+struct SavedSessions {
+    at: Ms,
+    live: HashSet<String>,
+    sessions: Vec<Session>,
+}
+
 /// How long a row's compaction, as last worked out, holds.
 const COMPACT_EVERY: Ms = 10 * SECOND;
 
@@ -386,8 +393,9 @@ pub struct Loader {
     /// rows with room for as many again.
     idle_rows: HashMap<String, Box<IdleRow>>,
     past_keys: HashMap<String, String>,
-    /// Other agents' past sessions, by profile folder, as last listed.
-    others: HashMap<String, (Ms, Vec<Session>)>,
+    /// Saved sessions in each provider profile, including the ids live
+    /// at that reading. Refresh when a process leaves the live list.
+    others: HashMap<Profile, SavedSessions>,
     pub(crate) watching: Option<Watching>,
     /// The sessions that ran agents from their shells: each spawned agent's
     /// row key to its session's, kept across restarts.
@@ -1105,14 +1113,9 @@ impl Loader {
             whole.at_after = snap.agents.len();
             snap.accounts.push(av);
         }
-        // Other agents' rush sessions belong to no home folder: they're
-        // listed under their own profile's name.
+        // The host names the row, its own provider profile locates the files.
         for info in hosted.iter().filter(|i| i.kind != home_kind.as_str()) {
-            let p = Profile {
-                kind: home_kind.clone(),
-                name: info.account.clone(),
-                dir: String::new(),
-            };
+            let p = self.host_profile(info);
             let a = self.hosted_agent(&p, info, tab.as_mut(), now);
             snap.agents.push(a);
         }
@@ -1332,7 +1335,10 @@ impl Loader {
         if next != 0 && t < next {
             return at;
         }
-        let Some(tr) = self.reg.get(p.kind.as_str()) else {
+        let Some(tr) = self
+            .reg
+            .session_reader(p.kind.as_str(), |a| a.transcripts().is_some())
+        else {
             return at;
         };
         let Some(ts) = tr.transcripts() else {
@@ -1478,7 +1484,10 @@ impl Loader {
         since: Ms,
         now: Ms,
     ) -> (SubagentStats, Vec<SubagentTile>) {
-        let Some(ad) = self.reg.get(k.as_str()) else {
+        let Some(ad) = self
+            .reg
+            .session_reader(k.as_str(), |a| a.run_follower().is_some())
+        else {
             return Default::default();
         };
         let Some(f) = ad.run_follower() else {
@@ -1602,6 +1611,32 @@ impl Loader {
         let r = (e.st, e.tiles.clone());
         self.subs.insert(key.to_string(), e);
         r
+    }
+
+    /// Keep the host's stable row key, but read its own harness profile.
+    /// branches() has already loaded the saved config in this reading.
+    fn host_profile(&mut self, info: &HostInfo) -> Profile {
+        let mut p = Profile {
+            kind: info.kind.as_str().into(),
+            name: info.account.clone(),
+            ..Profile::default()
+        };
+        if !info.is_remote() {
+            p.dir = self.config(info).map(|c| c.account.dir).unwrap_or_default();
+            if p.dir.is_empty()
+                && let Some(a) = self.reg.get(&info.kind)
+            {
+                let profiles = self.reg.profiles_of(&a);
+                if let Some(profile) = profiles
+                    .iter()
+                    .find(|x| x.name == p.name)
+                    .or_else(|| (profiles.len() == 1).then(|| &profiles[0]))
+                {
+                    p.dir.clone_from(&profile.dir);
+                }
+            }
+        }
+        p
     }
 
     /// A rush session's row, with what you've set on it.
@@ -1783,7 +1818,7 @@ impl Loader {
             st = "blocked";
             j.needs = STUCK_NEEDS.into();
         }
-        if info.kind == p.kind.as_str() {
+        if !info.is_remote() && !p.dir.is_empty() && !info.session_id.is_empty() {
             j.transcript_path = self.transcript_of(p, &info.cwd, &info.session_id, now);
         }
         // What it runs in the background, as the agent's own background
@@ -2131,6 +2166,16 @@ impl Loader {
         st
     }
 
+    /// Read a rider's private sessions with the harness that wrote them.
+    /// Plan riders share the harness's own home, already listed once.
+    fn listing_reader(&self, a: &AdapterRef) -> Option<AdapterRef> {
+        if a.plan_rider().is_some_and(|p| p.on_plan()) && a.discoverer().is_none() {
+            return None;
+        }
+        self.reg
+            .session_reader(a.kind().as_str(), |r| r.discoverer().is_some())
+    }
+
     /// The sessions of every agent that can list them but home's: running
     /// ones (a codex in a terminal), which rush can only show, and past
     /// ones, unless skip_past, which a message resumes in rush mode.
@@ -2146,13 +2191,22 @@ impl Loader {
     ) -> Vec<Agent> {
         let mut out = Vec::new();
         for a in self.reg.all().iter() {
-            let Some(d) = a.discoverer() else { continue };
+            let Some(reader) = self.listing_reader(a) else {
+                continue;
+            };
+            let Some(d) = reader.discoverer() else {
+                continue;
+            };
             if a.kind().as_str() == home {
                 continue;
             }
             for p in a.profiles() {
+                if p.dir.is_empty() && reader.kind() != a.kind() {
+                    continue;
+                }
                 let live = d.live(&p);
                 self.live_read.push(partial::sigs(&live));
+                let ids: HashSet<_> = live.iter().map(|s| s.id.clone()).collect();
                 for s in live {
                     if s.id.len() < 8 || !s.id.is_char_boundary(8) || claimed.contains(&s.id) {
                         continue;
@@ -2161,23 +2215,29 @@ impl Loader {
                     let key = rush_state::key(&p.name, &format!("i:{}", &s.id[..8]));
                     seen.insert(key.clone());
                     let mut ag = self.other_row(a, &p, &s, &key, now);
-                    ag.job.state = State::from_word(&s.state);
+                    ag.job.state = match (s.state.as_str(), s.status.as_str()) {
+                        ("", "busy" | "shell") => State::Working,
+                        ("", _) if s.pid > 0 => State::Idle,
+                        _ => State::from_word(&s.state),
+                    };
                     ag.interactive = true;
                     out.push(ag);
                 }
-                read.push((a.clone(), p.clone(), Vec::new()));
+                read.push((reader.clone(), p.clone(), Vec::new()));
                 if skip_past {
                     continue;
                 }
-                let listing = match self.others.get(&p.dir) {
-                    Some((at, l)) if now - at < OTHERS_EVERY => l.clone(),
-                    _ => {
-                        let l = d.past(&p);
-                        self.others.insert(p.dir.clone(), (now, l.clone()));
-                        l
-                    }
-                };
-                for s in &listing {
+                let mut saved = self.others.remove(&p).unwrap_or_else(|| SavedSessions {
+                    at: now,
+                    live: HashSet::new(),
+                    sessions: d.past(&p),
+                });
+                if now - saved.at >= OTHERS_EVERY || !saved.live.is_subset(&ids) {
+                    saved.sessions = d.past(&p);
+                    saved.at = now;
+                }
+                saved.live = ids;
+                for s in &saved.sessions {
                     if s.id.len() < 8 || !s.id.is_char_boundary(8) || claimed.contains(&s.id) {
                         continue;
                     }
@@ -2195,6 +2255,7 @@ impl Loader {
                     }
                     out.push(ag);
                 }
+                self.others.insert(p, saved);
             }
         }
         out
@@ -2224,6 +2285,22 @@ impl Loader {
         j.updated_at = s.updated_at;
         j.detail.clone_from(&s.detail);
         j.needs.clone_from(&s.needs);
+        if a.claude_transcripts() {
+            j.transcript_path = if s.transcript.is_empty() {
+                self.transcript_of(p, &s.cwd, &s.id, now)
+            } else {
+                s.transcript.clone()
+            };
+            (ag.subs, ag.subagents) = self.subagents(
+                &p.kind,
+                key,
+                &j.transcript_path,
+                s.pid == 0,
+                s.pid > 0,
+                s.created_at,
+                now,
+            );
+        }
         overlay(&self.store.overlay, &mut ag, 0, false);
         if s.remote {
             ag.repo.clone_from(&s.repo);
@@ -2365,6 +2442,12 @@ impl Loader {
     /// What the list watches changed (None: it can't tell what): each
     /// adapter reads what it kept of those paths again at the next load.
     pub fn changed(&mut self, paths: Option<&[PathBuf]>) {
+        // A newly saved session can be absent from the previous listing.
+        self.others.retain(|p, _| {
+            paths.is_some_and(|paths| {
+                p.dir.is_empty() || !paths.iter().any(|path| path.starts_with(&p.dir))
+            })
+        });
         for (a, p, _) in &self.read {
             if let Some(d) = a.discoverer() {
                 d.changed(p, paths);
@@ -2408,6 +2491,9 @@ impl Loader {
             }
             let Some(t) = a.transcripts() else { continue };
             let top = PathBuf::from(t.transcripts_dir(p));
+            if top.as_os_str().is_empty() {
+                continue;
+            }
             out.extend(self.subfolders(&top));
             out.push(top);
         }

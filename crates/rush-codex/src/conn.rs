@@ -1027,6 +1027,7 @@ impl State {
         k.tools.insert(it.id.clone());
         vec![Event::TaskProgress(TaskProgress {
             id: thread.into(),
+            summary: rush_core::tool::doing(&call),
             last_tool: call.name,
             tokens: k.tokens,
             tool_uses: k.tools.len() as i64,

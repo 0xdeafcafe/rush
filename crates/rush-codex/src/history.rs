@@ -349,9 +349,17 @@ impl Follow for Follower {
             rp.line(b);
             true
         })?;
-        out.events = rp.take();
+        if rp.needs_reset {
+            // An item arrived after we displayed a response-only turn.
+            // Rebuild once, using the richer account throughout the turn.
+            (self.off, self.replay) = (0, Replay::default());
+            let mut first = self.next(most as usize)?;
+            first.reset = true;
+            return Ok(first);
+        }
         self.off += full as u64;
         out.more = self.off < size && want == most;
+        out.events = if out.more { rp.take() } else { rp.take_live() };
         Ok(out)
     }
 
@@ -493,6 +501,15 @@ mod tests {
         let path = dir.path().join("rollout.jsonl");
         let r = two_turns(true);
         r.write(&path);
+        let saved = whole(&at(&path));
+        assert!(saved.iter().any(
+            |e| matches!(e, Event::Message(m) if m.role == "user" && m.recorded_at == r.at(3))
+        ));
+        assert!(
+            saved
+                .iter()
+                .any(|e| matches!(e, Event::TurnEnd(t) if t.recorded_at == r.at(7)))
+        );
         let whole = history(&r, 0);
         let all = r.text();
         let most = (all.len() - all.find(r#""c-first""#).unwrap()) as i64;
@@ -563,6 +580,38 @@ mod tests {
         let before = r.at(8);
         let (evs, _) = tail_before(&at(&path), 1 << 20, before).unwrap();
         assert_eq!(describe_all(&evs), history(&r, before));
+    }
+
+    #[test]
+    fn live_responses_are_visible_until_items_replace_them() {
+        for richer in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rollout.jsonl");
+            let r = Rollout::new(t0())
+                .add("session_meta", meta("thread-1", "cli".into()))
+                .add("turn_context", json!({"model":"gpt-5"}))
+                .event("task_started", json!({"turn_id":"u"}))
+                .response("message", user_msg(&["live prompt"]));
+            r.write(&path);
+            let mut f = follow(&at(&path)).unwrap();
+            let mut got = f.next(1 << 20).unwrap().events;
+            assert_eq!(describe_all(&got), history(&r, 0));
+            assert!(got.len() >= 2);
+            assert!(f.next(1 << 20).unwrap().events.is_empty());
+            let r = if richer {
+                r.item(json!({"type":"UserMessage","id":"ask","content":[{"type":"text","text":"clean prompt"}]}))
+            } else {
+                r
+            }.event("task_complete", json!({}));
+            r.write(&path);
+            let sl = f.next(1 << 20).unwrap();
+            assert_eq!(sl.reset, richer);
+            if sl.reset {
+                got.clear();
+            }
+            got.extend(sl.events);
+            assert_eq!(describe_all(&got), history(&r, 0));
+        }
     }
 
     // rollout_test.go:TestFollowHistory: following a rollout as it's

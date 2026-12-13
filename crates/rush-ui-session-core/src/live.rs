@@ -212,7 +212,7 @@ pub fn read_early(
     now: Ms,
 ) -> Option<(Session, String, Option<std::fs::Metadata>)> {
     let mut p = read_pre(reg, a, now);
-    if p.path.is_empty() || p.decode.is_none() || p.other.is_some() {
+    if !p.any() {
         // Not resumed: what the transcript holds is all the replay's.
         let id = &a.job.id;
         let info = rush_host::read_info(id).ok();
@@ -225,7 +225,22 @@ pub fn read_early(
         };
         p = pre_for(reg, info.as_ref(), Some(&cfg), path, a.acct.clone(), now);
     }
-    if p.path.is_empty() || p.decode.is_none() || p.other.is_some() {
+    if let Some((ad, src, _)) = &p.other {
+        // Read only the tail while the host connects. A harness without
+        // a bounded reader waits for the host instead of replaying twice.
+        let reader = reg.session_reader(ad.kind().as_str(), |a| a.tail_reader().is_some())?;
+        let path = src.transcript.clone();
+        let was = std::fs::metadata(&path).ok();
+        let (evs, cut) = reader
+            .tail_reader()?
+            .history_tail(src, PRE_TAIL as i64)
+            .ok()?;
+        let mut s = Session::new();
+        rush_convo::reading::apply_events(&mut s, &evs, false);
+        s.partial = cut;
+        return (!s.turns.is_empty()).then_some((s, path, was));
+    }
+    if !p.any() {
         return None;
     }
     // Its end up to now, not just what came before the replay.
@@ -675,7 +690,10 @@ pub fn pre_for(
     if let Some(i) = info {
         let kind = migrated(&i.kind);
         if !reg.reads_as_claude(kind.as_str()) {
-            if resume && let Some(ad) = reg.get(kind.as_str()) {
+            if resume
+                && let Some(ad) =
+                    reg.session_reader(kind.as_str(), |a| a.history_reader().is_some())
+            {
                 let started = if trimmed { i.replay_from } else { i.started_at };
                 let s = adapter::Session {
                     kind: kind.clone(),

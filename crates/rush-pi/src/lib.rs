@@ -150,6 +150,7 @@ impl adapter::Adapter for Pi {
 
     rush_core::has!(
         discoverer: Discoverer,
+        transcripts: Transcripts,
         driver: Driver,
         orphans: Orphans,
         history_reader: HistoryReader,
@@ -190,6 +191,19 @@ impl Discoverer for Pi {
     }
     fn past(&self, p: &Profile) -> Vec<Session> {
         discover::past(p)
+    }
+}
+
+impl adapter::Transcripts for Pi {
+    fn find_transcript(&self, p: &Profile, _: &str, id: &str) -> String {
+        if p.dir.is_empty() || id.is_empty() {
+            return String::new();
+        }
+        discover::session_file(p, id)
+    }
+
+    fn transcripts_dir(&self, p: &Profile) -> String {
+        discover::sessions_dir(p).to_string_lossy().into_owned()
     }
 }
 

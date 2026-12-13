@@ -933,6 +933,67 @@ fn claude_reg(dir: &Path) -> (Registry, Profile) {
     (reg, p)
 }
 
+/// A provider using Claude Code has a separate home. A session in it
+/// remains readable before, during and after a host runs it.
+#[test]
+fn a_riders_session_keeps_its_profile_and_transcript() {
+    use rush_core::adapter::Rider;
+    struct PrivateHome(Profile);
+    impl Adapter for PrivateHome {
+        fn kind(&self) -> Kind {
+            self.0.kind.clone()
+        }
+        fn name(&self) -> String {
+            self.0.name.clone()
+        }
+        fn features(&self) -> Features {
+            Features::default()
+        }
+        fn level(&self) -> Level {
+            Level::default()
+        }
+        fn profiles(&self) -> Vec<Profile> {
+            vec![self.0.clone()]
+        }
+        fn claude_transcripts(&self) -> bool {
+            true
+        }
+        rush_core::has!(rider: Rider);
+    }
+    impl Rider for PrivateHome {
+        fn rides(&self) -> Kind {
+            "claude".into()
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (reg, _) = claude_reg(&d.path().join("home"));
+    let p = Profile {
+        kind: "glm-claude".into(),
+        name: "GLM".into(),
+        dir: s(&d.path().join("glm")),
+    };
+    reg.register(PrivateHome(p.clone()));
+    let sid = "12345678-aaaa-4444-bbbb-123456789012";
+    let tr = convo(&reg, &p, sid, "keep this session");
+    assert!(reg.follow_runs(p.kind.as_str()).is_some());
+    let mut l = Loader::new(reg);
+    let hosts = FakeHosts::default();
+    l.set_hosts(Box::new(hosts.clone()));
+    let t = now();
+    for (n, state) in ["", "working", "stopped", ""].into_iter().enumerate() {
+        let mut h = info("provider-host", state, "/work/app", t);
+        h.kind = p.kind.as_str().into();
+        h.account = p.name.clone();
+        h.session_id = sid.into();
+        *hosts.0.lock().unwrap() = if state.is_empty() { vec![] } else { vec![h] };
+        let rows = of_kind(&l.load_unsampled(t + n as Ms), p.kind.as_str());
+        assert_eq!(rows.len(), 1, "host state {state:?}");
+        assert_eq!(rows[0].past, state.is_empty());
+        assert_eq!(rows[0].acct, p);
+        assert_eq!(rows[0].job.transcript_path, tr);
+    }
+}
+
 // An idle row's transcript isn't asked to be watched; a working row's is.
 #[test]
 fn idle_rows_are_not_watched() {
