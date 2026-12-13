@@ -22,6 +22,11 @@ pub fn register(x: &mut Ext) {
         go,
     );
     x.command(
+        "files",
+        "browse this agent's scratch and kept files, or all local agents' files",
+        super::files::command,
+    );
+    x.command(
         "clean",
         "delete the agent's temp work; all does every finished agent",
         clean,

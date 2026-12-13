@@ -195,6 +195,18 @@ fn put(k: Key, rows: Arc<Vec<Line>>) {
         .insert(k, Some(rows));
 }
 
+/// Draw a file that may be overwritten in place, bypassing the transcript's
+/// path cache. Call from a worker, as for the agent files sheet.
+pub fn file_picture(path: &str, w: usize, h: usize, sharp: bool) -> Vec<Line> {
+    with_slot(|| {
+        if sharp {
+            draw_sharp(path, w, h)
+        } else {
+            draw_picture(path, w, h)
+        }
+    })
+}
+
 /// The cells a picture of pw×ph pixels takes in at most cols×rows, its
 /// shape kept by the cell's (termimg.Fit).
 pub fn fit(pw: usize, ph: usize, max_cols: usize, max_rows: usize) -> (usize, usize) {
