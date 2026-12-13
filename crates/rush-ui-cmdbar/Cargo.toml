@@ -26,6 +26,7 @@ rush-ui-list-extras.workspace = true
 rush-ui-bars.workspace = true
 rush-ui-session-cards.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 rush-testenv = { path = "../rush-testenv" }

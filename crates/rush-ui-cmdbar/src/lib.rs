@@ -9,6 +9,7 @@ pub mod attach;
 pub mod awaycmd;
 pub mod bar;
 pub mod draw;
+pub mod files;
 pub mod fleetslash;
 pub mod fuzzy;
 pub mod hashcmds;

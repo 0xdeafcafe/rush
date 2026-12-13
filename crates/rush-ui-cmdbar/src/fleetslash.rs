@@ -36,6 +36,7 @@ pub const FLEET_ALIASES: &[(&str, &str)] = &[
     ("delete", "rm"),
     ("move", "cd"),
     ("exit", "quit"),
+    ("tmp", "files"),
     ("history", "stash"),
     ("drafts", "stash"),
     ("net", "network"),
@@ -217,7 +218,7 @@ pub fn fleet_args_of(m: &Model, name: &str) -> (Vec<String>, String) {
 /// The choices a command offers that need nothing but its name.
 pub fn fleet_args(name: &str) -> Vec<&'static str> {
     match name {
-        "clean" => vec!["all"],
+        "clean" | "files" => vec!["all"],
         "away" => vec!["1h", "2h", "3h", "5h", "8h", "off"],
         "loop" => vec!["every 15m", "every 30m", "every 1h", "off"],
         "view" => vec!["split", "agent", "list"],

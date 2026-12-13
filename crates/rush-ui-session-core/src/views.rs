@@ -628,6 +628,9 @@ fn act(m: &mut Model, key: &str, name: &str, s: &str) -> Out {
         }
         return Out::Draw;
     }
+    if name == "overview" && sel == "go:files" {
+        return rush_ui_cmdbar::files::open(m, Some(key));
+    }
     if sel == "go:memory" {
         if let Some(v) = m.session.as_mut() {
             v.sel.clear();
