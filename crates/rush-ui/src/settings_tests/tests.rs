@@ -1855,7 +1855,7 @@ fn catalog_clicks_move_the_keys_between_the_panes() {
 
 /// Keys › Commands lists rush's # commands as Go's fleetCommands, in
 /// its order without #room, #discuss, #intervene and #broadcast (gone
-/// with rooms: Rust-only), and Rust's #reincarnate and #rehost (47), and
+/// with rooms: Rust-only), plus Rust's #reincarnate, #rehost and #files, and
 /// none of the aliases that stand for one (keybind.go:32-39; sweep 3
 /// P3-10).
 #[test]
@@ -1868,9 +1868,10 @@ fn keys_lists_the_commands_without_their_aliases() {
         .into_iter()
         .filter_map(|a| a.id.strip_prefix("command:"))
         .collect();
-    assert_eq!(names.len(), 47, "{names:?}");
+    assert_eq!(names.len(), 48, "{names:?}");
+    assert!(names.contains(&"files"));
     assert_eq!(names[..3], ["expand", "collapse", "model"]);
-    for alias in ["preset", "profile", "agent", "net", "afk"] {
+    for alias in ["preset", "profile", "agent", "net", "afk", "tmp"] {
         assert!(!names.contains(&alias), "{alias}");
     }
 }
