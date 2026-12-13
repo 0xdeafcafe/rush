@@ -475,8 +475,8 @@ impl SessionView {
     }
 
     /// Takes events an adapter's history gave: reset, the history was
-    /// rewritten and the conversation starts over. History events carry
-    /// no times, so each is applied as of an unknown time (0).
+    /// rewritten and the conversation starts over. A dated event
+    /// supplies its own time.
     pub fn take_events(&mut self, events: Vec<Event>, reset: bool) {
         self.read = true;
         apply_events(&mut self.sess, &events, reset);
@@ -488,9 +488,15 @@ impl SessionView {
     pub fn name_speaker(&mut self, a: &Agent) -> bool {
         let handle = drawn_handle(a);
         let kind = migrated(a.kind.as_str());
+        // Histories opened without a host have no Began event. Keep the
+        // provider on the opening card and in the renderer's options.
+        let unnamed = self.sess.info.kind.is_empty() && !a.kind.is_empty();
+        if unnamed {
+            self.sess.info.kind.clone_from(&a.kind.0);
+        }
         let speaker = kind_name(rush_core::adapter::global(), kind.as_str());
         if self.o.agent == handle && self.o.speaker == speaker {
-            return false;
+            return unnamed;
         }
         self.o.agent = handle;
         self.o.speaker = speaker;
@@ -1030,8 +1036,7 @@ pub fn header(a: Option<&Agent>, v: &SessionView, w: usize, now: Ms, reg: &Regis
     let said = if a.past {
         "past conversation".to_string()
     } else if a.headless {
-        // Agent.Where (fleet.go:1551).
-        format!("{harness} · run by another program (claude -p)")
+        format!("{harness} · {}", crate::sess::where_(a))
     } else if a.interactive {
         format!("{harness} · open in a terminal")
     } else {
@@ -1226,6 +1231,20 @@ mod tests {
         assert!(v.o.agent.starts_with('@'), "{:?}", v.o.agent);
         assert!(!v.o.speaker.is_empty());
         assert!(!v.name_speaker(&a), "the same names again change nothing");
+    }
+
+    #[test]
+    fn a_history_without_a_host_keeps_the_provider_that_found_it() {
+        for kind in ["codex", "glm-pi", "glm-claude"] {
+            let mut v = history_view();
+            let mut a = stopped();
+            a.kind = kind.into();
+            v.name_speaker(&a);
+            v.take_events(Vec::new(), true);
+            v.sync(110, 5000, 0);
+            assert_eq!(v.sess.info.kind, kind);
+            assert_eq!(v.o.kind, kind);
+        }
     }
 
     /// The whole conversation, read after its end, takes the end's place:

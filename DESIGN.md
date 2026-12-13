@@ -334,6 +334,9 @@ Claude, fleet, the other adapters) builds on these.
 - **The split view keeps the Rush bottle.** Beside it the place tabs
   come first, their pages next and fleet counts below. The conversation
   gives the title and state room before adding an optional handle.
+  The connection hint leaves the harness name to the agent label.
+  When no host supplies a kind, the opening card uses the provider
+  that listed the session.
   Ordinary agent exchanges fold to one selectable row each. Opening one
   shows the full card. Images and pull request news keep their own views.
 - **A session belongs to its provider and profile.** For a capability
@@ -576,8 +579,10 @@ Claude, fleet, the other adapters) builds on these.
   rollout tells a turn twice (response_items and item_completed items);
   Go reads a turn whole to choose, so its follower gives the whole
   history every time. Here a turn's events are given as soon as which
-  telling they come from is settled (its first item says), so history
-  slices and a Follow give each event once and never take one back. The
+  telling they come from is settled (its first item says). At the live
+  end of a file a follower also shows an unfinished response-only turn,
+  including child activity. If its first item arrives later the follower
+  resets once to replace those responses with the richer items. The
   live Conn's reader thread pushes into the sink as it reads; the sink is
   told `ended` once the app-server's output ends. Until `start`
   returns, what is said waits in the Conn, then goes on in order; a

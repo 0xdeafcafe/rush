@@ -1409,7 +1409,6 @@ impl<'a> Drawer<'a> {
             };
             let name = first_non_empty(&[&peer.name, &peer.kind, "agent"]);
             let who = paint(C_TEXT, &one_line(name)).truncate(room / 3, &faint("…"));
-            let preview = one_line(&exchange_body(e, &e.text));
             let head = self
                 .sp(GUTTER)
                 .and(paint(C_BLUE, direction))
@@ -1421,10 +1420,17 @@ impl<'a> Drawer<'a> {
                 faint("▸")
             };
             let room = self.cw.saturating_sub(head.width() + hint.width() + 3);
+            let body = exchange_body(e, &e.text);
+            let first = body.trim().lines().next().unwrap_or_default();
+            let preview = self
+                .message_markdown(first, room.max(20) + 8)
+                .into_iter()
+                .find(|line| line.width() > 0)
+                .unwrap_or_else(|| sub(first));
             self.add(
                 &r,
                 Color::Default,
-                head.and(sub(&preview).truncate(room, &faint("…"))),
+                head.and(preview.truncate(room, &faint("…"))),
                 hint,
             );
             return;

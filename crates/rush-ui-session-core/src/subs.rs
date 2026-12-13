@@ -1056,6 +1056,7 @@ fn read_history(reg: &rush_core::adapter::Registry, kind: &str, path: &str) -> O
     };
     let evs = rush_core::adapter::read_history(h, &src, 0).ok()?;
     let mut s = Session::new();
+    kind.clone_into(&mut s.info.kind);
     for e in &evs {
         s.apply(e, 0);
     }

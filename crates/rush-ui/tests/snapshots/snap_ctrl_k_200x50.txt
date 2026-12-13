@@ -1,12 +1,12 @@
      !
-    ▄▄▄▄      rush   ● 1 needs you   ✻ 2 working                                                                                                                                               default
-   ▀▀▀▀▀▀      Agents   Projects   Harnesses   Settings                                                                                                                  0% cpu · – · 37.0G free · 80%
-    RUSH      Agents   Wall   [ ]
+    ▄▄▄▄      rush    Agents   Projects   Harnesses   Settings                                                                                                                                 default
+   ▀▀▀▀▀▀             Agents   Wall   [ ]                                                                                                                                0% cpu · – · 37.0G free · 80%
+    RUSH      ● 1 needs you   ✻ 2 working
    ▀▀▀▀▀▀
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   AGENTS▾                                   ╭─ ✻ Go anywhere ─────────────────────────────────────────────────────────────────────────────────── ctrl+k ─╮
 ┃ Needs you  1 · $0.19                      │ ❯ ▏an agent, words said in any conversation, or a place · # for commands                                   │
-▌ └─ ? fix the flaky tax rounding test ✻   $│ ────────────────────────────────────────────────────────────────────────────────────────────────────────── │ · open in a terminal · /rush copies it here
+▌ └─ ? fix the flaky tax rounding test ✻   $│ ────────────────────────────────────────────────────────────────────────────────────────────────────────── │   open in a terminal · /rush copies it here
 ▌      checkout · main                      │ Needs you ───────────────────────────────────────────────────────────────────────────────────────────────  │
 ▌        ╰ asks: Round half up, or half to e│ ▍● fix the flaky tax rounding test                  checkout · main                              needs you │──────────────────────────────────────────────
                                             │                                                                                                            │                                  ▌

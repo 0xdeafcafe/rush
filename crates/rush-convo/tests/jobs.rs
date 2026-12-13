@@ -279,8 +279,11 @@ fn exchange_replay_folds_and_keeps_origin() {
     let mut o = o;
     o.open.insert(r.into(), false);
     let folded = render(&s, &o);
-    let row = folded.lines().find(|l| l.contains("Reviewer")).unwrap();
-    assert!(row.contains("first line") && row.contains("▸"), "{folded}");
+    let row = folded.lines().find(|l| l.starts_with(r)).unwrap();
+    assert!(
+        row.contains("← Reviewer") && row.contains("first line") && row.contains("▸"),
+        "{folded}"
+    );
     assert!(!folded.contains("last line"), "{folded}");
     assert_eq!(exchange_peer(r), Some("from"));
     let copied = s.exchange_text(r).unwrap();
@@ -512,19 +515,23 @@ fn folded_result_reads_as_markdown() {
     for bad in ["finished:", "**", "one - two"] {
         assert!(!out.contains(bad), "folded card shows {bad:?}:\n{out}");
     }
-    // Its start and its end show, what lies between counted.
-    for want in [
-        "Phase 2 is complete.",
-        "two",
-        "seven",
-        "eight",
-        "… 4 of 9 lines",
-    ] {
-        assert!(out.contains(want), "folded card lacks {want:?}:\n{out}");
-    }
+    let key = "exchange:received:r:2b3cbe11";
+    let row = out.lines().find(|l| l.starts_with(key)).unwrap();
     assert!(
-        !out.contains("three") && !out.contains("six"),
-        "folded card:\n{out}"
+        row.contains("Phase 2 is complete.") && row.contains("▸"),
+        "{out}"
+    );
+    assert!(!out.contains("eight"), "{out}");
+    let mut o = Options {
+        width: 120,
+        now: 2000,
+        ..Options::default()
+    };
+    o.open.insert(key.into(), true);
+    let full = render(&s, &o);
+    assert!(
+        full.contains("three") && full.contains("eight") && !full.contains("**"),
+        "{full}"
     );
 }
 

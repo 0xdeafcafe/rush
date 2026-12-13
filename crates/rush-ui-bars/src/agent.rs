@@ -586,20 +586,16 @@ fn conn_words(o: &Of) -> Line {
         return one(dim("past conversation · a message resumes it in rush mode"));
     }
     if a.headless {
-        return one(dim(format!("Claude Code · {}", crate::sess::where_(a))));
+        return one(dim(crate::sess::where_(a)));
     }
     if a.interactive {
         return line([
-            dim(format!("Claude Code · {} · ", crate::sess::where_(a))),
+            dim(format!("{} · ", crate::sess::where_(a))),
             sp("/rush", ORANGE),
             dim(" copies it here"),
         ]);
     }
-    line([
-        dim("Claude Code · "),
-        sp("/rush", ORANGE),
-        dim(" moves it here"),
-    ])
+    line([sp("/rush", ORANGE), dim(" moves it here")])
 }
 
 /// left, then right at the far end of w; left alone, cut, when there's
@@ -920,7 +916,7 @@ pub fn state_words(o: &Of, now: Ms) -> Line {
             spb("stopped mid-turn", RED)
         } else if a.job.live() {
             spb("working", ORANGE)
-        } else if a.pid != 0 {
+        } else if a.pid != 0 || a.job.state == rush_core::agent::State::Idle {
             dim("idle")
         } else if a.rush && !a.successor().is_empty() {
             dim("retired") // Emeritus: handed over for good

@@ -625,6 +625,21 @@ fn split_header_keeps_the_icon_and_clickable_navigation() {
 }
 
 #[test]
+fn terminal_connection_leaves_the_harness_name_to_the_agent_label() {
+    let mut m = opened("default");
+    m.agents[0].rush = false;
+    m.agents[0].interactive = true;
+    let o = super::agent::Of::read(&m, KEY).unwrap();
+    let (_, meta, _) = super::agent::rows(&m, &o, 140, &mut Drops::new());
+    let line = meta.plain();
+    assert!(
+        line.contains("Plain Code") && line.contains("open in a terminal"),
+        "{line}"
+    );
+    assert!(!line.contains("Claude Code"), "{line}");
+}
+
+#[test]
 fn working_time_requires_a_known_start() {
     for (at, want) in [
         (0, "working"),
