@@ -6,7 +6,7 @@
 ────────────────────────────────────────────────────────────────────────────────
 
     set up caching for CI   @set-up-caching-for-ci  ·  idle         context 0%
-    checkout · main    Claude Code · open in a terminal · /rush copies it here
+    checkout · main                  open in a terminal · /rush copies it here
     Conversation · Chat ▾   Overview   Changes            esc back to the list
 ───━━━━━━━━━━━━━━━━━━━━━━━──────────────────────────────────────────────────────
                                                               ╭──────────────╮
