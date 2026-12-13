@@ -230,7 +230,13 @@ impl Model {
         if nav {
             tabs.spans.push(plain("        "));
             let room = w.saturating_sub(tabs.width() + 2);
-            join(&mut tabs, self.pages_line(room));
+            // Page rows normally fill the frame. Leave their trailing
+            // padding to spread so the right-hand gauges can still fit.
+            let mut pages = self.pages_line(room);
+            if pages.spans.last().is_some_and(|s| s.text.trim().is_empty()) {
+                pages.spans.pop();
+            }
+            join(&mut tabs, pages);
         } else {
             join(&mut tabs, places.clone());
         }

@@ -164,6 +164,9 @@ pub fn show_detail(m: &mut Model, key: &str, id: &str, src: DetailSrc, w: usize)
     }
     let live = run_live(m, key, id);
     let mut view = SessionView::new(key.to_string(), Source::Hosted, 0);
+    if let Some(runs) = runs_of(m, key) {
+        view.sess.info.kind = kind_of(runs, &home_kind(m, key), id);
+    }
     super::subpane::prime(&mut view, w, (m.now, m.tick), live, false);
     view.note_drawn();
     let r = &mut conn(m, key).runs;
