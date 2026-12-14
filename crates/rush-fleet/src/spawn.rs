@@ -322,7 +322,12 @@ impl Loader {
             let r = top(i);
             let a = &agents[i];
             let ask = asks[i].take();
-            let (cost, today, live) = (a.spend.cost, a.spend.today, a.job.live());
+            // One a rush session started whose host has gone isn't at
+            // work, whatever it last said: a run stopped on a usage limit
+            // reads Blocked ("continue when the limit resets?") forever,
+            // and held a tile, its parent busy, for weeks (Rust-only).
+            let gone = !by_proc && a.pid == 0;
+            let (cost, today, live) = (a.spend.cost, a.spend.today, a.job.live() && !gone);
             folded.extend(fold_target(a));
             // Run from its shell, it has no tile but while it asks; one a
             // rush session started has one while it works, and a moment
