@@ -734,10 +734,16 @@ fn rows_with(
             let room = available.saturating_sub(state.width() + 16).clamp(12, 56);
             let name = rush_draw::truncate(&full, room, "…").into_owned();
             let mut l = line([plain(lead), spb(name, BRIGHT)]);
-            let handle = name_handle(o.a);
-            if width(&full) <= room && l.width() + handle.width() + state.width() + 28 <= hw {
+            let handle = crate::mention::distinct_handle(o.a);
+            if !handle.is_empty()
+                && width(&full) <= room
+                && l.width() + width(&handle) + state.width() + 28 <= hw
+            {
                 l.spans.push(plain("   "));
-                l.spans.push(handle);
+                l.spans.push(sp(
+                    handle,
+                    crate::mention::handle_tint(&crate::mention::handle_key(o.a)),
+                ));
             }
             l.spans.push(sp("  ·  ", DIM));
             join(&mut l, state);

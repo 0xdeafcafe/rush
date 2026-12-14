@@ -20,7 +20,7 @@ use rush_core::time::Ms;
 use rush_fleet::Predicates;
 
 use crate::look::kind_name;
-use crate::mention::drawn_handle;
+use crate::mention::distinct_handle;
 use crate::style::*;
 use crate::worker::TailHandle;
 
@@ -486,7 +486,7 @@ impl SessionView {
     /// (rushmode.go:2400, agentHandle and kindName). Set as the view opens, so its first frame says it,
     /// and kept up as the list renames it. Whether it changed.
     pub fn name_speaker(&mut self, a: &Agent) -> bool {
-        let handle = drawn_handle(a);
+        let handle = distinct_handle(a);
         let kind = migrated(a.kind.as_str());
         // Histories opened without a host have no Began event. Keep the
         // provider on the opening card and in the renderer's options.
@@ -1220,7 +1220,7 @@ mod tests {
     }
 
     /// Who answers is named as the view opens: the harness and the
-    /// @handle, never "Agent" (S44).
+    /// @handle only when it adds to the title.
     #[test]
     fn the_speaker_is_named_as_it_opens() {
         let mut v = history_view();
@@ -1228,9 +1228,12 @@ mod tests {
         a.kind = Kind::from("claude");
         a.display_name = "Fix the parser".into();
         assert!(v.name_speaker(&a));
-        assert!(v.o.agent.starts_with('@'), "{:?}", v.o.agent);
+        assert!(v.o.agent.is_empty(), "{:?}", v.o.agent);
         assert!(!v.o.speaker.is_empty());
         assert!(!v.name_speaker(&a), "the same names again change nothing");
+        a.display_name.clear();
+        assert!(v.name_speaker(&a));
+        assert!(v.o.agent.starts_with('@'));
     }
 
     #[test]

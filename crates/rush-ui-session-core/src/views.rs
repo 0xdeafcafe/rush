@@ -281,22 +281,11 @@ pub fn head(m: &mut Model, rows: &mut [Line], w: usize) {
     let own = m.agents.iter().any(|a| a.key == key);
     let preset = super::presets::current(m);
     let suggested = own && super::viewsuggest::suggested(m, &key).is_some();
-    // The tabs: " Label stat " each, one apart, from a cell in.
-    let mut strip = line([plain(" ")]);
-    let mut tabs = Vec::new();
-    let (mut on_x, mut on_w) = (0, 0);
-    for (i, v) in views.iter().enumerate() {
-        let mut stat = tab_stat(m, &key, v);
-        if *v == "conversation" && suggested {
-            stat = line([sp("✦", ORANGE)]);
-        }
-        if stat.width() > 0 {
-            stat.spans.push(plain(" "));
-        }
-        if i > 0 {
-            strip.spans.push(plain(" "));
-        }
-        let x = strip.width();
+    // Keep the selected tab on screen even in a narrow split. Drop
+    // optional counts before hiding whole tabs, then measure hits from
+    // the visible strip.
+    let mut items = Vec::new();
+    for v in &views {
         let label = match *v {
             "conversation" if own && preset != rush_convo::Preset::Normal => {
                 format!(" {} · {} ▾ ", tab_label(v), preset.title())
@@ -304,7 +293,41 @@ pub fn head(m: &mut Model, rows: &mut [Line], w: usize) {
             "conversation" if own => format!(" {} ▾ ", tab_label(v)),
             _ => format!(" {} ", tab_label(v)),
         };
+        let mut stat = if *v == "conversation" && suggested {
+            line([sp("✦", ORANGE)])
+        } else {
+            tab_stat(m, &key, v)
+        };
+        if stat.width() > 0 {
+            stat.spans.push(plain(" "));
+        }
+        items.push((label, stat));
+    }
+    let total: usize = items.iter().map(|(l, s)| 1 + width(l) + s.width()).sum();
+    if total > hw {
+        for (_, stat) in &mut items {
+            *stat = Line::new();
+        }
+    }
+    let mut start = 0;
+    let mut through_active: usize = items[..=cur]
+        .iter()
+        .map(|(l, s)| 1 + width(l) + s.width())
+        .sum();
+    while start < cur && through_active > hw {
+        through_active -= 1 + width(&items[start].0) + items[start].1.width();
+        start += 1;
+    }
+    let mut strip = Line::new();
+    let mut tabs = Vec::new();
+    let (mut on_x, mut on_w) = (0, 0);
+    for (i, (label, stat)) in items.into_iter().enumerate().skip(start) {
         let tw = width(&label) + stat.width();
+        if i > cur && strip.width() + 1 + tw > hw {
+            break;
+        }
+        strip.spans.push(plain(" "));
+        let x = strip.width();
         tabs.push((x, (x + tw).min(hw), i));
         if i == cur {
             (on_x, on_w) = (x, tw);
@@ -340,7 +363,9 @@ pub fn head(m: &mut Model, rows: &mut [Line], w: usize) {
         chips.spans.push(plain(" "));
     }
     let hint = line([sp("   [ ]", DIM), sp(" views", FAINT)]);
-    if strip.width() + hint.width() <= hw.saturating_sub(chips.width() + 2) {
+    if tabs.len() == views.len()
+        && strip.width() + hint.width() <= hw.saturating_sub(chips.width() + 2)
+    {
         join(&mut strip, hint);
     }
     let sw = strip.width();

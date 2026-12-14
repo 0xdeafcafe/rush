@@ -214,6 +214,22 @@ fn tabs_and_the_rule_under_them() {
     );
 }
 
+#[test]
+fn narrow_tabs_keep_the_active_view_and_its_click_targets() {
+    let mut m = opened(38, 40);
+    press(&mut m, "[");
+    let s = screen(&mut m);
+    let y = row_with(&mut m, "Changes").expect("previous tab visible");
+    assert!(s[y].contains("Tasks"), "{}", s[y]);
+    assert!(!s[y].contains("1 of 3"), "{}", s[y]);
+    let x = col_of(&s[y], "Changes");
+    click(&mut m, MouseKind::Down(Button::Left), x, y);
+    assert_eq!(
+        crate::screens::session_core::views::view_name(&m, KEY),
+        "changes"
+    );
+}
+
 /// The name's row says how much of the context is used, coloured as it
 /// fills; the pointer over it lights it (headerContext, contextAt).
 #[test]

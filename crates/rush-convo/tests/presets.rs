@@ -355,6 +355,8 @@ fn chat_is_bubbles_of_words() {
         .expect(got.as_str());
     assert!(foot.starts_with("t1 "), "{foot}");
     assert!(foot.contains("2 files"), "{foot}");
+    assert!(foot.contains("00:17"), "{foot}");
+    assert_eq!(got.matches("00:26").count(), 1, "{got}");
 }
 
 #[test]
