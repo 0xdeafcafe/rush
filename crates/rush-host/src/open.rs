@@ -222,9 +222,19 @@ mod tests {
         assert!(path.exists());
     }
 
-    /// A process of this test's that runs until killed: a host's pid.
+    /// A process of this test's that runs until killed: a host's pid. It
+    /// runs as rush, as only a rush process stands for a host
+    /// (rush_sys::proc::rush_alive): cat, copied under that name.
     fn live() -> Child {
-        Command::new("/bin/cat")
+        static RUSH: std::sync::OnceLock<(tempfile::TempDir, std::path::PathBuf)> =
+            std::sync::OnceLock::new();
+        let (_, exe) = RUSH.get_or_init(|| {
+            let d = tempfile::tempdir().unwrap();
+            let exe = d.path().join("rush");
+            std::fs::copy("/bin/cat", &exe).unwrap();
+            (d, exe)
+        });
+        Command::new(exe)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
