@@ -2129,3 +2129,40 @@ fn usage_gathers_the_rules() {
     assert!(rows(&m).iter().all(|(l, _)| l != "  longer than"));
     assert!(rows(&m).iter().all(|(l, _)| l != "  or more than"));
 }
+
+#[test]
+fn edit_cancel_and_clear_model_guidance() {
+    let (mut m, _dir) = model(120, 40);
+    set_settings_page(&mut m, PAGE_CONFIG);
+    crate::accounts::accounts(&mut m).read_only = true;
+    m.kept::<State>().listed.insert(
+        "sample".into(),
+        vec![rush_core::adapter::Choice {
+            id: "model/v1".into(),
+            ..Default::default()
+        }],
+    );
+    dialog_mut(&mut m).cell_pick = Some(configpage::CellPick {
+        kind: "sample".into(),
+        id: "sample".into(),
+        h: "native".into(),
+        cursor: 1,
+    });
+    let edit = |m: &mut Model, key: &str, text: &str, end: &str| {
+        dialog_key(m, &Press::of(key).unwrap());
+        assert!(!dialog(m).asking.is_empty());
+        dialog_mut(m).input = text.chars().collect();
+        dialog_key(m, &Press::of(end).unwrap());
+    };
+    edit(&mut m, "g", " UI, , ui, 3D  art, debug ", "enter");
+    edit(&mut m, "c", "main 15m, subagents 5m", "enter");
+    edit(&mut m, "g", "ignore this edit", "esc");
+    let guide = &config(&m).model_guides["sample/model/v1"];
+    assert_eq!(guide.tags, ["UI", "3D art", "debug"]);
+    assert_eq!(guide.cache, "main 15m, subagents 5m");
+    assert!(config(&m).cell_models_of("sample", "native").is_empty());
+    edit(&mut m, "g", "", "enter");
+    assert!(config(&m).model_guides["sample/model/v1"].tags.is_empty());
+    edit(&mut m, "c", "", "enter");
+    assert!(config(&m).model_guides.is_empty());
+}

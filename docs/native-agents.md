@@ -44,6 +44,42 @@ In Claude Code the PreToolUse hook starts the requested model right away, while 
 - **Codex:** each `item/tool/call` is answered from a thread of its own. `background: true` returns the id right away, and the answer arrives as rush's message.
 - While a Claude Code call is waiting, the session isn't handed off (`pass` refuses).
 
+## Tell agents what each model does well
+
+In **Harnesses › Config**, open a provider's cell and select a model.
+Press **g** for tags, separated by commas. Spaces are fine inside a tag.
+Press **c** for a short note on cache windows and waiting. Enter saves,
+Esc cancels, and Ctrl+U then Enter clears the field. New sessions see the
+changes. The tags and notes are shared wherever that provider runs the
+model, including on a different account or through another harness.
+
+For example, these are possible entries in `config.json`. The values are
+personal preferences. Rush starts with no tags.
+
+```json
+{
+  "modelGuides": {
+    "codex/gpt-6.3-astra": { "tags": ["research", "debugging", "3D art", "UI"] },
+    "claude/sonnet": { "tags": ["routine code"], "cache": "Return CI run IDs to the lead." },
+    "claude/opus": { "tags": ["complex code"] },
+    "claude/fable": { "tags": ["UI", "research"] }
+  }
+}
+```
+
+An agent sees the tags when choosing a model and can still follow an
+explicit request by name. Naming a tier still uses its usual selection
+rules. The lead keeps waits such as CI on a background notification
+instead of paying for a worker to sit through them. A worker asked to
+follow something through can still do so.
+
+Cache notes advise the agent. To change Claude Code's native subagent
+cache lifetime, use **Settings › Usage › Prompt cache**. Rush describes
+the usual 1h main window and estimates the native subagent window from
+that setting and the environment (5m by default). A child that Rush
+hosts runs its own session. Treat these as estimates since the provider
+can report different cache writes.
+
 ## Tiers
 
 There are three tiers:

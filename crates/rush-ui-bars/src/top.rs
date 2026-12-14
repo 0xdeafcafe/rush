@@ -93,35 +93,8 @@ pub static SEGS: &[Seg] = &[
     Seg {
         id: "accounts",
         name: "Every account",
-        about: "each account's shortest limit, of every agent, when there are several",
-        draw: |x| {
-            let mut parts = Vec::new();
-            let now = now(x.m);
-            for r in account_rows(x.m) {
-                // The shortest window: the one that moves, empty once it
-                // has reset.
-                let q = r.q.since(now);
-                if !r.head
-                    && let Some(w) = q.windows.first()
-                {
-                    parts.push(line([
-                        dim(format!("{} ", r.name(x.m))),
-                        sp(format!("{:.0}%", w.percent), usage_color(w.percent)),
-                    ]));
-                }
-            }
-            if parts.len() < 2 {
-                return Line::new();
-            }
-            let mut out = Line::new();
-            for (i, p) in parts.into_iter().enumerate() {
-                if i > 0 {
-                    out.spans.push(plain("  "));
-                }
-                join(&mut out, p);
-            }
-            out
-        },
+        about: "usage by provider, each account’s shortest limit, active account first and bold",
+        draw: |x| provider_usage(x.m, &account_rows(x.m), now(x.m), x.room),
     },
     Seg {
         id: "agents",
@@ -320,6 +293,98 @@ pub fn meter_of(m: &Model, r: &AcctRow) -> MeterRow {
         name: r.name(m),
         current: r.current,
     }
+}
+
+/// Every account, grouped by provider. A head either repeats the current
+/// account below it or is the provider's only reading (e.g. Kimi). The
+/// same plan can be read through several harnesses, e.g. GLM in Pi and
+/// Claude Code. Keep the newest reading per account.
+pub fn provider_usage(m: &Model, rows: &[AcctRow], now: Ms, room: usize) -> Line {
+    let mut groups: Vec<(String, Vec<&AcctRow>)> = Vec::new();
+    for r in rows {
+        if r.q.windows.is_empty() && r.q.balance.is_empty() {
+            continue;
+        }
+        if r.head && rows.iter().any(|a| !a.head && a.kind == r.kind) {
+            continue;
+        }
+        let provider = m.reg.provider_of(&r.kind);
+        let i = groups
+            .iter()
+            .position(|(p, _)| *p == provider)
+            .unwrap_or_else(|| {
+                groups.push((provider, Vec::new()));
+                groups.len() - 1
+            });
+        let accounts = &mut groups[i].1;
+        if let Some(old) = accounts.iter_mut().find(|a| {
+            if !r.q.account.is_empty() && !a.q.account.is_empty() {
+                a.q.account == r.q.account
+            } else {
+                a.head && r.head || !r.id().is_empty() && a.id() == r.id()
+            }
+        }) {
+            if r.q.fetched_at > old.q.fetched_at {
+                *old = r;
+            }
+        } else {
+            accounts.push(r);
+        }
+    }
+    let mut named = Vec::new();
+    let mut compact = Vec::new();
+    for (provider, mut accounts) in groups {
+        accounts.sort_by_key(|r| !r.current);
+        let look = look_of(&m.reg, &provider);
+        let mut values = Line::new();
+        for r in accounts {
+            crate::plan::note_resets(&r.q, now);
+            let q = r.q.since(now);
+            let (text, colour) = match q.windows.first() {
+                Some(w) => (pct(w.percent), usage_color(w.percent)),
+                None => (q.balance, TEXT),
+            };
+            values.spans.push(plain(" "));
+            values.spans.push(if r.current {
+                spb(text, colour)
+            } else {
+                sp(text, colour)
+            });
+        }
+        let mut full = line([sp(m.reg.provider_label(&provider), look.colour())]);
+        join(&mut full, values.clone());
+        named.push(full);
+        let mut short = line([sp(look.glyph, look.colour())]);
+        join(&mut short, values);
+        compact.push(short);
+    }
+    // Keep whole providers together. Trade names for glyphs before
+    // dropping any group, then show how many more there are.
+    let mut out = Line::new();
+    let wide = named.iter().map(Line::width).sum::<usize>() + named.len().saturating_sub(1) * 2;
+    let parts = if wide <= room { named } else { compact };
+    let count = parts.len();
+    for (i, part) in parts.into_iter().enumerate() {
+        let gap = if i > 0 { 2 } else { 0 };
+        let rest = count - i - 1;
+        let reserve = if rest > 0 {
+            3 + rest.to_string().len()
+        } else {
+            0
+        };
+        if out.width() + gap + part.width() + reserve > room {
+            let more = format!("+{}", count - i);
+            if out.width() + gap + more.len() <= room {
+                out.spans.push(dim(format!("{}{more}", " ".repeat(gap))));
+            }
+            break;
+        }
+        if i > 0 {
+            out.spans.push(plain("  "));
+        }
+        join(&mut out, part);
+    }
+    out
 }
 
 /// Each provider's account in use, or its one sign-in (inUseRows).

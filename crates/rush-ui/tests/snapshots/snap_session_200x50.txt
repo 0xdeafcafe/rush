@@ -5,7 +5,7 @@
    ▀▀▀▀▀▀
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   AGENTS▾                                   COST   TIME │
-┃ Needs you  1 · $0.19                                  │    set up caching for CI   @set-up-caching-for-ci  ·  idle                                                                        context 0%
+┃ Needs you  1 · $0.19                                  │    set up caching for CI  ·  idle                                                                                                 context 0%
 ┃ └─ ? fix the flaky tax rounding test ✻   $0.19   2m ● │    checkout · main                                                                 ✻ Claude Code   open in a terminal · /rush copies it here
 ┃      checkout · main                                  │    Conversation ▾   Overview   Changes    [ ] views
 ┃        ╰ asks: Round half up, or half to even?        │───━━━━━━━━━━━━━━━━────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -13,7 +13,7 @@
 ┃ Working  2 · $5.72                                    │  ▍ You  12:00                                                                                                                     ▌⣛⠋⠉⠁     ⠐
 ┃ ├─ ✳ add Apple Pay to checkout ✻ ↳1      $2.62    21m │  ▍ fix the test                                                                                                                   ▌        ⠘⠛
 ┃ │    checkout · feat/apple-pay                        │                                                                                                                                   │
-┃ └─ ✳ move the design tokens to CSS … ✻   $3.10    20m │    Claude  12:00 · @set-up-caching-for-ci                                                                                         │
+┃ └─ ✳ move the design tokens to CSS … ✻   $3.10    20m │    Claude  12:00                                                                                                                  │
 ┃      checkout · main                                  │      ✓ cargo test                                                                                                            7s   │
                                                         │                                                                                                                                   │
 ┃ Idle  1 · $1.10 · 120M idle ram                       │    Fixed it.                                                                                                                      │

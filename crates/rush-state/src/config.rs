@@ -15,6 +15,30 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+/// User guidance for choosing a subagent. Cache notes describe how to
+/// plan work, independent of the harness's actual cache settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelGuide {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cache: String,
+}
+
+impl ModelGuide {
+    /// Commas separate tags so a tag can be several words.
+    pub fn set_tags(&mut self, text: &str) {
+        self.tags.clear();
+        for part in text.split(',') {
+            let tag = part.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !tag.is_empty() && !self.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                self.tags.push(tag);
+            }
+        }
+    }
+}
+
 /// rush's settings: config.json.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -309,6 +333,13 @@ pub struct Config {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub model_tiers: BTreeMap<String, String>,
+    /// By provider/model, shared by every harness and billing method.
+    #[serde(
+        rename = "modelGuides",
+        deserialize_with = "lenient",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub model_guides: BTreeMap<String, ModelGuide>,
     /// Set once an older config's profiles were fitted to built-in ones.
     #[serde(
         rename = "builtinProfiles",
@@ -1772,6 +1803,20 @@ fn key_in_own(id: &str, k: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_guides_round_trip() {
+        for raw in [
+            r#"{}"#,
+            r#"{"modelGuides":{"codex/gpt-6.3-astra":{"tags":["UI","3D art"]}}}"#,
+            r#"{"modelGuides":{"claude/sonnet":{"cache":"main 1h, subagents 5m"}}}"#,
+        ] {
+            let config: Config = serde_json::from_str(raw).unwrap();
+            let encoded = serde_json::to_value(&config).unwrap();
+            let expected: serde_json::Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(encoded.get("modelGuides"), expected.get("modelGuides"));
+        }
+    }
 
     // The disk engine's switch: off and unsaid until set, kept under
     // "disk" as "auto", and read back as written.

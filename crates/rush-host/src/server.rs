@@ -1644,11 +1644,8 @@ impl Host {
         let ev = rush_events::id();
         let c = st.cfg.clone();
         // Settings › Usage › Cheaper model for routine subagents, read now.
-        let cheap = crate::cheap::plan(
-            &self.reg,
-            &rush_state::Store::load().config.cheap_subagents,
-            &st.cfg.kind,
-        );
+        let settings = rush_state::Store::load().config;
+        let cheap = crate::cheap::plan(&self.reg, &settings.cheap_subagents, &st.cfg.kind);
         let keep = crate::keep::place_keep(&st.cfg.id, &st.cfg.cwd);
         let mut env = vec![
             // Ending in "/", as macOS's own: "$TMPDIR$name" stays inside.
@@ -1685,8 +1682,7 @@ impl Host {
             // Read now, so a session started or moved onto a new build
             // after a change in Settings takes it.
             subagent_cache: if self.reg.supports(a.kind().as_str(), Feature::SubagentCache) {
-                rush_state::Store::load()
-                    .config
+                settings
                     .subagent_cache
                     .get(a.kind().as_str())
                     .cloned()
@@ -1713,7 +1709,7 @@ impl Host {
         o.tool_hook = o.bash_hook.clone();
         // Its subagents' caches kept while they wait on long calls, as
         // Settings › Usage › Prompt cache says, where its agent can.
-        let keep = rush_state::Store::load().config.cache_keep;
+        let keep = &settings.cache_keep;
         st.sk.on = keep.subagents_on_for(a.kind().as_str())
             && self
                 .reg
@@ -1760,10 +1756,18 @@ impl Host {
             o.others = crate::native::others_of(&crate::native::offers(&self.reg, &kind));
             o.delegate = Some(crate::native::delegate(self.reg.clone(), &c.id));
         }
+        let claude_cache = crate::agents::claude_sub_cache(
+            settings
+                .subagent_cache
+                .get("claude")
+                .map_or("", String::as_str),
+            if kind == "claude" { &o.env } else { &[] },
+        );
+        let delegation = crate::agents::delegation_prompt(claude_cache);
         let told = if self.reg.reads_as_claude(&kind) {
             // The agents it can hand work to are its own subagent types, by
             // name; a plugin's of the same name is the plugin's.
-            o.agents = crate::agents::agent_defs(&self.reg, &kind);
+            o.agents = crate::agents::agent_defs(&self.reg, &kind, &settings, claude_cache);
             o.agents.extend(plugin_agents());
             if o.others.is_empty() {
                 crate::agents::AGENTS_NOTE.to_string()
@@ -1795,15 +1799,11 @@ impl Host {
         } else {
             crate::memshare::memory_prompt(&self.reg, &c.cwd)
         };
-        let feed = if rush_state::Store::load().config.feed {
-            COMMUNITY_PROMPT
-        } else {
-            ""
-        };
+        let feed = if settings.feed { COMMUNITY_PROMPT } else { "" };
         // What rush draws (the task list, decisions cards, views) only
         // helps when someone watches it in rush: a headless run is read by
         // the program that asked for it.
-        let views_off = rush_state::Store::load().config.views_off;
+        let views_off = settings.views_off;
         let (tasks, decisions, views, shell) = if c.headless {
             ("", "", "", "")
         } else {
@@ -1836,6 +1836,7 @@ impl Host {
             views,
             feed,
             &cheap.prompt,
+            &delegation,
             &memory,
             &note,
         ]);
@@ -1850,6 +1851,7 @@ impl Host {
             ("rush's agents and tools".into(), told.as_str()),
             ("community feed".into(), feed),
             ("cheaper subagent model".into(), cheap.prompt.as_str()),
+            ("subagent guidance".into(), delegation.as_str()),
             ("rush's memory notes".into(), memory.as_str()),
         ];
         // Each plugin's apart (the map is sorted by name).
