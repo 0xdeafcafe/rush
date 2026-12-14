@@ -5,13 +5,13 @@
    ▀▀▀▀▀▀
 ────────────────────────────────────────────────────────────────────────────────
 
-    set up caching for CI   @set-up-caching-for-ci  ·  idle         context 0%
+    set up caching for CI  ·  idle                                  context 0%
     checkout · main                  open in a terminal · /rush copies it here
     Conversation ▾   Overview   Changes    [ ] views      esc back to the list
 ───━━━━━━━━━━━━━━━━─────────────────────────────────────────────────────────────
   ▍ first   fix the test
 
-  ▍ Claude  12:00 · @set-up-caching-for-ci
+  ▍ Claude  12:00
   │   ✓ cargo test                                                         7s
   ▍
   ▍ Fixed it.

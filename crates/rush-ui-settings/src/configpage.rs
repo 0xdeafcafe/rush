@@ -533,6 +533,7 @@ fn cell_pick_lines(m: &Model, p: &CellPick, w: usize, h: usize) -> Vec<Line> {
         sp("every model", TEXT),
     ])];
     let models = cell_models(m, p);
+    let provider = reg().provider_of(&p.kind);
     for c in &models {
         let mark = if kept.is_empty() || kept.contains(&c.id) {
             sp("●", GREEN)
@@ -544,15 +545,28 @@ fn cell_pick_lines(m: &Model, p: &CellPick, w: usize, h: usize) -> Vec<Line> {
         } else {
             plain("  ")
         };
-        rows.push(line([
+        let guide = cfg
+            .model_guides
+            .get(&rush_host::agents::guide_key(reg(), &provider, &c.id));
+        let mut row = line([
             mark,
             plain(" "),
             star,
             sp(fit_str(&model_word(&p.kind, &c.id), 28), TEXT),
             plain(" "),
             sp(format!("{:<10}", tier_of(cfg, &p.kind, c).as_str()), FAINT),
-            sp(c.note.clone(), FAINT),
-        ]));
+        ]);
+        if let Some(g) = guide {
+            if !g.tags.is_empty() {
+                row.spans.push(sp(g.tags.join(", "), SUB));
+                row.spans.push(plain("  "));
+            }
+            if !g.cache.is_empty() {
+                row.spans.push(sp(format!("cache · {}  ", g.cache), DIM));
+            }
+        }
+        row.spans.push(sp(c.note.clone(), FAINT));
+        rows.push(trunc(row, w.saturating_sub(2)));
     }
     if models.is_empty() {
         rows.push(line([sp(
@@ -577,9 +591,11 @@ fn cell_pick_lines(m: &Model, p: &CellPick, w: usize, h: usize) -> Vec<Line> {
         w,
         &[
             ("↑↓", "model"),
-            ("space", "may call it or not"),
-            ("*", "starts with it"),
-            ("t", "its tier"),
+            ("space", "allow"),
+            ("*", "default"),
+            ("t", "tier"),
+            ("g", "tags"),
+            ("c", "cache notes"),
             ("esc", "done"),
         ],
     ));
@@ -648,6 +664,47 @@ fn cell_pick_key(m: &mut Model, s: &str) -> Out {
                 cfg.set_cell_models(&p.id, &p.h, ms);
             }
             super::changed(m);
+        }
+        "g" | "c" if p.cursor > 0 => {
+            let id = &models[p.cursor - 1].id;
+            let key = rush_host::agents::guide_key(reg(), &reg().provider_of(&p.kind), id);
+            let guide = config(m)
+                .model_guides
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            let tags = s == "g";
+            let (what, value) = if tags {
+                (
+                    "Tags across harnesses (comma separated)",
+                    guide.tags.join(", "),
+                )
+            } else {
+                (
+                    "Cache and wait advice (e.g. main 1h, subagents 5m)",
+                    guide.cache,
+                )
+            };
+            super::ask(
+                m,
+                what,
+                &value,
+                std::rc::Rc::new(move |m, value| {
+                    let guides = &mut config_mut(m).model_guides;
+                    let g = guides.entry(key.clone()).or_default();
+                    if tags {
+                        g.set_tags(value);
+                    } else {
+                        g.cache = one_line(value);
+                    }
+                    if g.tags.is_empty() && g.cache.is_empty() {
+                        guides.remove(&key);
+                    }
+                    super::changed(m);
+                    Out::Draw
+                }),
+            );
+            dialog_mut(m).allow_empty = true;
         }
         "t" => {
             // Its tier, for an agent that names one (top, workhorse,

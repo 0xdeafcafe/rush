@@ -84,10 +84,44 @@ fn runners_of(reg: &Registry, leader: &str, sessions: bool) -> Vec<Runner> {
             let h = reg.harness_of(&k);
             r.models.retain(|c| cfg.calls(&cell, h.as_str(), &c.id));
         }
+        // The native tools, MCP catalogue and shell instructions all take
+        // their descriptions from these choices, after the cell's filter.
+        if !cfg.model_guides.is_empty() {
+            for c in &mut r.models {
+                if let Some(g) = cfg.model_guides.get(&guide_key(reg, &prov, &c.id)) {
+                    if !g.tags.is_empty() {
+                        c.note = format!("User tags: {}", g.tags.join(", "));
+                    }
+                    if !g.cache.is_empty() {
+                        if !c.note.is_empty() {
+                            c.note = format!("{}. ", c.note.trim_end_matches('.'));
+                        }
+                        c.note += &format!("Cache and waits: {}", g.cache);
+                    }
+                }
+            }
+        }
         r.cell = cell;
         out.push(r);
     }
     out
+}
+
+/// One key across harnesses. Claude Code offers short names where Pi
+/// can list the corresponding versioned id. Keep older versions distinct.
+pub fn guide_key(reg: &Registry, provider: &str, model: &str) -> String {
+    if provider == "claude" && model.starts_with("claude-") {
+        let name = reg.model_name(provider, model);
+        if let Some(alias) = reg.choices_of(provider).and_then(|choices| {
+            choices
+                .models
+                .into_iter()
+                .find(|c| plain_model(&c.id) && reg.model_name(provider, &c.id) == name)
+        }) {
+            return format!("{provider}/{}", alias.id);
+        }
+    }
+    format!("{provider}/{model}")
 }
 
 /// Agent a as a runner: base its harness, sp the stand-in that hosts it
@@ -290,6 +324,54 @@ pub const TOOLS_NOTE: &str = "An agent or model the user names (\"have <name> do
 /// Tells a session with agent_defs how to reach them, and the rest.
 pub const AGENTS_NOTE: &str = "An agent or model the user names (\"have <name> do it\", \"use <name> for that\") is one of your subagent types, started with the Agent tool; any other, such as another provider's model (Codex's astra or sol, Kimi, GLM), is started with rush's spawn_agent tool, which finds it by its model or harness name too; never by message or from your shell. An agent the user wants as a session of its own in the list, not your subagent (\"start a new session to…\"), is started with rush's start_agent tool.";
 
+/// Claude Code's native subagents have their own cache. A child rush
+/// hosts runs a new main conversation instead. Use the hook's precedence.
+pub fn claude_sub_cache(choice: &str, env: &[String]) -> &'static str {
+    let ttl = rush_gate::host::subagent_ttl(&|key| {
+        if key == "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL" && matches!(choice, "5m" | "1h") {
+            return Some(choice.into());
+        }
+        env.iter()
+            .rev()
+            .filter_map(|e| e.split_once('='))
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+            .or_else(|| std::env::var(key).ok())
+    });
+    if ttl == rush_core::subcache::LONG {
+        "1h"
+    } else {
+        "5m"
+    }
+}
+
+/// Shared even by harnesses without native subagent tools.
+pub fn delegation_prompt(claude_cache: &str) -> String {
+    format!(
+        "When delegating, match the user's tags to the task unless they named a model. Give subagents work they can finish without waiting. Keep long waits and CI with the lead using background completion notifications. Don't spawn an agent just to wait or poll. Claude Code typically caches the main conversation for 1h and native subagents for {claude_cache}. A child hosted by rush has its own main conversation. Treat unknown cache windows as short."
+    )
+}
+
+/// Carry the user's note into the worker's own prompt as well as its
+/// description in the lead's catalogue.
+pub(crate) fn append_cache_note(
+    prompt: &mut String,
+    cfg: &Settings,
+    reg: &Registry,
+    provider: &str,
+    model: &str,
+) {
+    if !cfg.model_guides.is_empty()
+        && let Some(g) = cfg.model_guides.get(&guide_key(reg, provider, model))
+        && !g.cache.is_empty()
+    {
+        prompt.push_str(&format!(
+            " User advice for {model} on caching and waits: {}",
+            g.cache
+        ));
+    }
+}
+
 /// A subagent's that does the work itself.
 pub const WORK_PROMPT: &str = "Do the task you're given, fully and carefully, then report what you did and what you found: short, with the details the one who asked needs to carry on.";
 
@@ -378,13 +460,22 @@ pub fn picks_of(rs: &[Runner]) -> Vec<Pick> {
 /// The subagent types (--agents) a Claude Code session of kind session
 /// runs itself: its own models, by name. Every other agent is
 /// spawn_agent's.
-pub fn agent_defs(reg: &Registry, session: &str) -> BTreeMap<String, RawJson> {
+pub fn agent_defs(
+    reg: &Registry,
+    session: &str,
+    settings: &Settings,
+    cache: &str,
+) -> BTreeMap<String, RawJson> {
     let mut defs = BTreeMap::new();
     for p in picks(reg, reg.harness_of(session).as_str()) {
         if !own_def(&p, session) {
             continue;
         }
-        let v = serde_json::json!({"description": p.desc, "model": p.model, "prompt": WORK_PROMPT});
+        let mut prompt = format!(
+            "{WORK_PROMPT} Your native subagent prompt cache is typically {cache}. Hand pending checks back to the lead with their IDs unless asked to see them through."
+        );
+        append_cache_note(&mut prompt, settings, reg, &p.r.prov, &p.model);
+        let v = serde_json::json!({"description": p.desc, "model": p.model, "prompt": prompt});
         if let Ok(b) = RawJson::new(&v.to_string()) {
             defs.insert(p.name, b);
         }
@@ -655,9 +746,28 @@ mod tests {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let reg = Registry::new();
         reg.register(rush_claude::Claude::at(rush_claude::Account::home()));
-        let defs = agent_defs(&reg, "claude");
+        let defs = agent_defs(&reg, "claude", &rush_state::Store::load().config, "5m");
         let names: Vec<&str> = defs.keys().map(String::as_str).collect();
         assert_eq!(names, ["fable", "haiku", "opus", "sonnet"]);
+    }
+
+    #[test]
+    fn cache_guidance_follows_the_hook_and_explicit_settings() {
+        for (choice, env, expected) in [
+            ("", "ENABLE_PROMPT_CACHING_1H=0", "5m"),
+            ("", "ENABLE_PROMPT_CACHING_1H=1", "1h"),
+            ("5m", "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h", "5m"),
+            ("1h", "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=5m", "1h"),
+        ] {
+            let ttl = claude_sub_cache(
+                choice,
+                &["CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=".into(), env.into()],
+            );
+            assert_eq!(ttl, expected);
+            let note = delegation_prompt(ttl);
+            assert!(note.contains(&format!("native subagents for {expected}")));
+            assert!(note.contains("long waits and CI with the lead"));
+        }
     }
 
     /// GLM's Coding Plan in Claude Code runs on GLM's endpoint, which a
@@ -671,12 +781,36 @@ mod tests {
         let bin = rush_testenv::root().join("bin").join("claude");
         std::fs::write(&bin, "#!/bin/sh\necho 2.1.0\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(home.path().join("config.json"), r#"{"apiKeys":["glm"]}"#).unwrap();
+        std::fs::write(home.path().join("config.json"), r#"{"apiKeys":["glm"],"modelGuides":{"glm/glm-5.3":{"tags":["UI","3D art"],"cache":"avoid long waits"},"claude/sonnet":{"tags":["routine code"],"cache":"return CI to lead"}}}"#).unwrap();
         let reg = Registry::new();
         reg.register(rush_claude::Claude::at(rush_claude::Account::home()));
         reg.register(rush_acp::glm::Glm::new());
         rush_providers::register(&reg);
-        for leader in ["claude", "codex", "kimi"] {
+        assert_eq!(
+            guide_key(&reg, "claude", "claude-sonnet-5-5"),
+            "claude/sonnet"
+        );
+        assert_eq!(
+            guide_key(&reg, "claude", "claude-sonnet-5"),
+            "claude/claude-sonnet-5"
+        );
+        let defs = agent_defs(&reg, "claude", &rush_state::Store::load().config, "5m");
+        assert!(defs["sonnet"].get().contains("User tags: routine code"));
+        let def: serde_json::Value = serde_json::from_str(defs["sonnet"].get()).unwrap();
+        let prompt = def["prompt"].as_str().unwrap();
+        assert!(prompt.contains("typically 5m") && prompt.contains("return CI to lead"));
+        assert!(!defs["opus"].get().contains("routine code"));
+        for leader in ["claude", "codex", "kimi", "pi"] {
+            let offers = crate::native::offers(&reg, leader);
+            let description = "User tags: UI, 3D art. Cache and waits: avoid long waits";
+            let types = crate::native::others_of(&offers);
+            assert!(
+                types
+                    .iter()
+                    .any(|a| a.name == "glm" && a.description.contains(description))
+            );
+            assert!(crate::native::catalogue(&offers).contains(description));
+            assert!(agents_prompt(&reg, leader).contains("user tags: UI, 3D art"));
             let ps = picks(&reg, leader);
             let glm: Vec<(&str, &str)> = ps
                 .iter()

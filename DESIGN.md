@@ -2887,6 +2887,23 @@ Full detail is in `docs/native-agents.md`.
 
 Every other harness with MCP is told rush's `spawn_agent` is its own subagents (`OTHERS_NOTE`). Pi and Antigravity keep their shell stand-ins.
 
+**Model tags and cache advice.** In Harnesses › Config open a cell and
+select a model. `g` edits the tasks it suits, separated by commas. `c`
+edits a note about cache windows and waiting. A blank answer clears that
+field. `Config.modelGuides` stores both under provider/model, shared by
+harnesses and billing methods. A current versioned Claude id resolves to
+its matching Claude Code alias. `agents::runners_of` puts these preferences
+in the descriptions used by native tools, MCP and shell instructions.
+The caller chooses a model. Tier selection and quota checks stay the same.
+
+The host tells every session to keep long waits with the lead and use
+background completion notices. It distinguishes Claude Code's usual 1h
+main cache from its native subagent cache, using the same 5m/1h choice and
+environment precedence as the gate. A child hosted by rush has its own
+main conversation. Native Claude workers and hosted children receive
+the model's cache note too. These are planning hints. Actual cache writes
+and the keep-warm rules below still determine when rush intervenes.
+
 **Tiers.** `others::place` puts a model in a tier (top, workhorse, quick) with traits (long-context, vision, cheap) based on the words in its id. `Config.modelTiers` overrides that, and it's set in Settings › Config with `t`.
 
 **Picking a model for a tier.** A tier name, optionally followed by traits, is accepted wherever a model name is. `native::tier_pick` picks a ready model with quota, choosing the least-held provider, so parallel calls spread out. A process-wide hold list counts the calls that are running. The run's Meta gets `spawnLabel` = "top · astra", which the card, the Subagents panel and the board show.
@@ -4130,6 +4147,16 @@ is made. Everything below is in `rush_ui::frame`.
   (`testdata/wide`), and the editor's JSON problems against jsontext's.
   A link's text is clickable in the terminal through rush-draw's OSC 8
   (see Links).
+- **Provider usage and conversation density** (Rust-only). The top bar's
+  Every account segment groups readings by provider, active account
+  first and bold, using each account's first window or its cash balance.
+  Single-plan providers such as Kimi supply their own row. GLM in several
+  harnesses contributes the newest reading for its shared plan. Names
+  give way to glyphs, then a count of further providers, as space runs
+  out. The conversation title and speaker omit a handle that just repeats
+  the title. Overview still has it. Tabs lose counts before whole tabs
+  slide out of view, keeping the active tab and its underline together.
+  Chat omits the second timestamp when both bubbles share a minute.
 - **The bars** (`screens/bars`, bars.go, bars_quiet.go, usagebar.go,
   header_context.go). The top bar is the frame's `top_bar`: its lines
   down the header's right a row each (`top::top_rights`; the plan alone

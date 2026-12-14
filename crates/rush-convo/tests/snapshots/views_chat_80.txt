@@ -23,4 +23,4 @@ t1            | ╰ Claude · 00:17 · 10 steps  2 files ───────�
               | │ you.                                         │
               | │                                              │
               | │ ? 1 decision for you: Read from the end      │
-t2            | ╰ Claude · 00:26 · 1 step ─────────────────────╯
+t2            | ╰ Claude · 1 step ─────────────────────────────╯

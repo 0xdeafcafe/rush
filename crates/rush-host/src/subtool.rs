@@ -392,6 +392,13 @@ impl SubAgents {
             cfg.meta.insert("startedFrom".into(), self.parent.clone());
         } else {
             cfg.meta.insert("spawnedBy".into(), self.parent.clone());
+            crate::agents::append_cache_note(
+                &mut cfg.system_prompt,
+                &st,
+                &self.reg,
+                &p.r.prov,
+                &cfg.model,
+            );
         }
         if migrated(&parent.kind).as_str() == p.r.k {
             cfg.permission_mode = or(&info.permission_mode, &cfg.permission_mode); // it works for its parent, with its trust
