@@ -348,7 +348,12 @@ fn go_quote(s: &str) -> String {
 
 /// Keeps v as the session's view of its name, in place of any before it,
 /// checked and cut to size.
-pub fn save_view(id: &str, mut v: View) -> Result<(), String> {
+pub fn save_view(id: &str, v: View) -> Result<(), String> {
+    save(id, v, Time::now())
+}
+
+/// save_view, the view stamped as set at updated.
+fn save(id: &str, mut v: View, updated: Time) -> Result<(), String> {
     if !name_ok(&v.name) {
         return Err(
             "a view's name is lowercase letters, digits and dashes, up to 64: like prs or tests"
@@ -385,7 +390,7 @@ pub fn save_view(id: &str, mut v: View) -> Result<(), String> {
         yours = was.yours;
     }
     v.yours = keep_yours(&mut v, yours);
-    v.updated = Time::now();
+    v.updated = updated;
     v.gone = Time::default();
     v.greyed.clear(); // set again: live
     v.grey_turns = 0;
@@ -683,7 +688,10 @@ pub fn bring_back(id: &str, file: &str) -> Result<(), String> {
     let mut v: View = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
     drop_view(id, &v.name)?;
     v.pinned = true;
-    save_view(id, v)?;
+    // As old as the agent left it: bringing one back from a session
+    // stopped weeks ago doesn't make what it says news (Rust-only).
+    let updated = v.updated;
+    save(id, v, updated)?;
     std::fs::remove_file(&from).map_err(|e| e.to_string())
 }
 
@@ -998,6 +1006,7 @@ mod tests {
         bring_back("s1", &past[0].file).unwrap();
         let (vs, _) = super::views("s1");
         assert!(vs.len() == 1 && vs[0].pinned);
+        assert_eq!(vs[0].updated, ov.updated, "brought back, as old as it was");
         assert!(super::past_views("s1").is_empty());
         let later = crate::viewstale::Turn {
             start: Time::now().to_ms() + 1000,
