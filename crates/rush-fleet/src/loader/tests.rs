@@ -1448,6 +1448,14 @@ fn hosted_spawns() {
         "a done spawn's limit: {:?}",
         got[0].job
     );
+    // Nor is it at work: no tile, its parent not busy with it, however
+    // long ago it stopped.
+    assert!(
+        got[0].subagents.is_empty() && got[0].subs.direct == 0 && !got[0].busy(),
+        "a done spawn's limit holds a tile: {:?} {:?}",
+        got[0].subagents,
+        got[0].subs
+    );
     let mut asleep = p2.clone();
     asleep.job.state = State::Blocked;
     assert!(
