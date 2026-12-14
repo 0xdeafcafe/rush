@@ -414,7 +414,7 @@ pub fn wait_started(id: &str, wait: Duration) -> Start {
             Ok(i) => i,
             Err(e) => return Start::Failed(format!("left no info: {e}")),
         };
-        let alive = info.host_pid > 0 && crate::alive(info.host_pid);
+        let alive = info.host_pid > 0 && crate::host_alive(info.host_pid);
         let s = start_of(&info, alive);
         if s != Start::Waiting {
             return s;
@@ -670,7 +670,7 @@ pub fn recover(id: &str) -> Option<Phase> {
         Start::Failed("wasn't started before its predecessor's host went".into())
     } else {
         match read_info(&j.to) {
-            Ok(i) => start_of(&i, i.host_pid > 0 && crate::alive(i.host_pid)),
+            Ok(i) => start_of(&i, i.host_pid > 0 && crate::host_alive(i.host_pid)),
             Err(_) => Start::Failed("wasn't started before its predecessor's host went".into()),
         }
     };

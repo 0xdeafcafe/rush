@@ -113,6 +113,13 @@ pub fn alive(pid: i64) -> bool {
     ok && !rush_sys::proc::zombie(pid as i32)
 }
 
+/// Whether a session's host (its info's hostPid) still runs it: [`alive`],
+/// and still a rush process, not one the system gave its pid to since
+/// (rush_sys::proc::rush_alive). Rust-only.
+pub fn host_alive(pid: i64) -> bool {
+    pid > 0 && pid <= i32::MAX as i64 && rush_sys::proc::rush_alive(pid as i32)
+}
+
 // Every test runs in a throwaway home (rush-testenv).
 #[cfg(test)]
 rush_testenv::sandboxed!();

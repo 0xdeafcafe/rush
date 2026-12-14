@@ -152,7 +152,7 @@ impl Server {
                         .list()
                         .into_iter()
                         .map(|info| {
-                            let alive = rush_host::alive(info.host_pid);
+                            let alive = rush_host::host_alive(info.host_pid);
                             Session { info, alive }
                         })
                         .collect();

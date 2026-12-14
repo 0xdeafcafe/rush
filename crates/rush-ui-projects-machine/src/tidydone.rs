@@ -134,7 +134,9 @@ pub fn host_running(id: &str, pid: i32) -> bool {
     match rush_host::read_info(id) {
         // A host publishes "stopped" just before it exits: its process
         // has to be gone too.
-        Ok(i) => i.lost || !(i.sleeping || i.state == "stopped" && !rush_host::alive(i.host_pid)),
+        Ok(i) => {
+            i.lost || !(i.sleeping || i.state == "stopped" && !rush_host::host_alive(i.host_pid))
+        }
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
