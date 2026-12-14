@@ -662,9 +662,9 @@ fn working_time_requires_a_known_start() {
     }
 }
 
-/// The name, then its @handle, then its state (mention.go:47 nameHandle).
+/// Overview keeps the handle. The title row skips an echo of the name.
 #[test]
-fn the_handle_after_the_name() {
+fn the_handle_does_not_repeat_the_name() {
     let mut m = opened("default");
     let rows: Vec<String> = m.frame().iter().map(|l| l.plain()).collect();
     let top = m.session.as_ref().unwrap().top;
@@ -674,7 +674,7 @@ fn the_handle_after_the_name() {
     let h = super::agent::name_handle(&a).text;
     assert!(h.starts_with('@'), "{h:?}");
     assert!(
-        name.contains(&format!("tidy the parser   {h}  ·  idle")),
+        name.contains("tidy the parser  ·  idle") && !name.contains(h.as_str()),
         "{name:?}"
     );
 }
@@ -840,5 +840,49 @@ fn the_header_segments_are_a_click_away() {
             m.sheet.is_some() || m.flash.is_some(),
             "w {w}: nothing came of it"
         );
+    }
+}
+
+#[test]
+fn every_account_groups_the_provider_and_includes_single_plans() {
+    use crate::accounts::AcctRow;
+    let mut m = model(140);
+    m.reg = Registry::new();
+    let row = |kind: &str, id: &str, percent: f64| {
+        let mut r = AcctRow {
+            kind: kind.into(),
+            head: id.is_empty(),
+            current: id == "main",
+            ..Default::default()
+        };
+        r.acct.id = id.into();
+        r.q.windows.push(Window {
+            percent,
+            ..Default::default()
+        });
+        r
+    };
+    let mut rows = [
+        row("claude", "", 40.0),
+        row("claude", "other", 35.0),
+        row("claude", "main", 40.0),
+        row("claude", "third", 20.0),
+        row("claude", "fourth", 15.0),
+        row("codex", "main", 70.0),
+        row("glm", "", 85.0),
+        row("glm", "", 86.0),
+        row("kimi", "", 99.0),
+    ];
+    rows[7].q.fetched_at = NOW;
+    rows[8].q.windows[0].resets_at = NOW - 100;
+    let render = |room| top::provider_usage(&m, &rows, NOW, room);
+    assert_eq!(
+        render(120).plain(),
+        "claude 40% 35% 20% 15%  codex 70%  glm 86%  kimi 0%"
+    );
+    assert_eq!(render(45).plain(), "✻ 40% 35% 20% 15%  ◎ 70%  ▲ 86%  ◐ 0%");
+    assert_eq!(render(22).plain(), "✻ 40% 35% 20% 15%  +3");
+    for room in 0..120 {
+        assert!(render(room).width() <= room, "{room}");
     }
 }

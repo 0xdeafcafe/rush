@@ -160,6 +160,8 @@ pub struct Dialog {
     /// What's typed is shown as dots: a key.
     pub secret: bool,
     pub on_answer: Option<Answer>,
+    /// Enter on a blank value removes a saved setting when opted in.
+    pub allow_empty: bool,
     /// Keys' context, practice and pointer.
     pub keys: keys::KeysDialog,
     /// The line of Providers' list shown beside it; inside is whether
@@ -444,6 +446,7 @@ pub fn ask(m: &mut Model, what: &str, prefill: &str, answer: Answer) {
     d.asking = what.to_string();
     d.input = prefill.chars().collect();
     d.on_answer = Some(answer);
+    d.allow_empty = false;
     d.secret = false;
 }
 
@@ -516,7 +519,7 @@ pub fn dialog_key(m: &mut Model, k: &Press) -> Out {
                 d.asking.clear();
                 d.input.clear();
                 if let Some(f) = f
-                    && !v.is_empty()
+                    && (d.allow_empty || !v.is_empty())
                 {
                     return f(m, &v).or_idle();
                 }

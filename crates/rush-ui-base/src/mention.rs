@@ -66,6 +66,17 @@ pub fn drawn_handle(a: &Agent) -> String {
     trim(&format!("@{}", mention_name(a, host_id(a))))
 }
 
+/// Only repeat the handle beside a title or in its conversation when
+/// it adds information, such as the suffix distinguishing two sessions.
+pub fn distinct_handle(a: &Agent) -> String {
+    let name = mention_name(a, host_id(a));
+    if name == kebab(&a.display_name) {
+        String::new()
+    } else {
+        trim(&format!("@{name}"))
+    }
+}
+
 /// Whether tag (with or without its @, any case) names agent a: its
 /// handle, its title kebab-cased, a kept @{id}, the animal handle rush
 /// used to give it, or the start of its handle when no other session's

@@ -1043,7 +1043,12 @@ impl<'a> Drawer<'a> {
                     foot.push(dim(&format!(" {s}")));
                 }
             } else if t.end != 0 {
-                foot.push(dim(&format!(" · {}", clock(t.end, self.o.offset(t.end)))));
+                // A quick reply often repeats the time on your bubble.
+                // Keep the end time when it differs or yours had no clock.
+                let same_minute = t.start > 0 && t.start / 60_000 == t.end / 60_000;
+                if !same_minute || !Self::yours(t) || t.command.contains('\n') {
+                    foot.push(dim(&format!(" · {}", clock(t.end, self.o.offset(t.end)))));
+                }
             }
             if t.stopped {
                 foot.push(faint(" · "));
