@@ -779,7 +779,7 @@ fn stop_host(c: &Client, id: &str) {
     }
     let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end {
-        if !rush_host::alive(info.host_pid) {
+        if !rush_host::host_alive(info.host_pid) {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));

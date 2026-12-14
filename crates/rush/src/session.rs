@@ -23,7 +23,7 @@ use rush_core::adapter::Registry;
 use rush_core::event::Event;
 use rush_host::client::{Client, ClientError, await_line, ensure, read_info, resting};
 use rush_host::events::log_event;
-use rush_host::{Config, Info, Line, alive};
+use rush_host::{Config, Info, Line, host_alive};
 use rush_remote::{Session as View, StartRequest};
 use serde_json::{Map, Value, json};
 
@@ -98,7 +98,7 @@ impl Env {
         Env {
             reg: reg.clone(),
             spawn: |_, cfg| rush_host::spawn(cfg).map_err(|e| e.to_string()),
-            alive: |i| alive(i.host_pid),
+            alive: |i| host_alive(i.host_pid),
             load: crate::monitor::load_agents,
         }
     }
@@ -1117,7 +1117,7 @@ fn send_once(
     let was = read_info(id);
     let resumed = was
         .as_ref()
-        .map_or(true, |i| i.sleeping || !alive(i.host_pid));
+        .map_or(true, |i| i.sleeping || !host_alive(i.host_pid));
     // A wake is the cause of the host's start and of the message's
     // delivery; without one they come of what ran this.
     let woke = rush_events::id();

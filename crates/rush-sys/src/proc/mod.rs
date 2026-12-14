@@ -302,6 +302,26 @@ pub fn zombie(pid: Pid) -> bool {
     os::zombie(pid)
 }
 
+/// Whether pid still stands for a rush process: a session's host, or the
+/// stand-in for one. kill(pid, 0) alone takes a pid the system gave
+/// again, weeks after its host ended, for the host: another user's
+/// (EPERM; a host is always ours) or ours under another program's name
+/// (a session from November listed as running, its hostPid now the
+/// Dock's or a browser helper's). A zombie isn't running either. One
+/// whose name can't be read is taken at kill's word (Rust-only).
+pub fn rush_alive(pid: Pid) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    if pid == std::process::id() as Pid {
+        return true;
+    }
+    if kill(pid, 0).is_err() || zombie(pid) {
+        return false;
+    }
+    comm(pid).is_none_or(|c| c.to_ascii_lowercase().contains("rush"))
+}
+
 /// When pid started; None when it isn't running.
 pub fn started(pid: Pid) -> Option<SystemTime> {
     os::started(pid)

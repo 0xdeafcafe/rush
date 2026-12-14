@@ -405,7 +405,7 @@ impl Server {
             .iter()
             .map(|info| {
                 let info = Info::clone(info);
-                let alive = rush_host::alive(info.host_pid);
+                let alive = rush_host::host_alive(info.host_pid);
                 Session { info, alive }
             })
             .collect()
@@ -467,7 +467,7 @@ impl Server {
             // It's rush's now.
             crate::others::forget();
         }
-        let alive = rush_host::alive(info.host_pid);
+        let alive = rush_host::host_alive(info.host_pid);
         write_json(&Session { info, alive })
     }
 
@@ -518,7 +518,9 @@ impl Server {
         let info = rush_host::read_info(id);
         let mut woke = false;
         let mut err: Option<String> = None;
-        let running = info.as_ref().is_ok_and(|i| rush_host::alive(i.host_pid));
+        let running = info
+            .as_ref()
+            .is_ok_and(|i| rush_host::host_alive(i.host_pid));
         if o.op == "send" && !running {
             woke = true;
             err = rush_host::ensure(id, "").err().map(|e| e.to_string());
@@ -767,7 +769,7 @@ impl Server {
                             return;
                         }
                     };
-                    if rush_host::alive(info.host_pid) {
+                    if rush_host::host_alive(info.host_pid) {
                         if let Ok(c) = rush_host::Client::dial(&id) {
                             let mut replay = Replay::begin(w, resume, &after, tail);
                             if !info.replay_from.is_zero() {
@@ -854,7 +856,7 @@ impl Server {
         let mut page = BrowserPage::default();
         let mut hash = Sha256::new();
         let mut found = false;
-        let live = rush_host::alive(info.host_pid);
+        let live = rush_host::host_alive(info.host_pid);
         if !live || !info.replay_from.is_zero() {
             let before = if live {
                 info.replay_from

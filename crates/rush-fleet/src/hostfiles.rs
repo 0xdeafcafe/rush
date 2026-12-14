@@ -174,13 +174,8 @@ fn mid_turn(i: &HostInfo) -> bool {
 /// Whether a host's process lives: one rush started before a #reload
 /// exec'd it lingers as a zombie once it ends.
 fn alive(pid: i32) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    // SAFETY: kill with signal 0 only asks.
-    let r = unsafe { libc::kill(pid, 0) };
-    let ok = r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-    ok && !rush_sys::proc::zombie(pid)
+    // A host's pid the system gave another program since isn't its host.
+    rush_sys::proc::rush_alive(pid)
 }
 
 fn time(s: &Option<String>) -> Ms {

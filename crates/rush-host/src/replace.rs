@@ -84,7 +84,7 @@ fn gone(info: &Info) -> bool {
     if info.host_pid == std::process::id() as i64 {
         return Client::dial(&info.id).map(|c| c.close()).is_err();
     }
-    !crate::alive(info.host_pid)
+    !crate::host_alive(info.host_pid)
 }
 
 /// Replaces a busy host from before homes once its turn is done, unless
@@ -94,7 +94,7 @@ pub fn replace_when_idle(id: &str, every: Duration, spawn: Spawn) {
     loop {
         std::thread::sleep(every);
         let Ok(info) = read_info(id) else { return };
-        if info.state == "stopped" || !crate::alive(info.host_pid) {
+        if info.state == "stopped" || !crate::host_alive(info.host_pid) {
             return;
         }
         if !busy(&info) {

@@ -663,7 +663,7 @@ fn wait_once(
         let t = if t.is_empty() { "(it said nothing)" } else { t };
         return (Some(Ok(format!("{name} finished:\n\n{t}"))), true);
     }
-    if !info.sleeping && info.host_pid > 0 && !crate::alive(info.host_pid) {
+    if !info.sleeping && info.host_pid > 0 && !crate::host_alive(info.host_pid) {
         let why = if info.error.is_empty() {
             "its host went away"
         } else {

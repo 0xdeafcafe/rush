@@ -153,16 +153,10 @@ impl Info {
     }
 }
 
-/// Whether process pid is there (signal 0), even if it isn't ours.
+/// Whether a host's pid runs it: not another user's process, nor a
+/// program the system gave the pid to since.
 pub fn alive(pid: i64) -> bool {
-    if pid <= 0 || pid > i32::MAX as i64 {
-        return false;
-    }
-    // SAFETY: signal 0 only asks whether the process exists.
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    pid > 0 && pid <= i32::MAX as i64 && rush_sys::proc::rush_alive(pid as i32)
 }
 
 /// One thing a host said, as plugind follows it.

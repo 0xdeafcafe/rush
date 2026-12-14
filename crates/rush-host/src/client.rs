@@ -90,7 +90,7 @@ impl Config {
 /// host did, as a host writes its info once it runs. Either is a host
 /// gone with the restart.
 pub fn running(info: &Info) -> bool {
-    if info.host_pid == std::process::id() as i64 || !crate::alive(info.host_pid) {
+    if info.host_pid == std::process::id() as i64 || !crate::host_alive(info.host_pid) {
         return false;
     }
     // Linux counts a start in hundredths from a boot time in whole seconds.
@@ -308,7 +308,7 @@ pub fn last_line(s: &str) -> &str {
 /// reported stopped, unless it deliberately went to sleep.
 pub fn read_info(id: &str) -> std::io::Result<Info> {
     let mut info = read_info_file(id)?;
-    if !crate::alive(info.host_pid) {
+    if !crate::host_alive(info.host_pid) {
         crate::revive::lose(&mut info);
     }
     Ok(info)
@@ -525,7 +525,7 @@ impl Lister {
             };
             let Some(info) = c.info.clone() else { continue };
             // A lost one wasn't stopped when it was lost.
-            let dead = (c.lost || info.state != "stopped") && !crate::alive(info.host_pid);
+            let dead = (c.lost || info.state != "stopped") && !crate::host_alive(info.host_pid);
             if c.lost && !dead {
                 c.info = read_kept(id, awake); // its host is back: as it is
                 c.lost = false;
@@ -824,7 +824,7 @@ fn sweep_over(
         if i.state == "stopped" || i.sleeping || !i.stale(installed) {
             continue;
         }
-        if alive && !crate::alive(i.host_pid) {
+        if alive && !crate::host_alive(i.host_pid) {
             continue; // lost: listed again, it's stopped (revive::lose)
         }
         let cfg = read_config(&i.id);
@@ -1376,7 +1376,7 @@ pub(crate) fn ensure_with(id: &str, prompt: &str, cause: &str) -> Result<()> {
     if let Ok(info) = read_info_file(id)
         && info.is_remote()
     {
-        if crate::alive(info.host_pid) {
+        if crate::host_alive(info.host_pid) {
             return Ok(()); // the machine it's on wakes it, on a send
         }
         return Err(format!(
@@ -1396,7 +1396,7 @@ pub(crate) fn ensure_with(id: &str, prompt: &str, cause: &str) -> Result<()> {
     let w = rush_sys::fswait::Watcher::new();
     w.watch(&[dir(id)]);
     while let Ok(info) = read_info(id) {
-        if !crate::alive(info.host_pid) {
+        if !crate::host_alive(info.host_pid) {
             break;
         }
         if !info.sleeping && UnixStream::connect(sock_path(id)).is_ok() {

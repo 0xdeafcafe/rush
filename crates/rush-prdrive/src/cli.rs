@@ -116,13 +116,8 @@ pub fn last_turn_from_info(id: &str) -> Time {
 
 /// Whether the host process pid runs: Go's host.alive.
 fn host_alive(pid: i64) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    // SAFETY: signal 0 only asks whether the process is there.
-    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    let ok = r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-    ok && !rush_sys::proc::zombie(pid as _)
+    // A pid the system gave another program since isn't the host's.
+    pid > 0 && pid <= i32::MAX as i64 && rush_sys::proc::rush_alive(pid as i32)
 }
 
 /// Starts a follower for an entry: whether it started one.

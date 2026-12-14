@@ -100,7 +100,7 @@ pub fn tell(id: &str, sub: &str, text: &str) -> Result<(), String> {
 /// host runs and its agent takes the inbox.
 pub fn notice(id: &str, text: &str) -> Result<(), String> {
     let info = crate::client::read_info(id).map_err(|e| e.to_string())?;
-    if !info.inbox || !crate::alive(info.host_pid) {
+    if !info.inbox || !crate::host_alive(info.host_pid) {
         return Ok(());
     }
     tell(id, MAIN_NOTICE, text)
@@ -108,7 +108,7 @@ pub fn notice(id: &str, text: &str) -> Result<(), String> {
 
 /// Whether session id's host runs.
 pub fn session_alive(id: &str) -> bool {
-    crate::client::read_info(id).is_ok_and(|i| crate::alive(i.host_pid))
+    crate::client::read_info(id).is_ok_and(|i| crate::host_alive(i.host_pid))
 }
 
 /// What waits in dir's file name, taken by renaming, so two calls at once

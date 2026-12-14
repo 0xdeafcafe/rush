@@ -330,3 +330,26 @@ fn cwd_is_where_a_process_works() {
     assert_eq!(cwd(pid), None, "a process reaped");
     assert_eq!(cwd(0), None);
 }
+
+// A host's pid stands for it while a rush process of ours runs there: not
+// once the system gave it to another program, ours (a sleep) or another
+// user's (init), nor a zombie, nor no pid at all.
+#[test]
+fn rush_alive_is_a_rush_process_of_ours() {
+    let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut done = Command::new("true").spawn().unwrap();
+    wait_exited_unreaped(done.id() as Pid);
+    let cases: [(&str, Pid, bool); 5] = [
+        ("this rush process", std::process::id() as Pid, true),
+        ("another program of ours", other.id() as Pid, false),
+        ("another user's (init)", 1, false),
+        ("a zombie", done.id() as Pid, false),
+        ("no pid", 0, false),
+    ];
+    for (what, pid, want) in cases {
+        assert_eq!(rush_alive(pid), want, "{what} (pid {pid})");
+    }
+    let _ = other.kill();
+    let _ = other.wait();
+    let _ = done.wait();
+}

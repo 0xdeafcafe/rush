@@ -149,17 +149,10 @@ impl FileHost {
     }
 }
 
-/// Whether pid is a running process: a zombie isn't.
+/// Whether a host's pid runs it: a zombie doesn't, nor a program the
+/// system gave the pid to since.
 pub fn alive(pid: i32) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    let ok = match rush_sys::proc::kill(pid, 0) {
-        Ok(()) => true,
-        Err(rush_sys::proc::KillError::Os(e)) => e == libc::EPERM,
-        Err(_) => false,
-    };
-    ok && !rush_sys::proc::zombie(pid)
+    rush_sys::proc::rush_alive(pid)
 }
 
 impl Host for FileHost {
