@@ -1442,19 +1442,33 @@ fn hosted_spawns() {
     k.job.needs = "continue when the limit resets?".into();
     let mut live = p2.clone();
     live.pid = 40;
-    let got = l.fold_spawns(Some(&empty), vec![live, k], Vec::new(), &mut HashSet::new());
+    let got = l.fold_spawns(
+        Some(&empty),
+        vec![live.clone(), k.clone()],
+        Vec::new(),
+        &mut HashSet::new(),
+    );
     assert!(
         got[0].job.state != State::Blocked && !got[0].needs_you(),
         "a done spawn's limit: {:?}",
         got[0].job
     );
-    // Nor is it at work: no tile, its parent not busy with it, however
-    // long ago it stopped.
+    // Nor is it at work: its tile only says it ended, its parent isn't
+    // busy with it, and weeks on it has no tile at all.
     assert!(
-        got[0].subagents.is_empty() && got[0].subs.direct == 0 && !got[0].busy(),
-        "a done spawn's limit holds a tile: {:?} {:?}",
+        got[0].subagents.iter().all(|t| t.ended == "done")
+            && got[0].subs.direct == 0
+            && !got[0].busy(),
+        "a done spawn's limit works: {:?} {:?}",
         got[0].subagents,
         got[0].subs
+    );
+    k.job.updated_at = now() - 21 * 24 * HOUR;
+    let got = l.fold_spawns(Some(&empty), vec![live, k], Vec::new(), &mut HashSet::new());
+    assert!(
+        got[0].subagents.is_empty() && !got[0].busy(),
+        "a spawn stopped weeks ago holds a tile: {:?}",
+        got[0].subagents
     );
     let mut asleep = p2.clone();
     asleep.job.state = State::Blocked;
