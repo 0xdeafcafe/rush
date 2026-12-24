@@ -280,6 +280,24 @@ fn own_traffic_stays_off_the_tap() {
     }
     assert!(relay_only(br#"{"type":"stream_event","event":{}}"#));
     assert!(!relay_only(br#"{"type":"assistant"}"#));
+    // Tool results are only relayed, but for a subagent's: the host
+    // follows which calls it waits on.
+    for (line, want) in [
+        (
+            r#"{"type":"user","message":{"content":[]},"parent_tool_use_id":null}"#,
+            true,
+        ),
+        (
+            r#"{"type":"user","message":{"content":[]},"parent_tool_use_id":"toolu_1"}"#,
+            false,
+        ),
+        (
+            r#"{"type":"user","message":{"content":"\"parent_tool_use_id\":\"toolu_1\""},"parent_tool_use_id":null}"#,
+            true,
+        ),
+    ] {
+        assert_eq!(relay_only(line.as_bytes()), want, "{line}");
+    }
 }
 
 #[test]

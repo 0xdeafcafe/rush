@@ -2798,10 +2798,10 @@ binary (the stream-json control protocol and the hooks):
 
 The rule is `rush_core::subkeep::decide`, beside `cachekeep::decide`: a
 step-in goes when the subagent's cache has under a minute left (`LEAD`),
-it waits on calls its agent can move (all of them), its context is at
-least 20k tokens, and its step-ins stay under half a rewrite (5 for a
-5-minute cache, 9 for an hour's): the same two numbers as the idle
-sessions' (Usage › Prompt cache's smallest worth keeping
+it waits on a call its agent can move, its context is at least 20k
+tokens, and its step-ins in a row (a request that needed none starts the
+count over) stay under half a rewrite (5 for a 5-minute cache, 9 for an
+hour's): the same two numbers as the idle sessions' (Usage › Prompt cache's smallest worth keeping
 and most refreshes per wait; `decide` takes `cachekeep::Settings`) and under the rewrite counting each
 one's ~1,000 tokens beside its read (the call's new result, and the few
 words the subagent says before it checks back). A cache already lapsed,
@@ -2815,16 +2815,53 @@ The host follows each subagent from its agent's own events
 it as their parent, so it knows when its last request was, how long its
 cache lives (by what that request wrote, as for the main conversation),
 its context, the calls it waits on, and which of those its agent has
-made a foreground task of (`TaskStarted`, not in the background). A
-timer goes a minute before the soonest cache of a subagent waiting on a
-call lapses; the look runs on a thread of its own, and the moves go
-through the Conn's `SubagentKeeper` (`Feature::SubagentKeepWarm`, Claude
+made a foreground task of (`TaskStarted`, not in the background).
+
+What Claude Code 2.1.328 sends, and how each is read:
+
+- A host reads its agent `lightly` (`StartOptions`): the main
+  conversation's tool results are relayed unread. A subagent's are read
+  (conn.rs `relay_only`), as only they say a call has returned. While
+  they were skipped too, every call stayed open for the subagent's life
+  and held all its moves. 4 hours of one session's events replayed: 645
+  calls open at the end and nothing moved without the results, 6 open and
+  every long shell call moved with them.
+- Each block of a request is a message of its own, under the request's
+  id. The first of a new id starts the cache's life over, and closes
+  every call before it: a request is made only once they have returned. A
+  call whose result never came (a reply dropped and asked for again)
+  can't stay open.
+- In Code Mode a subagent's own calls are REPL and Poll. A script's shell
+  command is known by its `task_started` alone, whose `tool_use_id`
+  (`repl_…`) no message has named, and whose `parent_task_id` is the
+  subagent's own id. Claude's `Neutral` ties that id to the call that
+  started the subagent by its messages' `agent_id`
+  (`TaskStarted.subagent`). Moving the task gives the script, and then the
+  subagent, its turn back. Only commands started since the REPL call it
+  waits on are its.
+- The message with a script's call comes once that call has ended, model
+  `<synthetic>`, no usage. It is no request, and leaves the cache's life
+  and the context as they were.
+- A subagent woken by a message runs as a new task under that message's
+  call, but its messages keep the call that first started it. It ends by
+  its task's id.
+- Of two shell commands made at once the second may wait for the first,
+  and is no task until it runs. The first is moved, and the second as
+  soon as it's a task: one step-in. Another kind of call made before the
+  one that can move runs beside it and holds the turn, so nothing is
+  moved ("another call it waits on can't be moved to the background").
+
+A timer goes a minute before the soonest cache of a subagent waiting on a
+call lapses, and again as it lapses where nothing could be done; the look
+runs on a thread of its own, and the moves go through the Conn's `SubagentKeeper` (`Feature::SubagentKeepWarm`, Claude
 Code's "by moving its long shell call to the background") off the
 host's lock. Each move is a `subagent-cache-kept` event (agent, calls,
 command, context, ttl, sinceRequest, steps, costUsd the extra request,
 savesUsd the lapse), a move that found nothing `subagent-cache-keep-
-failed`, and a cache let go where rush looked `subagent-cache-let` with
-why, once a stretch. Its row in the dock says `‹ moved to background to
+failed` (not tried again), and a cache that did lapse with the subagent
+still waiting `subagent-cache-let` with why, once a request. A call back
+in time is no lapse: Code Mode's Poll returns by itself at about 4m30s.
+Its row in the dock says `‹ moved to background to
 keep its cache` (the host's `subKept`, by the subagent's call, until it
 ends). It's on with Usage › Prompt cache's "Keep waiting subagents'
 cache", its own switch apart from the idle sessions' (`cacheKeep.subagents`,

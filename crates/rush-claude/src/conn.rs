@@ -480,10 +480,19 @@ impl Orphans for Claude {
 }
 
 /// Output a caller that has the lines passes on without reading: streamed
-/// deltas and tool results (user messages). They are most of what Claude
-/// Code writes, and the biggest lines.
+/// deltas and the main conversation's tool results (user messages). They
+/// are most of what Claude Code writes, and the biggest lines. A
+/// subagent's results are read: they say which calls it still waits on,
+/// which the host follows to keep its cache.
 fn relay_only(l: &[u8]) -> bool {
-    l.starts_with(br#"{"type":"stream_event""#) || l.starts_with(br#"{"type":"user""#)
+    l.starts_with(br#"{"type":"stream_event""#)
+        || (l.starts_with(br#"{"type":"user""#) && !of_subagent(l))
+}
+
+/// Whether a message's line names the call of the subagent it's from. A
+/// string's quotes are escaped, so no text of a result reads as this key.
+fn of_subagent(l: &[u8]) -> bool {
+    memchr::memmem::find(l, br#""parent_tool_use_id":""#).is_some()
 }
 
 /// The server a tool of Claude Code's name is one of rush's, and the

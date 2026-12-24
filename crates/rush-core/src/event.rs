@@ -449,6 +449,12 @@ pub struct TaskStarted {
     /// A subagent's type.
     pub agent: String,
     pub background: bool,
+    /// The subagent it runs for, or is, by the call that first started it
+    /// (its messages' parent): one woken by a message runs as a new task,
+    /// under that message's call. Empty for the main conversation's, for a
+    /// subagent just started, and where the agent doesn't say.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subagent: String,
 }
 
 /// What changed about a task. status is set when it ends (completed,

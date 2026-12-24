@@ -224,6 +224,10 @@ pub struct TaskStarted {
     pub workflow: String,
     #[serde(rename = "is_backgrounded", deserialize_with = "nd")]
     pub backgrounded: bool,
+    /// The task of the subagent it runs for: empty for the main
+    /// conversation's.
+    #[serde(deserialize_with = "nd")]
+    pub parent_task_id: String,
 }
 
 /// What changed about a task: status when it ends (completed, failed,
@@ -360,6 +364,8 @@ struct Envelope<'a> {
     subtype: Str<'a>,
     #[serde(borrow)]
     parent_tool_use_id: Str<'a>,
+    #[serde(borrow)]
+    agent_id: Str<'a>,
     #[serde(borrow)]
     request_id: Str<'a>,
     #[serde(borrow)]
@@ -695,6 +701,7 @@ fn decode_envelope_message(e: &Envelope) -> Result<Event, DecodeError> {
     decode_message_parts(&e.typ, e.message, e.tool_use_result)
         .map(|mut m| {
             m.parent_tool_use_id = e.parent_tool_use_id.to_string();
+            m.agent_id = e.agent_id.to_string();
             Event::Message(m)
         })
         .ok_or_else(|| DecodeError("not a message".into()))

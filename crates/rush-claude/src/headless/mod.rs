@@ -63,8 +63,8 @@ pub struct Options {
     /// When set, sees every output line before it is decoded.
     pub tap: Option<Tap>,
     /// When set, says which lines not to decode at all: they reach tap and
-    /// nothing else. A host that only relays streamed deltas and tool
-    /// results needn't pay to take them apart.
+    /// nothing else. A host that only relays streamed deltas and the main
+    /// conversation's tool results needn't pay to take them apart.
     pub skip: Option<Skip>,
     /// Added to the account's environment.
     pub env: Vec<String>,

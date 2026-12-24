@@ -77,6 +77,8 @@ pub struct Message {
     pub model: String,
     /// Set when a subagent wrote it.
     pub parent_tool_use_id: String,
+    /// That subagent's own id.
+    pub agent_id: String,
     pub blocks: Vec<Block>,
     pub usage: Option<Usage>,
     /// The agent's structured account of a tool run (an Edit's patch, a

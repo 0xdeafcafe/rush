@@ -116,6 +116,12 @@ impl Neutral {
                 vec![Event::TurnEnd(end)]
             }
             h::Event::TaskStarted(e) => vec![Event::TaskStarted(event::TaskStarted {
+                subagent: self
+                    .subagents
+                    .get(&e.parent_task_id)
+                    .or_else(|| self.subagents.get(&e.id))
+                    .cloned()
+                    .unwrap_or_default(),
                 id: e.id,
                 call_id: e.tool_use_id,
                 kind: task_kind(&e.kind),
@@ -862,6 +868,46 @@ mod tests {
             if want == 2 {
                 assert!(matches!(&evs[1], Event::Billing(b) if b.billing == Billing::Metered));
             }
+        }
+    }
+
+    /// A subagent's task names it by its own id, which only its messages
+    /// tie to the call that started it. One woken by a message has a new
+    /// task, under that message's call.
+    #[test]
+    fn a_subagents_tasks() {
+        let mut n = Neutral::new();
+        let mut started = |line: &str| {
+            let ev = h::decode(line.as_bytes()).unwrap();
+            match n.event(ev, 0).remove(0) {
+                Event::TaskStarted(t) => t.subagent,
+                _ => String::new(),
+            }
+        };
+        let cases = [
+            (
+                r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_1","task_type":"local_agent"}"#,
+                "",
+            ),
+            (
+                r#"{"type":"assistant","message":{"id":"m1","role":"assistant","content":[]},"parent_tool_use_id":"toolu_1","agent_id":"a1"}"#,
+                "",
+            ),
+            (
+                r#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"repl_1","task_type":"local_bash","is_backgrounded":false,"parent_task_id":"a1"}"#,
+                "toolu_1",
+            ),
+            (
+                r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_2","task_type":"local_agent"}"#,
+                "toolu_1",
+            ),
+            (
+                r#"{"type":"system","subtype":"task_started","task_id":"b2","tool_use_id":"toolu_3","task_type":"local_bash"}"#,
+                "",
+            ),
+        ];
+        for (line, want) in cases {
+            assert_eq!(started(line), want, "{line}");
         }
     }
 

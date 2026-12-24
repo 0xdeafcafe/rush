@@ -166,8 +166,9 @@ pub struct StartOptions {
     /// When set, gets every line the agent writes, as it writes it, in its
     /// own words: what rushes that don't read events are sent.
     pub tap: Option<Tap>,
-    /// Lets Events leave out what's only streamed text and tool results:
-    /// the caller has them from tap.
+    /// Lets Events leave out what's only streamed text and the main
+    /// conversation's tool results: the caller has them from tap. A
+    /// subagent's results still come.
     pub lightly: bool,
 }
 
