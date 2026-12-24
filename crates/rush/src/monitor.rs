@@ -45,9 +45,14 @@ const EVENTS_TAIL: u64 = 256 << 10;
 /// for the process, so a command that prints and exits would only start a
 /// gh pr list per repository that nobody reads, every time it runs. Rows
 /// keep the pull requests their agents linked.
-pub fn load_agents(reg: &Registry) -> Vec<Agent> {
+pub fn load_agents(reg: &Registry, ids: &[String]) -> Vec<Agent> {
     let mut l = rush_fleet::Loader::from_state(reg.clone());
     l.set_gh(None);
+    // Folding is a list preference, not a reason to hide a session
+    // requested explicitly. This loader lives for just this command.
+    for id in ids {
+        l.handle().unfold(id);
+    }
     l.load_quick(now()).agents
 }
 
@@ -121,7 +126,7 @@ fn at_json(ms: Ms) -> Value {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Entry {
     pub turn: u32,
-    /// you, agent or tool.
+    /// you, agent, tool, or the peer of an exchange.
     pub who: String,
     #[serde(serialize_with = "ser_at")]
     pub at: Ms,
@@ -141,8 +146,17 @@ fn ser_at<S: serde::Serializer>(at: &Ms, s: S) -> Result<S::Ok, S::Error> {
 /// A's conversation, read as the view reads it; an error when there's
 /// nothing to read.
 pub fn conversation(reg: &Registry, a: &Agent) -> Result<Convo, String> {
-    let src = rush_ui::search::conversation_of(reg, a)
-        .ok_or_else(|| format!("session {} has no conversation rush can read", id_of(a)))?;
+    let Some(src) = rush_ui::search::conversation_of(reg, a) else {
+        if a.rush
+            && let Some(s) = crate::hosted::host_conversation(&a.job.id, a.kind.as_str())
+        {
+            return Ok(s);
+        }
+        return Err(format!(
+            "session {} has no conversation rush can read",
+            id_of(a)
+        ));
+    };
     match &src.read {
         Reader::Transcript(decode) => {
             let mut t = Tail::from_end(&src.path, READ_TAIL, decode.clone());
@@ -190,6 +204,21 @@ pub fn entries(s: &Convo, doing: &dyn Fn(&rush_core::tool::Call) -> String) -> V
                         who: "agent".into(),
                         at,
                         text: text.clone(),
+                        ..Entry::default()
+                    });
+                }
+                Item::Exchange(x) if !x.exchange.text.trim().is_empty() => {
+                    let e = &x.exchange;
+                    let who = if e.direction == "sent" {
+                        format!("to {}", rush_convo::model::peer_label(&e.receiver))
+                    } else {
+                        rush_convo::model::peer_label(&e.sender)
+                    };
+                    out.push(Entry {
+                        turn: t.n,
+                        who,
+                        at: if e.at == 0 { last } else { e.at },
+                        text: e.text.clone(),
                         ..Entry::default()
                     });
                 }
@@ -282,7 +311,7 @@ fn read(env: &Env, id: &str, fs: &Flags, as_json: bool, w: &mut dyn Write) -> Re
     if last.is_some() && turns.is_some() {
         return Err("--last and --turns don't go together".into());
     }
-    let agents = (env.load)(&env.reg);
+    let agents = (env.load)(&env.reg, &[id.to_string()]);
     let a = find(&agents, id)?;
     let s = conversation(&env.reg, a)?;
     let kind = a.kind.as_str().to_string();
@@ -334,7 +363,7 @@ pub fn session_needs(
     if ids.is_empty() {
         return (as_json, Err("usage: rush session needs <id>...".into()));
     }
-    let agents = (env.load)(&env.reg);
+    let agents = (env.load)(&env.reg, &ids);
     let mut found = Vec::new();
     for id in &ids {
         match find(&agents, id) {
@@ -406,7 +435,7 @@ fn search(
     }
     let since = rush_events::parse_since(&fs.s("since"), now())?;
     let limit = count(fs, "limit")?.unwrap_or(3);
-    let agents = (env.load)(&env.reg);
+    let agents = (env.load)(&env.reg, ids);
     let mut pick: Vec<&Agent> = Vec::new();
     for id in ids {
         pick.push(find(&agents, id)?);
@@ -755,7 +784,7 @@ impl Wait<'_> {
     /// after since; else the first that does. Err with its exit code: 1
     /// for an id that names no rush session, 2 timed out, 3 all gone.
     pub fn run(&self, ids: &[String]) -> Result<Vec<Woke>, (i32, String)> {
-        let agents = (self.env.load)(&self.env.reg);
+        let agents = (self.env.load)(&self.env.reg, ids);
         let mut fol = Vec::new();
         for id in ids {
             let host = match find(&agents, id) {
@@ -767,7 +796,7 @@ impl Wait<'_> {
                     ));
                 }
                 // One the list hasn't caught up with is still waited on.
-                Err(_) if rush_host::paths::dir(id).is_dir() => id.clone(),
+                Err(_) if crate::session::session_exists(id) => id.clone(),
                 Err(e) => return Err((3, e)),
             };
             let path = rush_host::paths::events_path(&host);
@@ -847,7 +876,7 @@ impl Wait<'_> {
                     }
                 }
                 if ended || blocked && self.needs {
-                    let agents = (self.env.load)(&self.env.reg);
+                    let agents = (self.env.load)(&self.env.reg, ids);
                     if let Some(x) = self.check(&agents, f, ended) {
                         woke.push(x);
                     }
@@ -874,6 +903,14 @@ impl Wait<'_> {
                 .read_preview(a.kind.as_str(), &a.job.transcript_path, 128 << 10)
                 .text
         });
+        let last_reply = if last_reply.is_empty() && ended {
+            crate::hosted::saved_answer(&f.id)
+                .filter(|a| a.at.to_ms() >= f.last.at)
+                .map(|a| a.text)
+                .unwrap_or_default()
+        } else {
+            last_reply
+        };
         let (turn, at) = if ended {
             (f.last.turn, f.last.at)
         } else {
@@ -1059,7 +1096,7 @@ mod tests {
             reg,
             spawn: |_, _| Err("no hosts here".into()),
             alive: |_| false,
-            load: |_| AGENTS.with(|a| a.borrow().clone()),
+            load: |_, _| AGENTS.with(|a| a.borrow().clone()),
         }
     }
 
@@ -1103,6 +1140,58 @@ mod tests {
     // read: the last turn unless told, your words and the agent's whole, a
     // line a call; any agent's session, found by its session id or the
     // start of one.
+    #[test]
+    fn reads_parent_messages_once_across_replay_and_archive() {
+        use rush_core::event::{Exchange, Peer};
+        let mut s = Convo::new();
+        let mut e = Exchange {
+            id: "x1".into(),
+            direction: "received".into(),
+            phase: "message".into(),
+            sender: Peer {
+                kind: "codex".into(),
+                session_id: "abcd1234".into(),
+                ..Default::default()
+            },
+            text: "read the function again".into(),
+            at: 123,
+            ..Default::default()
+        };
+        s.sent_exchange(&e, 123);
+        e.archived = true;
+        s.apply(&Event::Exchange(Box::new(e)), 456);
+        let got = entries(&s, &|_| String::new());
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].who.as_str(), got[0].at, got[0].text.as_str()),
+            ("codex · abcd1234", 123, "read the function again")
+        );
+    }
+
+    #[test]
+    fn reads_a_hosted_answer_without_a_transcript() {
+        let _home = Home::new();
+        let mut env = env();
+        env.load = |_, ids| {
+            assert_eq!(ids, ["deadbeef"]);
+            vec![rush_row("deadbeef", State::Idle, "")]
+        };
+        host_dir("deadbeef", "idle", true, &[]);
+        let a = rush_host::subtool::Answer {
+            text: "the saved answer".into(),
+            at: rush_state::Time::from_ms(now()),
+            ..Default::default()
+        };
+        std::fs::write(
+            rush_host::subtool::answer_path("deadbeef"),
+            serde_json::to_vec(&a).unwrap(),
+        )
+        .unwrap();
+        let (code, out, err) = run(&env, &["read", "deadbeef"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.contains("the saved answer"), "{out}");
+    }
+
     #[test]
     fn reads_a_conversation() {
         let home = Home::new();

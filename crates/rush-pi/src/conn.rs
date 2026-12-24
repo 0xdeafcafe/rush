@@ -75,11 +75,16 @@ pub(crate) struct St {
     pub dialogs: HashMap<String, bool>,
     /// Compactions asked for and not yet done.
     pub compacts: i64,
+    pub trace: crate::messages::CompactionTrace,
+    pub turn_start: Option<Instant>,
+    pub first_delta_ms: Option<u64>,
 }
 
 /// What every thread of one session shares.
 pub(crate) struct Shared {
     pub st: Mutex<St>,
+    /// Keep the clock and state lock off the normal streaming path.
+    pub awaiting_delta: AtomicBool,
     out: Mutex<Out>,
     pub rpc: OnceLock<Weak<Client>>,
     /// Closed by rush.
@@ -97,6 +102,7 @@ impl Shared {
     pub(crate) fn new(sink: Arc<dyn Sink>) -> Arc<Shared> {
         Arc::new(Shared {
             st: Mutex::new(St::default()),
+            awaiting_delta: AtomicBool::new(false),
             out: Mutex::new(Out {
                 sink,
                 ended: false,
@@ -327,6 +333,7 @@ impl PiConn {
             let mut s = lock(&self.sh.st);
             s.session = st.session_id.clone();
             if let Some(m) = st.model {
+                s.trace.model(&m.provider, &m.id);
                 s.model = m;
             }
             (s.model.id.clone(), s.model.context_window)
@@ -566,7 +573,11 @@ impl Conn for PiConn {
             set = m;
         }
         let window = set.context_window;
-        lock(&self.sh.st).model = set;
+        {
+            let mut s = lock(&self.sh.st);
+            s.trace.model(&set.provider, &set.id);
+            s.model = set;
+        }
         if window > 0 {
             self.sh.emit(vec![Event::Context(Context {
                 window,

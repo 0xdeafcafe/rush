@@ -25,6 +25,8 @@ pub(crate) struct Message {
     pub content: Option<Box<RawValue>>,
 
     // assistant
+    #[serde(rename = "parentToolCallId", deserialize_with = "nd")]
+    pub parent_tool_call_id: String,
     #[serde(deserialize_with = "nd")]
     pub model: String,
     #[serde(deserialize_with = "nd")]
@@ -100,8 +102,8 @@ pub(crate) struct Tokens {
     pub input: i64,
     #[serde(deserialize_with = "nd")]
     pub output: i64,
-    #[serde(rename = "cacheRead", deserialize_with = "nd")]
-    pub cache_read: i64,
+    #[serde(rename = "cacheRead")]
+    pub cache_read: Option<i64>,
     #[serde(rename = "cacheWrite", deserialize_with = "nd")]
     pub cache_write: i64,
     #[serde(deserialize_with = "nd")]
@@ -124,7 +126,7 @@ impl Tokens {
         TokenUsage {
             input: self.input,
             output: self.output,
-            cache_read: self.cache_read,
+            cache_read: self.cache_read.unwrap_or_default(),
             cache_write_5m: self.cache_write,
             reasoning: self.reasoning,
             ..TokenUsage::default()
@@ -136,7 +138,86 @@ impl Tokens {
         if self.total_tokens > 0 {
             return self.total_tokens;
         }
-        self.input + self.output + self.cache_read + self.cache_write
+        self.input + self.output + self.cache_read.unwrap_or_default() + self.cache_write
+    }
+}
+
+/// One per RPC connection or replayed branch. Only Pi sees stopReason
+/// and the distinction between an absent cache counter and a reported zero.
+#[derive(Default)]
+pub(crate) struct CompactionTrace {
+    before: Option<i64>,
+    provider: String,
+    model: String,
+    // Number of further successful replies for which another near-full
+    // prompt counts as a repeat. No timer or history buffer.
+    recent: u8,
+}
+
+impl CompactionTrace {
+    pub fn model(&mut self, provider: &str, model: &str) {
+        if (!model.is_empty() && !self.model.is_empty() && self.model != model)
+            || (!provider.is_empty() && !self.provider.is_empty() && self.provider != provider)
+        {
+            *self = Self::default();
+        }
+        if !provider.is_empty() && self.provider.is_empty() {
+            self.provider = provider.to_owned();
+        }
+        if !model.is_empty() && self.model.is_empty() {
+            self.model = model.to_owned();
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.before.is_some()
+    }
+
+    pub fn compacted(&mut self, before: i64) {
+        self.before = Some(before);
+    }
+
+    pub fn observe(&mut self, m: &Message, events: &mut [Event], first_delta_ms: Option<u64>) {
+        if !m.parent_tool_call_id.is_empty() {
+            return;
+        }
+        if m.role == "branchSummary" {
+            *self = Self::default();
+        } else if m.role == "compactionSummary" {
+            self.compacted(m.tokens_before);
+        }
+        if m.role != "assistant" {
+            return;
+        }
+        self.model(&m.provider, &m.model);
+        if matches!(m.stop_reason.as_str(), "error" | "aborted") || !m.error_message.is_empty() {
+            return;
+        }
+        let Some(u) = &m.usage else { return };
+        let prompt = u.input + u.cache_read.unwrap_or_default() + u.cache_write;
+        if prompt <= 0 {
+            return;
+        }
+        let Some(Event::Message(reply)) = events.first_mut() else {
+            return;
+        };
+        if !reply.parent.is_empty() {
+            return;
+        }
+        let Some(before) = self.before.take() else {
+            self.recent = self.recent.saturating_sub(1);
+            return;
+        };
+        let near_full = before > 0 && prompt >= before - before / 10;
+        let repeated = near_full && self.recent > 0;
+        self.recent = if near_full { 10 } else { 0 };
+        reply.next_prompt = Some(Box::new(rush_core::event::NextPrompt {
+            before,
+            prompt,
+            cached: u.cache_read,
+            first_delta_ms,
+            repeated,
+        }));
     }
 }
 
@@ -261,6 +342,7 @@ impl Message {
             role: "assistant".into(),
             id: id.into(),
             model: self.model.clone(),
+            parent: self.parent_tool_call_id.clone(),
             ..Msg::default()
         };
         for b in self.blocks() {

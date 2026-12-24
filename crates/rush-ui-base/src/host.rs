@@ -466,6 +466,8 @@ pub struct Spawned {
     /// spawn_agent call asked at, when it says).
     pub transcript: String,
     pub born: Ms,
+    /// Version of the host replay for a child without a transcript.
+    pub updated: Ms,
     /// Idle or stopped, it doesn't (hostedLive).
     pub live: bool,
     /// How it ended, once it doesn't work: "failed", "stopped", or ""
@@ -657,6 +659,10 @@ pub trait Hosts: Send + Sync {
     /// spawn_agent calls (hostedRuns: Meta spawnedBy). Reads the disk.
     fn spawned(&self, _parent: &str) -> Vec<Spawned> {
         Vec::new()
+    }
+    /// Read a child without an on-disk conversation, off the UI thread.
+    fn replay_child(&self, _id: &str, _kind: &str) -> Option<rush_convo::Session> {
+        None
     }
     /// Allows, or denies telling it why, what rush session id (a spawned
     /// agent) asks as request, from its parent's session. Rust-only.

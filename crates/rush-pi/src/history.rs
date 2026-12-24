@@ -173,6 +173,7 @@ fn entry_at(f: &File, p: &Place) -> Option<Entry> {
 /// the model's last word.
 #[derive(Default)]
 struct Run {
+    trace: crate::messages::CompactionTrace,
     open: bool,
     start: Ms,
     tokens: TokenUsage,
@@ -185,10 +186,15 @@ impl Run {
     /// the model stopped to wait on the user.
     fn entry(&mut self, e: &Entry, out: &mut Vec<Event>) {
         match e.typ.as_str() {
-            "compaction" => out.push(Event::Compacted(Compacted {
-                before: e.tokens_before,
-                ..Compacted::default()
-            })),
+            "model_change" => self.trace.model(&e.provider, &e.model_id),
+            "branch_summary" => self.trace = Default::default(),
+            "compaction" => {
+                self.trace.compacted(e.tokens_before);
+                out.push(Event::Compacted(Compacted {
+                    before: e.tokens_before,
+                    ..Compacted::default()
+                }));
+            }
             "message" if e.message.is_some() => self.message(e, out),
             _ => {}
         }
@@ -206,7 +212,9 @@ impl Run {
             self.last.clear();
         }
         let recorded_at = e.time();
-        for mut ev in m.events(&id) {
+        let mut events = m.events(&id);
+        self.trace.observe(m, &mut events, None);
+        for mut ev in events {
             if let Event::Message(message) = &mut ev {
                 message.recorded_at = recorded_at;
             }

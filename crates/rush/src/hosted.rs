@@ -551,6 +551,10 @@ impl Hosts for RushHosts {
         hosted_runs(&self.reg, &infos, parent)
     }
 
+    fn replay_child(&self, id: &str, kind: &str) -> Option<rush_convo::Session> {
+        host_conversation(id, kind)
+    }
+
     fn rewind(
         &self,
         id: &str,
@@ -851,10 +855,74 @@ fn clip_log(text: &str) -> String {
     }
 }
 
+/// Read only the replay, through the first info, without waking an idle
+/// host. An adapter with no history reader can still show its last answer
+/// once the host sleeps. Never invent a prompt for that turn.
+pub(crate) fn host_conversation(id: &str, kind: &str) -> Option<rush_convo::Session> {
+    use rush_core::event::{Event, Message, Part, TurnEnd};
+    let mut s = rush_convo::Session::new();
+    s.info.kind = kind.into();
+    if let Ok(c) = Client::dial(id) {
+        let mut at = 0;
+        let replay = rush_host::client::await_line(&c, std::time::Duration::from_secs(2), |line| {
+            match line {
+                Line::Info(_) => return true,
+                Line::Stamp(t) => at = t.to_ms(),
+                Line::Sent(rush_host::Sent {
+                    exchange: Some(e), ..
+                }) => s.sent_exchange(e, at),
+                Line::Sent(m) => s.sent(
+                    m.text.clone(),
+                    m.images
+                        .iter()
+                        .cloned()
+                        .map(String::into_boxed_str)
+                        .collect(),
+                    at,
+                ),
+                Line::Event(e) => s.apply(e, at),
+                Line::Answered(id) => s.settle(id),
+                _ => {}
+            }
+            false
+        });
+        if replay.is_ok() && !s.turns.is_empty() {
+            return Some(s);
+        }
+    }
+    let a = saved_answer(id)?;
+    let mut s = rush_convo::Session::new();
+    s.info.kind = kind.into();
+    let at = a.at.to_ms();
+    s.apply(
+        &Event::Message(Message {
+            role: "assistant".into(),
+            parts: vec![Part {
+                text: a.text,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        at,
+    );
+    s.apply(
+        &Event::TurnEnd(TurnEnd {
+            err: a.err,
+            ..Default::default()
+        }),
+        at,
+    );
+    Some(s)
+}
+
+pub(crate) fn saved_answer(id: &str) -> Option<rush_host::subtool::Answer> {
+    let bytes = std::fs::read(rush_host::subtool::answer_path(id)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// The sessions rush hosted for rush session parent's shell or its
 /// spawn_agent calls, and those its start_agent calls started beside it,
-/// each with where its agent writes (spawns.go:215 hostedRuns). One whose
-/// transcript can't be found is left out.
+/// each with where its agent writes (spawns.go:215 hostedRuns).
 fn hosted_runs<I: std::borrow::Borrow<rush_host::Info>>(
     reg: &Registry,
     infos: &[I],
@@ -932,6 +1000,7 @@ fn hosted_runs<I: std::borrow::Borrow<rush_host::Info>>(
             cwd: cfg.cwd,
             transcript,
             born,
+            updated: i.updated_at.to_ms(),
             live,
             session_id: i.session_id.clone(),
             profile,

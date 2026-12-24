@@ -166,6 +166,15 @@ pub(crate) fn rollout_thread_item(v: &Value) -> Option<ThreadItem> {
             }
         }
         "ImageView" => (t.typ, t.path) = ("imageView".into(), st(v, "path")),
+        // The dynamic call has its own id, distinct from the outer exec
+        // cell. Rush records that exact id on the child as spawnStep.
+        "DynamicToolCall" => {
+            t.typ = "dynamicToolCall".into();
+            t.tool = st(v, "tool");
+            t.arguments = get(v, "arguments").and_then(crate::json::raw_of);
+            t.content_items = content_items(arr(v, "content_items"));
+            t.success = v.get("success").and_then(Value::as_bool);
+        }
         "McpToolCall" => {
             t.typ = "mcpToolCall".into();
             (t.server, t.tool) = (st(v, "server"), st(v, "tool"));
@@ -895,6 +904,12 @@ pub(crate) fn response_call(ri: &Value) -> Call {
         "view_image" => {
             (c.kind, c.input.path) = (Kind::Read, local_path(s(&args, "path")));
         }
+        crate::others::RUN_AGENT => {
+            c.kind = Kind::Subagent;
+            c.input.agent = st(&args, "agent_type");
+            c.input.prompt = st(&args, "message");
+            return c;
+        }
         "spawn_agent" => {
             // Its message is kept encrypted: the task names it.
             let task = st(&args, "task_name");
@@ -1449,6 +1464,44 @@ pub(crate) mod tests {
             let got = format!("{} {}", c.name, c.raw.as_ref().unwrap().get());
             assert_eq!(got, want, "{name}");
         }
+    }
+
+    #[test]
+    fn replay_keeps_the_dynamic_agent_call_and_its_result() {
+        let r = Rollout::new(t0())
+            .add("session_meta", meta("parent", "cli".into()))
+            .response(
+                "custom_tool_call",
+                json!({"name":"exec", "call_id":"outer", "input":"tools.run_agent(...)"}),
+            )
+            .item(
+                json!({"type":"DynamicToolCall","id":"exec-child","tool":"run_agent",
+                "arguments":{"agent_type":"opus","message":"review it"},
+                "content_items":[{"type":"inputText","text":"started"}],"success":true}),
+            );
+        let evs = read_rollout(r.text().as_bytes(), 0).unwrap();
+        let parts: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                Event::Message(m) => Some(&m.parts),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let calls: Vec<_> = parts.iter().filter_map(|p| p.call.as_deref()).collect();
+        assert_eq!(calls.len(), 1);
+        let c = calls[0];
+        assert_eq!((c.id.as_str(), c.kind), ("exec-child", Kind::Subagent));
+        assert_eq!(
+            (c.input.agent.as_str(), c.input.prompt.as_str()),
+            ("opus", "review it")
+        );
+        let out = parts.iter().find_map(|p| p.output.as_deref()).unwrap();
+        assert_eq!(
+            (out.call_id.as_str(), out.text.as_str()),
+            ("exec-child", "started")
+        );
+        assert!(!out.is_error);
     }
 
     // children_test.go:TestSpawnAgentChild, its first half.

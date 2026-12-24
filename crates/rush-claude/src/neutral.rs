@@ -47,6 +47,7 @@ impl Neutral {
             parts: Vec::with_capacity(m.blocks.len()),
             tokens: m.usage.as_ref().map(tokens),
             injected: m.role == Role::User,
+            next_prompt: None,
         };
         for b in m.blocks {
             match b.kind {

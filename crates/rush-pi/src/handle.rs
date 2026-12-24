@@ -1,6 +1,7 @@
 //! What pi says, line by line, as rush's events. Port of
 //! internal/adapters/pi/handle.go:1-302.
 
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use rush_core::event::{
@@ -128,7 +129,7 @@ impl Shared {
     pub(crate) fn events(&self, typ: &str, raw: &[u8]) -> Vec<Event> {
         if matches!(
             typ,
-            "agent_settled" | "turn_start" | "turn_end" | "queue_update" | "auto_retry_end"
+            "agent_settled" | "turn_end" | "queue_update" | "auto_retry_end"
         ) {
             // What these say comes whole in the message events, or is pi's
             // own bookkeeping.
@@ -138,6 +139,16 @@ impl Shared {
             return vec![other(typ, raw)];
         };
         match typ {
+            "turn_start" => {
+                if l.parent_tool_call_id.is_empty() {
+                    let mut s = self.st.lock().unwrap_or_else(|e| e.into_inner());
+                    s.turn_start = s.trace.pending().then(Instant::now);
+                    s.first_delta_ms = None;
+                    self.awaiting_delta
+                        .store(s.turn_start.is_some(), Ordering::Relaxed);
+                }
+                Vec::new()
+            }
             "agent_start" => {
                 let mut s = self.st.lock().unwrap_or_else(|e| e.into_inner());
                 (s.running, s.began) = (true, Some(Instant::now()));
@@ -168,7 +179,11 @@ impl Shared {
                 vec![Event::TurnEnd(end)]
             }
             "message_start" => match l.message() {
-                Some(m) if m.role == "assistant" => {
+                Some(m)
+                    if m.role == "assistant"
+                        && m.parent_tool_call_id.is_empty()
+                        && l.parent_tool_call_id.is_empty() =>
+                {
                     let mut s = self.st.lock().unwrap_or_else(|e| e.into_inner());
                     s.msg = m.id();
                     let model = first_non_empty(&m.model, &s.model.id);
@@ -176,11 +191,35 @@ impl Shared {
                 }
                 _ => Vec::new(),
             },
-            "message_update" => update(&l),
+            "message_update" => {
+                let out = update(&l);
+                if self.awaiting_delta.load(Ordering::Relaxed)
+                    && l.parent_tool_call_id.is_empty()
+                    && matches!(out.first(), Some(Event::Delta(d)) if !d.text.is_empty())
+                {
+                    self.awaiting_delta.store(false, Ordering::Relaxed);
+                    let mut s = self.st.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(start) = s.turn_start.take() {
+                        s.first_delta_ms = Some(start.elapsed().as_millis() as u64);
+                    }
+                }
+                out
+            }
             "message_end" => match l.message() {
+                Some(mut m)
+                    if !l.parent_tool_call_id.is_empty() || !m.parent_tool_call_id.is_empty() =>
+                {
+                    if m.parent_tool_call_id.is_empty() {
+                        m.parent_tool_call_id = l.parent_tool_call_id;
+                    }
+                    m.events(&m.id())
+                }
                 Some(m) => self.message_end(&m),
                 None => vec![other(typ, raw)],
             },
+            "compaction_start" | "compaction_end" if !l.parent_tool_call_id.is_empty() => {
+                Vec::new()
+            }
             "compaction_start" => vec![Event::Status(Status {
                 busy: true,
                 text: "compacting".into(),
@@ -189,6 +228,10 @@ impl Shared {
                 let Some(r) = &l.result else {
                     return Vec::new(); // aborted, or failed: the compact command says so
                 };
+                let mut s = self.st.lock().unwrap_or_else(|e| e.into_inner());
+                s.trace.compacted(r.tokens_before);
+                s.turn_start = None;
+                s.first_delta_ms = None;
                 let trigger = if l.reason == "manual" {
                     "manual"
                 } else {
@@ -232,6 +275,9 @@ impl Shared {
                 };
                 s.msg.clear();
                 let mut out = m.events(&id);
+                let first = s.first_delta_ms.take();
+                s.turn_start = None;
+                s.trace.observe(m, &mut out, first);
                 if !m.stop_reason.is_empty() {
                     s.stop = m.stop_reason.clone();
                 }
@@ -259,7 +305,11 @@ impl Shared {
                 }
                 out
             }
-            r => m.events(&format!("pi-{r}-{}", m.timestamp)),
+            r => {
+                let mut out = m.events(&format!("pi-{r}-{}", m.timestamp));
+                s.trace.observe(m, &mut out, None);
+                out
+            }
         }
     }
 
