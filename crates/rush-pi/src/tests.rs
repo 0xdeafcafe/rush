@@ -957,3 +957,111 @@ fn its_end_is_the_end_of_its_whole() {
     };
     rush_core::adapter::conform::check_tail(&Pi::new(), &s, b.len() as i64 / 4);
 }
+
+fn next_prompt(sh: &Shared, line: Value) -> Option<rush_core::event::NextPrompt> {
+    use rush_core::event::{marshal, unmarshal};
+    let evs = sh.events(line["type"].as_str().unwrap(), line.to_string().as_bytes());
+    evs.iter().find_map(|ev| {
+        let Event::Message(_) = ev else { return None };
+        let Event::Message(m) = unmarshal(marshal(ev).unwrap().as_bytes()).unwrap() else {
+            panic!()
+        };
+        m.next_prompt.map(|n| *n)
+    })
+}
+
+#[test]
+fn compaction_waits_for_the_next_measured_reply() {
+    let sh = shared("m", "p", 65536, &[]);
+    for before in [60000, 50000] {
+        next_prompt(
+            &sh,
+            json!({"type":"compaction_end","result":{"tokensBefore":before}}),
+        );
+    }
+    for message in [
+        json!({"role":"assistant","stopReason":"aborted","usage":{"input":90}}),
+        json!({"role":"assistant","stopReason":"error","usage":{"input":80}}),
+        json!({"role":"assistant","content":"no usage"}),
+        json!({"role":"assistant","usage":{"output":12}}),
+        json!({"role":"assistant","parentToolCallId":"c","model":"other","usage":{"input":32}}),
+    ] {
+        assert!(next_prompt(&sh, json!({"type":"message_end","message":message})).is_none());
+    }
+    next_prompt(&sh, json!({"type":"turn_start"}));
+    assert!(next_prompt(&sh,json!({"type":"message_end","parentToolCallId":"c","message":{"role":"assistant","usage":{"input":1}}})).is_none());
+    next_prompt(
+        &sh,
+        json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hi"}}),
+    );
+    let reply = json!({"type":"message_end","message":{"role":"assistant","model":"m","usage":{"input":41151,"cacheRead":4096,"cacheWrite":10,"output":303}}});
+    let n = next_prompt(&sh, reply.clone()).unwrap();
+    assert_eq!(
+        (n.before, n.prompt, n.cached, n.uncached()),
+        (50000, 45257, Some(4096), Some(41161))
+    );
+    assert!(n.first_delta_ms.is_some());
+    assert!(!n.repeated);
+    assert!(next_prompt(&sh, reply.clone()).is_none());
+    assert!(next_prompt(&shared("m", "p", 65536, &[]), reply).is_none());
+}
+
+#[test]
+fn compaction_warning_expires_and_resets_on_smaller_prompts() {
+    let sh = shared("m", "p", 65536, &[]);
+    let compact = json!({"type":"compaction_end","result":{"tokensBefore":1000}});
+    for (gap, input, repeated) in [
+        (0, 900, false),
+        (9, 945, true),
+        (0, 899, false),
+        (0, 910, false),
+        (10, 930, false),
+    ] {
+        let reply =
+            json!({"type":"message_end","message":{"role":"assistant","usage":{"input":input}}});
+        for _ in 0..gap {
+            assert!(next_prompt(&sh, reply.clone()).is_none());
+        }
+        next_prompt(&sh, compact.clone());
+        let n = next_prompt(&sh, reply).unwrap();
+        assert_eq!(n.repeated, repeated);
+        assert_eq!(
+            (n.cached, n.uncached(), n.first_delta_ms),
+            (None, None, None)
+        );
+    }
+}
+
+#[test]
+fn compaction_replay_stays_on_the_selected_model_and_branch() {
+    let prefix = r#"{"type":"session","id":"s","cwd":"/w"}
+{"type":"model_change","id":"m","provider":"p","modelId":"one"}
+{"type":"compaction","id":"c","parentId":"m","tokensBefore":50000}
+"#;
+    for (parent, change, expected) in [
+        ("c", "", true),
+        ("m", "", false),
+        (
+            "x",
+            r#"{"type":"model_change","id":"x","parentId":"c","provider":"p","modelId":"two"}"#,
+            false,
+        ),
+        (
+            "x",
+            r#"{"type":"branch_summary","id":"x","parentId":"c"}"#,
+            false,
+        ),
+    ] {
+        let reply = json!({"type":"message","id":"a","parentId":parent,"message":{"role":"assistant","usage":{"input":5000,"cacheRead":0}}});
+        let evs = read_all(&format!("{prefix}{change}\n{reply}\n"), 0);
+        let m = messages(&evs);
+        let n = m.last().unwrap().next_prompt.as_deref();
+        assert_eq!(n.is_some(), expected, "{evs:?}");
+        if let Some(n) = n {
+            assert_eq!(
+                (n.before, n.prompt, n.cached, n.first_delta_ms),
+                (50000, 5000, Some(0), None)
+            );
+        }
+    }
+}

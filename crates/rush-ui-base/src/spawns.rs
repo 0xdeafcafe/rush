@@ -193,11 +193,10 @@ pub fn gist(s: &str) -> String {
 /// (Session.Windows). A start_agent call's has none: what it starts is a
 /// session of its own, never a run of the caller's (Rust-only).
 pub fn windows(s: &rush_convo::Session, now: Ms, grace: Ms) -> Vec<Window> {
-    use rush_convo::model::runs::{SPAWN_AGENT, rush_tool};
     let mut out = Vec::new();
     for st in s.steps() {
-        let spawn = rush_tool(&st.tool) == Some(SPAWN_AGENT);
-        if st.kind != rush_core::tool::Kind::Shell && !spawn || st.start == 0 {
+        let spawn = rush_convo::render::tool_run(st);
+        if st.kind != rush_core::tool::Kind::Shell && spawn.is_none() || st.start == 0 {
             continue;
         }
         let mut end = st.end;
@@ -209,14 +208,7 @@ pub fn windows(s: &rush_convo::Session, now: Ms, grace: Ms) -> Vec<Window> {
         if st.status == rush_convo::Status::Running || end == 0 || s.job_running(&st.id) {
             end = now;
         }
-        let asked = if spawn {
-            serde_json::from_str::<serde_json::Value>(&st.input_json())
-                .ok()
-                .and_then(|v| v.get("prompt").and_then(|p| p.as_str()).map(str::to_string))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let asked = spawn.map(|sp| sp.prompt).unwrap_or_default();
         out.push(Window {
             step: st.id.to_string(),
             command: st.call().input.command.clone(),

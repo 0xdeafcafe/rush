@@ -872,10 +872,81 @@ fn a_found_spawn_is_linked_to_its_session() {
     );
 }
 
+/// A Codex dynamic tool is a normalized Agent step. An unrelated shell
+/// call may be nearer, or the real call may not have arrived yet.
+#[test]
+fn dynamic_agent_children_follow_their_own_step() {
+    use super::host::Spawned;
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut m = hosted(&d, &fake);
+    m.agents[0].rush = true;
+    m.agents[0].job.id = "rush-parent".into();
+    m.agents[0].kind = "codex".into();
+    bash(&mut m, "other", "ls", NOW - 1_000);
+    let child = Spawned {
+        id: "h9".into(),
+        step: "exec-child".into(),
+        kind: "opencode".into(),
+        name: "OpenCode".into(),
+        prompt: "review it".into(),
+        born: NOW - 1_000,
+        live: true,
+        ..Spawned::default()
+    };
+    *fake.spawned.lock().unwrap() = vec![child.clone()];
+    super::subs::kick(&mut m, KEY);
+    super::subs::refresh(&mut m, KEY);
+    assert!(!m.session.as_ref().unwrap().o.kids.contains_key("other"));
+    assert!(
+        conn(&mut m, KEY)
+            .runs
+            .subs
+            .iter()
+            .any(|s| s.id == "spawn:h9")
+    );
+    let v = m.session.as_mut().unwrap();
+    v.sess.apply(
+        &Event::Message(Message {
+            role: "assistant".into(),
+            id: "exec-child".into(),
+            parts: vec![Part {
+                kind: PartKind::ToolCall,
+                call: Some(Box::new(Call {
+                    id: "exec-child".into(),
+                    name: "run_agent".into(),
+                    kind: ToolKind::Subagent,
+                    input: Input {
+                        agent: "opencode".into(),
+                        prompt: "review it".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        NOW - 2_000,
+    );
+    let mut by_prompt = child;
+    by_prompt.step.clear();
+    by_prompt.id = "by-prompt".into();
+    fake.spawned.lock().unwrap().push(by_prompt);
+    m.now += rush_ui_base::spawns::SPAWN_EVERY;
+    super::subs::kick(&mut m, KEY);
+    super::subs::refresh(&mut m, KEY);
+    let v = m.session.as_ref().unwrap();
+    let kids = &v.o.kids["exec-child"];
+    assert_eq!(kids.len(), 2);
+    assert!(kids.iter().all(|c| c.live && c.spawn.prompt == "review it"));
+    assert!(!v.o.kids.contains_key("other"));
+}
+
 /// Rust-only: what a session started beside this one asks you (start_agent,
 /// or `rush session start --meta startedFrom=…` from its shell), and what
 /// one rush hosted for it that no step's window holds asks, is a card in
-/// this session, as its runs' asks are, though neither is a run of its:
+/// this session. Only the latter belongs to its runs. The former is
 /// called by its agent and its session's name, answered on its own host
 /// and kept away while that's on its way, and opened as its own session.
 #[test]
@@ -929,8 +1000,10 @@ fn a_beside_sessions_ask_is_a_card_here() {
     };
     look(&mut m);
     let r = &conn(&mut m, KEY).runs;
-    assert!(r.spawns.is_empty(), "not its runs: {:?}", r.spawns);
-    assert!(!r.subs.iter().any(|s| s.id.starts_with("spawn:")));
+    assert_eq!(r.spawns.len(), 1);
+    assert!(r.spawns["u1"].step.is_empty());
+    assert!(r.subs.iter().any(|s| s.id == "spawn:u1"));
+    assert!(!r.subs.iter().any(|s| s.id == "spawn:b1"));
     let got = cards(&m);
     let hosts: Vec<&str> = got.iter().map(|a| a.host.as_str()).collect();
     assert_eq!(hosts, ["u1", "b1"], "{got:?}");

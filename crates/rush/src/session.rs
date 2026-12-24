@@ -89,7 +89,7 @@ pub struct Env {
     pub alive: fn(&Info) -> bool,
     /// The sessions the view's list has (rush-fleet's loader): what read,
     /// wait, needs and search find a session in.
-    pub load: fn(&Registry) -> Vec<rush_core::agent::Agent>,
+    pub load: fn(&Registry, &[String]) -> Vec<rush_core::agent::Agent>,
 }
 
 impl Env {
@@ -193,7 +193,7 @@ fn is_uuid(s: &str) -> bool {
 }
 
 /// Whether id has a session folder (sessionExists).
-fn session_exists(id: &str) -> bool {
+pub(crate) fn session_exists(id: &str) -> bool {
     if id.is_empty() || id.contains(['/', '\\']) || id == "." || id == ".." {
         return false;
     }
@@ -1054,7 +1054,7 @@ fn session_info(env: &Env, args: &[String], stdout: &mut dyn Write) -> (bool, Re
     };
     let v = env.view(info);
     if as_json {
-        let agents = (env.load)(&env.reg);
+        let agents = (env.load)(&env.reg, std::slice::from_ref(&id));
         write_json(stdout, &crate::monitor::listed(&env.reg, &agents, &v));
         return (true, Ok(()));
     }
@@ -1090,7 +1090,7 @@ fn session_list(env: &Env, args: &[String], stdout: &mut dyn Write) -> (bool, Re
         .map(|i| env.view(i))
         .collect();
     if as_json {
-        let agents = (env.load)(&env.reg);
+        let agents = (env.load)(&env.reg, &[]);
         let out: Vec<_> = out
             .iter()
             .map(|v| crate::monitor::listed(&env.reg, &agents, v))
@@ -1610,7 +1610,7 @@ mod tests {
             reg,
             spawn: |reg, cfg| fake::spawn(reg.clone(), cfg).map_err(|e| e.to_string()),
             alive: |i| Client::dial(&i.id).is_ok(),
-            load: |_| Vec::new(),
+            load: |_, _| Vec::new(),
         }
     }
 

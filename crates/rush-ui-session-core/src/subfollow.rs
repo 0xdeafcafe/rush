@@ -50,6 +50,7 @@ fn want(m: &Model, key: &str) -> Option<(String, String)> {
     }
     let path = match super::subview::src_of(m, key, id)? {
         DetailSrc::Transcript { path, .. } | DetailSrc::History { path, .. } => path,
+        DetailSrc::Hosted => return None,
     };
     (!path.is_empty()).then(|| (id.to_string(), path))
 }

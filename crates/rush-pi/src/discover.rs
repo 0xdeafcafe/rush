@@ -208,6 +208,8 @@ pub(crate) struct Entry {
     #[serde(rename = "modelId", deserialize_with = "nd")]
     pub model_id: String, // model_change
     #[serde(deserialize_with = "nd")]
+    pub provider: String,
+    #[serde(deserialize_with = "nd")]
     pub name: String, // session_info
 
     #[serde(deserialize_with = "nd")]

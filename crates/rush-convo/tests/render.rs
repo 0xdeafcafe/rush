@@ -1814,3 +1814,40 @@ fn each_fold_row_is_its_own_to_hover() {
     owners.dedup();
     assert_eq!(owners.len(), 3, "owners shared: {owners:?}");
 }
+
+#[test]
+fn compaction_keeps_the_next_prompt_separate_from_after() {
+    use rush_core::event::{Compacted, Event, NextPrompt};
+    let mut s = Session::new();
+    s.feed(sent("go"), at(0));
+    s.feed(
+        Event::Compacted(Compacted {
+            trigger: "auto".into(),
+            before: 50000,
+            ..Default::default()
+        }),
+        at(1),
+    );
+    let mut m = msg("assistant", json!("ok"));
+    m.next_prompt = Some(Box::new(NextPrompt {
+        before: 50000,
+        prompt: 47000,
+        cached: Some(5000),
+        first_delta_ms: Some(125050),
+        repeated: true,
+    }));
+    s.feed(ev(m), at(2));
+    let mut o = opts(160, at(5));
+    o.history_open = true;
+    let out = text(&Renderer::new().render(&s, &o));
+    for label in [
+        "next prompt 47k",
+        "5k cached",
+        "42k uncached",
+        "first output 2m 05s",
+        "repeated compaction",
+    ] {
+        assert!(out.contains(label), "{out}");
+    }
+    assert!(!out.contains("50k → 47k"), "{out}");
+}

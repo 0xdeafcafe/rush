@@ -3789,10 +3789,24 @@ impl Host {
             self.record(st, b);
         }
         if let Event::Compacted(e) = &ev {
+            let mut fields = json!({"trigger": e.trigger, "before": e.before});
+            if e.after > 0 {
+                fields["after"] = json!(e.after);
+            }
+            self.event(st, "compacted", fields);
+        }
+        if let Event::Message(m) = &ev
+            && m.parent.is_empty()
+            && let Some(n) = &m.next_prompt
+        {
             self.event(
                 st,
-                "compacted",
-                json!({"trigger": e.trigger, "before": e.before, "after": e.after}),
+                "compaction-prompt",
+                json!({
+                    "before": n.before, "prompt": n.prompt, "cached": n.cached,
+                    "uncached": n.uncached(), "first_delta_ms": n.first_delta_ms,
+                    "repeated": n.repeated,
+                }),
             );
         }
         match ev {

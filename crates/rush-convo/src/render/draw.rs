@@ -1263,6 +1263,27 @@ impl<'a> Drawer<'a> {
                 left.push_str(" ", Style::default());
                 left.push(faint(&"─".repeat(fill.max(0) as usize)));
                 self.add("", Color::Default, left, Txt::new());
+                if let Some(n) = &compact.next_prompt {
+                    let mut details = format!("next prompt {}", tokens(n.prompt));
+                    if let (Some(read), Some(fresh)) = (n.cached, n.uncached()) {
+                        details.push_str(&format!(
+                            " · {} cached · {} uncached",
+                            tokens(read),
+                            tokens(fresh)
+                        ));
+                    }
+                    if let Some(ms) = n.first_delta_ms {
+                        details.push_str(&format!(" · first output {}", dur(ms as i64)));
+                    }
+                    let color = if n.repeated {
+                        details
+                            .push_str(" · repeated compaction · prompt still ≥90% of prior size");
+                        C_YELLOW
+                    } else {
+                        C_DIM
+                    };
+                    self.prose(&details, 6, color);
+                }
                 if self.o.verbose && !summary.is_empty() {
                     self.prose(summary, 6, C_DIM);
                 }

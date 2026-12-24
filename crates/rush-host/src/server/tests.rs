@@ -3058,3 +3058,40 @@ fn real_hooks_wait_as_config_says() {
         (ROOT_IDLE, SPAWNED_IDLE)
     );
 }
+
+#[test]
+fn compaction_prompt_logs_measurements_without_content() {
+    use rush_core::event::{Message, NextPrompt, Part, PartKind};
+    let _home = Home::new();
+    let h = host(Config {
+        id: "cprompt".into(),
+        ..Config::default()
+    });
+    let conn: Arc<dyn Conn> = Arc::new(Kept::default());
+    with_conn(&h, conn.clone());
+    let mut st = h.lock();
+    let m = Message {
+        role: "assistant".into(),
+        parts: vec![Part {
+            kind: PartKind::Text,
+            text: "private reply".into(),
+            ..Default::default()
+        }],
+        next_prompt: Some(Box::new(NextPrompt {
+            before: 50000,
+            prompt: 28000,
+            cached: Some(8000),
+            first_delta_ms: Some(1350),
+            repeated: false,
+        })),
+        ..Default::default()
+    };
+    h.on_agent_event(&mut st, &conn, Event::Message(m));
+    crate::events::flush();
+    let b = std::fs::read_to_string(crate::paths::events_path("cprompt")).unwrap();
+    let line = b.lines().find(|l| l.contains("compaction-prompt")).unwrap();
+    assert!(!line.contains("private reply"));
+    let v: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(v["uncached"], 20000);
+    assert_eq!(v["first_delta_ms"], 1350);
+}

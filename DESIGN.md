@@ -187,6 +187,16 @@ Claude, fleet, the other adapters) builds on these.
   ran with their own sessions (`render::Child`): one found draws its
   steps under its row while it works or once opened, and what it said
   back as its body; several are a row each under the step (Go's fan). An
+  explicit host parent keeps the child in the subagents view even
+  before its launch step arrives. A known call id takes precedence
+  over timing. A background child stays live after its launcher returns.
+  Codex replays the inner dynamic `run_agent` call id and result, as it
+  does live. With no transcript the reader uses the host
+  replay, or the last saved answer while asleep. An explicit session id
+  also unfolds that row for a single monitoring command. `session read`
+  keeps the parent’s follow-ups and the child’s replies with their peer
+  labels, deduplicating the replay and archived exchanges. A one-shot
+  `--render` stops following a live host at the first info after replay. An
   opened spawn_agent row names the agent alone, its task under it
   (spawnName, brief). `Options::kind` is the session's own harness
   (session.rs, Go's kindOf). `Session::watch_shells` and `running_part`
@@ -488,6 +498,18 @@ Claude, fleet, the other adapters) builds on these.
   followTail needs a tail). A reset keeps the info the host saved.
   rush-ui and rush-fleet don't depend on rush-claude (only their tests
   do); the binary does, to register it and for `--dump`'s daemon column.
+- **Pi compaction.** Rush links a compaction to the next successful
+  top-level reply with measured prompt usage on the same model and branch.
+  The next prompt includes new input and cache reads and writes, excluding
+  generated output. It can include intervening tool results, so it stays
+  separate from the size immediately after compaction, which Pi leaves
+  unknown. The transcript and `rush why` (`compaction-prompt`) report
+  counts and, when available live, time from Pi's turn start to its first
+  nonempty text, thinking or tool delta. Missing cache counts stay unknown.
+  Two compactions at most ten measured replies apart with each next prompt
+  at least 90% of its prior size trigger a warning. A smaller result resets
+  the warning. Pi file replay rebuilds counts on the selected branch without
+  inventing timings. A new RPC connection starts with no pending measurement.
 - **Riders start through their harness.** An adapter that runs a
   provider in another's program (Ollama in Claude Code, Codex, Pi,
   Vibe; the cross pairs) holds the registry and starts a session by

@@ -160,6 +160,10 @@ fn follows_and_answers_a_session() {
             .any(|s| matches!(s, Said::Sent { text, .. } if text == "hi")),
         "{seen:?}"
     );
+    let replay = h.replay_child(&st.id, "fake").expect("live replay");
+    assert_eq!(replay.turns.last().unwrap().prompt, "hi");
+    assert!(replay.live().is_some());
+    assert_eq!(replay.tool_calls(), 1);
     link.op(Op::Allow {
         id: "ap1".into(),
         always: false,

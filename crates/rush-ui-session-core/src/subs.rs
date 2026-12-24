@@ -78,7 +78,11 @@ pub fn kids_of(
                 id: id.clone(),
                 spawn,
                 sess: r.full.get(&format!("{SPAWN_PREFIX}{id}")).cloned(),
-                live: sp.live,
+                live: if sp.hosted.is_empty() {
+                    step_state(s, &sp.step).1
+                } else {
+                    sp.live
+                },
                 start: sp.born,
             });
     }
@@ -434,6 +438,9 @@ fn follow_run(
 #[derive(Default)]
 pub struct Reader {
     list: Subagents,
+    /// A replay is shared by the inline row and the detail pane. Read
+    /// again only when the child changes, until a transcript is available.
+    replays: HashMap<String, (Ms, bool, Arc<Session>)>,
     follow: Option<Box<dyn SubagentRuns>>,
     tails: HashMap<String, Followed>,
     /// The tasks' calls the numbers were last worked out for.
@@ -465,6 +472,8 @@ pub enum DetailSrc {
     Transcript { path: String, whole: bool },
     /// Another agent's session, read back by its adapter.
     History { kind: String, path: String },
+    /// A hosted session whose adapter has no transcript.
+    Hosted,
 }
 
 /// The run shown whole: opened in the subagents view, or beside its list
@@ -546,9 +555,7 @@ pub struct Runs {
     pub subs: Vec<Subagent>,
     /// Those listed beside its transcript, as last read.
     pub listed: Vec<Subagent>,
-    /// The hosted spawned agents no step's window holds (hostNone), and
-    /// when the hosted ones were last looked for.
-    pub host_none: HashSet<String>,
+    /// When hosted children were last looked for.
     pub hosted_at: Ms,
     /// Each run's numbers, by its id.
     pub stats: HashMap<String, RunStat>,
@@ -834,7 +841,34 @@ impl Ask {
         let mut r = reader.lock().unwrap_or_else(|e| e.into_inner());
         let mut got = Got::empty(self.now, self.path.clone());
         if let Some((h, parent)) = &self.spawned {
-            got.spawned = Some(h.spawned(parent));
+            let children = h.spawned(parent);
+            for child in &children {
+                let id = format!("{SPAWN_PREFIX}{}", child.id);
+                if child.beside || !child.transcript.is_empty() {
+                    r.replays.remove(&id);
+                    continue;
+                }
+                if r.replays
+                    .get(&id)
+                    .is_some_and(|(at, live, _)| (*at, *live) == (child.updated, child.live))
+                {
+                    continue;
+                }
+                if let Some(session) = h.replay_child(&child.id, &child.kind) {
+                    let session = Arc::new(session);
+                    let ag = super::overview::Agentry {
+                        reg,
+                        kind: &child.kind,
+                    };
+                    got.stats.insert(
+                        id.clone(),
+                        RunStat::of(&session, &self.calls).priced(&session, &ag),
+                    );
+                    got.full.insert(id.clone(), session.clone());
+                    r.replays.insert(id, (child.updated, child.live, session));
+                }
+            }
+            got.spawned = Some(children);
         }
         let hurry = |got: &mut Got| {
             let h = self.hurry.load(Ordering::Relaxed);
@@ -1164,6 +1198,18 @@ fn read_detail(
                 Err(e) => DetailGot::Failed(e.to_string()),
             }
         }
+        DetailSrc::Hosted => {
+            r.detail = None;
+            let Some((at, live, session)) = r.replays.get(id) else {
+                return DetailGot::Failed("no conversation available yet".into());
+            };
+            let seen = (id.to_string(), usize::from(*live), *at as u64);
+            if r.hist.as_ref() == Some(&seen) {
+                return DetailGot::History(None);
+            }
+            r.hist = Some(seen);
+            DetailGot::History(Some(Box::new((**session).clone())))
+        }
         DetailSrc::History { kind, path } => {
             r.detail = None;
             if r.hist.as_ref().is_some_and(|(at, ..)| at != id) {
@@ -1447,7 +1493,25 @@ impl Runs {
                 self.ask_only(h);
                 continue;
             }
+            // spawnedBy establishes membership even before the launcher
+            // appears, and even for harnesses that never record the call.
+            // Prefer a stable call id to a time match, including on replay.
+            let step = if !h.step.is_empty() {
+                // A background child's call can arrive after it finished.
+                // Keep the id so a later rebuild can attach it directly.
+                h.step.clone()
+            } else if let Some(r) = self
+                .spawns
+                .get(&h.id)
+                .filter(|r| !r.step.is_empty() && s.step_by_call(&r.step).is_some())
+            {
+                r.step.clone()
+            } else {
+                let wins = wins.get_or_insert_with(|| windows(s, now, SPAWN_GRACE));
+                claim(wins, &h.kind, &h.prompt, h.born, false).to_string()
+            };
             if let Some(r) = self.spawns.get_mut(&h.id) {
+                r.step = step;
                 r.missed = 0;
                 if r.path.is_empty() {
                     r.path = h.transcript;
@@ -1468,34 +1532,6 @@ impl Runs {
                 r.take_asks(h.needs, h.asking);
                 continue;
             }
-            if self.host_none.contains(&h.id) && h.step.is_empty() {
-                self.ask_only(h);
-                continue;
-            }
-            let mut step = h.step.clone();
-            if step.is_empty() || s.step_by_call(&step).is_none() {
-                if !step.is_empty() && s.partial {
-                    self.ask_only(h); // further back than read so far
-                    continue;
-                }
-                let wins = wins.get_or_insert_with(|| windows(s, now, SPAWN_GRACE));
-                step = claim(wins, &h.kind, &h.prompt, h.born, false).to_string();
-            }
-            if step.is_empty() {
-                // A child's host can arrive before its launch step.
-                if !s.partial && !h.live && h.step.is_empty() {
-                    self.host_none.insert(h.id.clone());
-                }
-                self.ask_only(h);
-                continue;
-            }
-            // A run now, what it asks is its run's; what was answered of
-            // it as an asker stays answered.
-            let answered = self
-                .askers
-                .remove(&h.id)
-                .map(|a| a.answered)
-                .unwrap_or_default();
             let row = spawn_row(&h.profile, &h.session_id);
             links.extend(row.clone());
             let mut r = SpawnRun {
@@ -1511,7 +1547,6 @@ impl Runs {
                 title: h.title,
                 detail: h.detail,
                 ended: h.ended,
-                answered,
                 row: row.unwrap_or_default(),
                 ..SpawnRun::default()
             };
@@ -2482,7 +2517,14 @@ fn took(m: &mut Model, key: &str, got: Got) -> Out {
                 det.view.err = e;
             }
         }
-        if let Some(s) = s {
+        // A hosted background launch returns long before its agent.
+        if let Some(s) = s
+            && !det
+                .id
+                .strip_prefix(SPAWN_PREFIX)
+                .and_then(|id| r.spawns.get(id))
+                .is_some_and(|run| !run.hosted.is_empty() && run.live)
+        {
             end_detail_turn(s, &r.subs, det, got.now);
         }
     }

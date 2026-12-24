@@ -588,7 +588,15 @@ pub fn unquote_arg(w: &str) -> String {
 /// and the model; None for any other step, or one naming no agent
 /// (toolRun, spawn.go:412; agtools.ReadSpawn).
 pub fn tool_run(st: &Step) -> Option<Spawn> {
-    if !is_spawn(&st.tool) {
+    let call = st.call();
+    if call.name == "run_agent" && !call.input.agent.is_empty() {
+        return Some(Spawn {
+            name: call.input.agent.clone(),
+            prompt: call.input.prompt.clone(),
+            ..Spawn::default()
+        });
+    }
+    if !is_spawn(&st.tool) || !call.input.child.is_empty() {
         return None;
     }
     #[derive(serde::Deserialize)]

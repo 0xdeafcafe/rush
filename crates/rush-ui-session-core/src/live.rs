@@ -806,9 +806,13 @@ impl Pre {
 /// is taken here and now.
 fn follow(m: &mut Model, key: &str, link: Arc<dyn Link>, r#gen: u64, stop: Arc<AtomicBool>) {
     let Some(tx) = m.sender() else {
+        // A one-shot render has no event loop. The first info closes
+        // the replay. Waiting for the host to disconnect hangs --render
+        // on every live session, including ones with active children.
         link.follow(&mut |batch| {
+            let replayed = batch.iter().any(|line| matches!(line, Said::Info(_)));
             take(m, key, r#gen, batch, false);
-            true
+            !replayed
         });
         return;
     };
