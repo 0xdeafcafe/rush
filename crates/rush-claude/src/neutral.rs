@@ -23,6 +23,9 @@ use crate::tools;
 pub struct Neutral {
     /// What each call still waiting for its result does, by its id.
     pub(crate) calls: HashMap<String, Kind>,
+    /// The call that first started each subagent heard from, by the
+    /// subagent's own id: its tasks name it by that.
+    pub(crate) subagents: HashMap<String, String>,
 }
 
 impl Neutral {
@@ -34,6 +37,13 @@ impl Neutral {
     /// never what you said (the host tells of that itself, and transcripts
     /// apart from these), so they're injected.
     pub(crate) fn message(&mut self, m: Message) -> event::Message {
+        if !m.agent_id.is_empty()
+            && !m.parent_tool_use_id.is_empty()
+            && !self.subagents.contains_key(&m.agent_id)
+        {
+            self.subagents
+                .insert(m.agent_id, m.parent_tool_use_id.clone());
+        }
         let mut out = event::Message {
             recorded_at: 0,
             role: match m.role {

@@ -15,7 +15,7 @@
 //! subagent waiting on a call is sure to make another request when the
 //! call returns, so there's no "will you come back" bet: the only cost
 //! is that request, against the rewrite it saves, and the rule spends no
-//! more than half that rewrite on one subagent.
+//! more than half that rewrite on step-ins in a row.
 //!
 //! [`ahead`] is the same rule a step earlier: a command that took longer
 //! than the cache lives the last time it ran in this project runs in the
@@ -37,6 +37,9 @@ pub enum Doing {
     /// the background (Claude Code: a shell command running for more
     /// than 2 seconds).
     Calling { call: String, movable: bool },
+    /// Waiting on a call that can't be moved, beside one that can: moving
+    /// that one wouldn't give the subagent its turn back.
+    Blocked,
     /// Between requests, or writing one: its next request is its own.
     #[default]
     Working,
@@ -56,7 +59,7 @@ pub struct Sub {
     /// The tokens its last request sent.
     pub context: i64,
     pub doing: Doing,
-    /// Times rush has stepped in for it already.
+    /// Times in a row rush has stepped in for it already.
     pub steps: u32,
 }
 
@@ -94,6 +97,9 @@ pub fn decide(s: &Settings, x: &Sub, now: Ms) -> Step {
         Doing::Idle => return Step::Let("nothing can refresh an idle subagent's cache"),
         Doing::Calling { movable: false, .. } => {
             return Step::Let("its call can't be moved to the background");
+        }
+        Doing::Blocked => {
+            return Step::Let("another call it waits on can't be moved to the background");
         }
         Doing::Calling { call, .. } => call,
         Doing::Finished => unreachable!(),
@@ -196,6 +202,11 @@ mod tests {
                 "a call that can't move",
                 sub(4 * MIN + 30_000, FIVE, 100_000, calling(false), 0),
                 Step::Let("its call can't be moved to the background"),
+            ),
+            (
+                "a call that can move beside one that can't",
+                sub(4 * MIN + 30_000, FIVE, 100_000, Doing::Blocked, 0),
+                Step::Let("another call it waits on can't be moved to the background"),
             ),
             (
                 "small",
