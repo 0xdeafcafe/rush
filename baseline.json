@@ -1,6 +1,6 @@
 {
- "commit": "9456afcc1a6fa8b4af708aefc5d2f05e87680f0c",
- "at": "2026-12-24T04:55:37Z",
+ "commit": "2f7c9b48593840d99adbe8a8a1e56a7b982f4a91",
+ "at": "2026-12-24T08:39:15Z",
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
@@ -705,6 +705,7 @@
  },
  "flagged": [
   "binary: rush, release",
+  "menubar feed: footprint",
   "open last 2 MB: allocations made",
   "open whole file, fetch+apply: allocations made",
   "open whole file: allocations made",
@@ -717,6 +718,7 @@
   "render 3000 turns w120: code: cold frame at the end, bytes",
   "render 3000 turns w120: cold frame at the end, bytes",
   "render 3000 turns w120: cold jump to the top (window), bytes",
-  "render 3000 turns w120: normal: cold frame at the end, bytes"
+  "render 3000 turns w120: normal: cold frame at the end, bytes",
+  "ui: footprint"
  ]
 }
