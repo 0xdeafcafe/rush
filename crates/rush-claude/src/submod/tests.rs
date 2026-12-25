@@ -252,3 +252,73 @@ fn a_refreshs_transcript_keeps_only_its_cost() {
         "where it begins isn't known"
     );
 }
+
+/// What a fork is told of instruction files that changed since its subagent
+/// was started is left out, and nothing else is: run as Claude Code would,
+/// by Node, where there is one that reads TypeScript.
+#[test]
+fn a_refresh_leaves_out_changed_instruction_files() {
+    const RUN: &str = r#"
+const { register } = await import(process.argv[1])
+const on = {}
+register((name, a, b) => { on[name] = b ?? a })
+const agents = [{ id: 'a1', taskStatus: 'running' }, { id: 'a2', taskStatus: 'completed' }]
+const got = {}
+let tick, asks
+const $ = {
+  env: { get: async () => 'asks' },
+  fs: { read: async () => JSON.stringify(asks) },
+  ui: { log: (t) => { got.log = t } },
+  clock: { now: async () => 0, every: (_, f) => { tick = f; return { cancel() {} } } },
+  agent: {
+    list: async () => agents,
+    spawn: async (s) => {
+      const id = 'f' + agents.length
+      agents.push({ id, description: s.description })
+      got['spawning ' + id] = await told(id, CHANGED)
+      return { agentId: id }
+    },
+  },
+}
+const told = async (agentId, text) =>
+  (await on['prompt.attachment']($, { type: 'instructions', agentId, text }, async (e) => ({ text: e.text }))).text
+const CHANGED = 'Instruction files were re-read after compaction; these differ'
+const FIRST = 'Codebase and user instructions are shown below.'
+await on['turn.complete']($, { agentId: 'a1' }, async () => {})
+asks = [{ n: 1, agent: 'a1', before: 1 }]
+await tick()
+got.fork = await told('f2', CHANGED)
+got.gone = await told('f2', 'Instructions no longer present: /a/CLAUDE.md')
+got.agent = await told('a1', CHANGED)
+got.main = await told(undefined, CHANGED)
+asks = [{ n: 2, agent: 'a2', before: 1 }]
+$.agent.spawn = async () => ({ agentId: 'f9' })
+await tick()
+got.copied = await Promise.all([told('f9', FIRST), told('f9', CHANGED)])
+console.log(JSON.stringify(got))
+"#;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/submod/register.ts");
+    let node = |args: &[&str]| std::process::Command::new("node").args(args).output();
+    if !node(&["--input-type=module-typescript", "-e", "let x: number = 1"])
+        .is_ok_and(|o| o.status.success())
+    {
+        eprintln!("no Node that reads TypeScript: not run");
+        return;
+    }
+    let out = node(&["--input-type=module", "-e", RUN, path.to_str().unwrap()]).unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let got: serde_json::Value = serde_json::from_slice(&out.stdout).expect(&err);
+    let changed = "Instruction files were re-read after compaction; these differ";
+    assert_eq!(
+        got,
+        json!({
+            "spawning f2": null,
+            "fork": null,
+            "gone": null,
+            "agent": changed,
+            "main": changed,
+            // Its subagent's own, which this process had not sent yet.
+            "copied": ["Codebase and user instructions are shown below.", changed],
+        })
+    );
+}
