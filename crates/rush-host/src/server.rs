@@ -765,9 +765,9 @@ pub fn run_with(reg: Registry, hooks: Hooks, id: &str) -> Result<(), String> {
             }
             restore_sleeping_info(&mut st, &old);
             restore_queue(&mut st, &old);
-            if st.info.queue.len() < old.queue.len() {
-                st.taken.forget(id);
-            }
+            let queue = st.info.queue.clone();
+            st.taken.settle(id, &queue);
+            st.taken.unheard();
             restore_decisions(&mut st, &old);
         }
         // Its info is written before it listens: a client that reaches
@@ -1667,7 +1667,14 @@ impl Host {
                 let mut st = self.lock();
                 if st.conn_key == key && st.conn.is_some() {
                     let conn = st.conn.clone().unwrap();
-                    if matches!(ev, Event::Init(_) | Event::Message(_) | Event::TurnEnd(_)) {
+                    // Not its start (Init), which comes before it has saved
+                    // what it was sent.
+                    let read = match &ev {
+                        Event::Message(m) => m.role == "assistant" && m.parent.is_empty(),
+                        Event::TurnEnd(_) => true,
+                        _ => false,
+                    };
+                    if read {
                         let id = st.cfg.id.clone();
                         st.taken.heard(&id);
                     }
@@ -2329,6 +2336,7 @@ impl Host {
         let b = st.info.to_json();
         let line: Arc<[u8]> = lines::info_line(&b).into();
         self.write_info(st, b);
+        st.taken.settle(&st.cfg.id, &st.info.queue);
         self.push_all(st, &line);
         self.upgrade_when_due(st);
     }
@@ -3879,6 +3887,7 @@ impl Host {
         let mut qe = queue_exchanges(&st.info);
         match o.op.as_str() {
             "queue_edit" => {
+                st.taken.retext(&st.cfg.id, &q[i], &o.text);
                 q[i] = o.text.clone();
                 if let Some(e) = &mut qe[i] {
                     e.text = o.text.clone();
@@ -3886,8 +3895,7 @@ impl Host {
             }
             "queue_remove" => {
                 let gone = q.remove(i);
-                let id = st.cfg.id.clone();
-                st.taken.off_queue(&id, &gone);
+                st.taken.off_queue(&st.cfg.id, &gone);
                 qi.remove(i);
                 qe.remove(i);
                 took_out(st, i);
@@ -3908,7 +3916,11 @@ impl Host {
                     return Err("agent messages keep their own sender; send them separately".into());
                 }
                 let next = q.remove(i + 1);
-                q[i] = format!("{}\n\n{next}", q[i]);
+                let both = format!("{}\n\n{next}", q[i]);
+                for t in [&q[i], &next] {
+                    st.taken.retext(&st.cfg.id, t, &both);
+                }
+                q[i] = both;
                 let im = qi.remove(i + 1);
                 qi[i].extend(im);
                 qe.remove(i + 1);

@@ -124,7 +124,12 @@ fn a_transcript_left_is_resumed() {
 ",
     );
     let acct = Account::at("x", dir.path().join("cfg"));
-    let cwd = dir.path().display().to_string();
+    // Worked in through a link, as macOS's /tmp is.
+    let real = std::fs::canonicalize(dir.path()).unwrap().join("work");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let cwd = link.display().to_string();
     let args = || {
         let o = StartOptions {
             dir: cwd.clone(),
@@ -142,15 +147,14 @@ fn a_transcript_left_is_resumed() {
     };
     let a = args();
     assert!(a.contains("--session-id") && !a.contains("--resume"), "{a}");
-    let p = acct.transcript_path(&cwd, "s-7");
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    std::fs::write(
-        &p, "{}
-",
-    )
-    .unwrap();
-    let a = args();
-    assert!(a.contains("--resume") && !a.contains("--session-id"), "{a}");
+    for d in [&*real.to_string_lossy(), &cwd] {
+        let p = acct.transcript_path(d, "s-7");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{}").unwrap();
+        let a = args();
+        assert!(a.contains("--resume") && !a.contains("--session-id"), "{a}");
+        std::fs::remove_file(&p).unwrap();
+    }
 }
 
 /// The conn answers rush's own tools itself, keeps their traffic off the
