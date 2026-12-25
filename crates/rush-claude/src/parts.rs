@@ -63,8 +63,15 @@ pub(crate) fn models() -> Vec<Choice> {
 impl Chooser for Claude {
     /// Claude Code's --model, --effort and --permission-mode.
     fn choices(&self) -> Choices {
+        let mut models = models();
+        // What Claude Code has come to offer since this was written.
+        for o in crate::offered::offered().iter() {
+            if o.value != "default" && !models.iter().any(|m| m.id == o.value) {
+                models.push(choice(&o.value, &o.description));
+            }
+        }
         Choices {
-            models: models(),
+            models,
             efforts: vec![
                 choice(
                     "low",
@@ -104,7 +111,10 @@ impl Chooser for Claude {
 impl DefaultModeler for Claude {
     /// The Opus a session runs when none is picked.
     fn default_model(&self) -> String {
-        "claude-opus-5-5".into()
+        ["default", "opus"]
+            .iter()
+            .find_map(|m| crate::offered::resolved(m))
+            .unwrap_or_else(|| "claude-opus-5-5".into())
     }
 }
 

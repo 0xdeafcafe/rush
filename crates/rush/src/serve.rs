@@ -7,10 +7,12 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rush_core::adapter::Registry;
+use rush_host::BinStamp;
 use rush_remote::others::Other;
 use rush_remote::{Ctx, Peer, Server, Session, StartRequest, load_config, save_config, token};
 
@@ -32,6 +34,7 @@ pub const REMOTE_USAGE: &str = "rush serve [--listen ADDR]
 
 /// Runs rush serve until it's interrupted.
 pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
+    let mut installed = Installed::at(rush_sys::selfexe::resolved().unwrap_or_default());
     let mut fs = Flags::new("serve", &["listen"], &[]);
     fs.parse(args)?;
     let mut cfg = load_config()?;
@@ -42,6 +45,7 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
     let push = rush_remote::push::Push::load(&cfg.origin)?;
     let mut srv = Server::new(cfg.clone(), tok, reg.clone());
     srv.push = Some(Arc::new(push));
+    srv.live_peers = true;
     let r = reg.clone();
     srv.start = Some(Arc::new(move |q: &StartRequest| {
         crate::session::start_requested(&r, q)
@@ -56,14 +60,6 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
     let ctx = Ctx::new();
     rush_host::threads_later();
     rush_watch::stop::on_signals();
-    {
-        let c = ctx.clone();
-        rush_core::threads::spawn("serve-signals", 0, move || {
-            while rush_watch::stop::sleep(Duration::from_secs(86_400)) {}
-            c.cancel();
-        })
-        .map_err(|e| e.to_string())?;
-    }
     let addr = ln.local_addr().map_err(|e| e.to_string())?;
     eprintln!(
         "rush serve: {} on http://{addr} (rush remote token shows the token)",
@@ -71,11 +67,100 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
     );
     let log: rush_remote::expose::Log = Arc::new(Mutex::new(std::io::stderr()));
     let srv = Arc::new(srv);
+    let onto: Arc<OnceLock<PathBuf>> = Arc::default();
+    {
+        let (c, srv, onto) = (ctx.clone(), srv.clone(), onto.clone());
+        rush_core::threads::spawn("serve-watch", 0, move || {
+            while rush_watch::stop::sleep(LOOK_EVERY) {
+                if let Some(exe) = installed.newer()
+                    && !srv.ssh_in_use()
+                {
+                    let _ = onto.set(exe);
+                    break;
+                }
+            }
+            c.cancel();
+        })
+        .map_err(|e| e.to_string())?;
+    }
     let sshd: rush_remote::expose::Up = {
         let (s, log) = (srv.clone(), log.clone());
         Arc::new(move |c: &Ctx| s.serve_ssh(c, &log))
     };
-    srv.run(&ctx, ln, log, Some(sshd))
+    srv.run(&ctx, ln, log, Some(sshd))?;
+    match onto.get() {
+        Some(exe) => Err(move_onto(exe)),
+        None => Ok(()),
+    }
+}
+
+/// How often serve looks whether another rush was installed over its own.
+const LOOK_EVERY: Duration = Duration::from_secs(30);
+
+/// How long another rush has to answer --version: nobody waits on it.
+const STARTS_WITHIN: Duration = Duration::from_secs(60);
+
+/// The rush serve runs as, as a file: once another is put there (an
+/// update, a build), serve moves onto it by itself, so the web app is never
+/// older than the rush installed. Rust-only: Go's serve ran on until it was
+/// restarted.
+struct Installed {
+    /// Found as serve starts: once replaced, Linux no longer names it.
+    exe: PathBuf,
+    was: BinStamp,
+    /// One that didn't start, said once.
+    bad: BinStamp,
+}
+
+impl Installed {
+    fn at(exe: PathBuf) -> Installed {
+        Installed {
+            was: BinStamp::of(&exe),
+            exe,
+            bad: BinStamp::default(),
+        }
+    }
+
+    /// The rush there now, when it's another one, whole, and starts. One
+    /// that doesn't is asked again at the next look.
+    fn newer(&mut self) -> Option<PathBuf> {
+        let now = BinStamp::of(&self.exe);
+        if self.was.is_zero() || now.is_zero() || now == self.was {
+            return None;
+        }
+        rush_sys::selfexe::wait(&self.exe, rush_sys::selfexe::SETTLE).ok()?;
+        match rush_sys::selfexe::starts(&self.exe, STARTS_WITHIN) {
+            Ok(()) => Some(self.exe.clone()),
+            Err(e) => {
+                if self.bad != now {
+                    eprintln!(
+                        "rush serve: the installed rush doesn't start, so this one stays: {e}"
+                    );
+                    self.bad = now;
+                }
+                None
+            }
+        }
+    }
+}
+
+/// The rush at exe in this one's place, in the same process, started as
+/// this one was. It returns only when that couldn't be done, with why; the
+/// system then starts serve again (Remote mode).
+fn move_onto(exe: &Path) -> String {
+    use std::os::unix::process::CommandExt;
+    let mut f = serde_json::Map::new();
+    f.insert("exe".into(), exe.to_string_lossy().into_owned().into());
+    rush_events::log("serve-moving", f);
+    rush_events::flush();
+    eprintln!("rush serve: another rush was installed; moving onto it");
+    let mut args = std::env::args_os();
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(argv0) = args.next() {
+        cmd.arg0(argv0);
+    }
+    let err = cmd.args(args).exec(); // only returns if it failed
+    format!("couldn't start the installed rush: {err}")
 }
 
 /// rush remote token|list|add|attach|remove.
@@ -437,6 +522,35 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// Serve moves onto another rush put in its place, once it starts.
+    #[test]
+    fn a_rush_installed_over_serves_is_seen() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("rush");
+        // Put there whole, by a rename, as an install does; dated, so two
+        // are never the same.
+        let put = |script: &str, secs: u64| {
+            let new = d.path().join("new");
+            std::fs::write(&new, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let at = std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000 + secs);
+            let f = std::fs::File::options().write(true).open(&new).unwrap();
+            f.set_modified(at).unwrap();
+            drop(f);
+            std::fs::rename(&new, &exe).unwrap();
+        };
+        put("exit 0", 0);
+        let mut i = Installed::at(exe.clone());
+        assert_eq!(i.newer(), None, "its own");
+        put("exit 3", 10);
+        assert_eq!(i.newer(), None, "one that doesn't start");
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(i.newer(), None, "gone for a moment");
+        put("exit 0", 20);
+        assert_eq!(i.newer(), Some(exe));
     }
 
     #[test]

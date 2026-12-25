@@ -17,6 +17,7 @@ use crate::client::peer_sessions;
 use crate::ctx::Ctx;
 use crate::http::{Request, Response};
 use crate::push::Notice;
+use crate::rows::{self, Sent};
 use crate::server::{Server, Session, sse, sse_headers};
 
 /// What about a session is worth a notification.
@@ -68,7 +69,15 @@ impl Seen {
         let mut out = Vec::new();
         for (m, l) in lists {
             for s in l {
-                let a = attention(&s.info);
+                // A run's end is told to the session that started it. All
+                // it can want of you is an answer.
+                let m_ = |k: &str| s.info.meta.get(k).map(String::as_str);
+                let run = rush_core::agent::subagent_of(m_("spawnedBy"), m_("startedFrom"));
+                let a = match run {
+                    Some(_) if s.alive && !s.info.needs.is_empty() => "needs you",
+                    Some(_) => "",
+                    None => attention(&s.info),
+                };
                 let key = format!("{m}/{}", s.info.id);
                 let mut mark = a.to_string();
                 if a == "finished" {
@@ -109,8 +118,11 @@ impl Server {
         };
         let mut seen = Seen::new();
         loop {
-            let mut lists = vec![(self.config.name.clone(), self.sessions())];
-            for p in &self.config.peers {
+            let marks = rows::marks();
+            let mut mine = self.sessions();
+            mine.retain(|s| !marks.hid(&s.info.id));
+            let mut lists = vec![(self.config.name.clone(), mine)];
+            for p in &self.peers() {
                 if let Ok(l) = peer_sessions(p) {
                     lists.push((p.name.clone(), l));
                 }
@@ -131,9 +143,13 @@ impl Server {
     /// The session list as Server-Sent Events: {"sessions":[…]} at once and
     /// whenever the list changes, and a keepalive comment every 15s. A
     /// browser's stream starts with {"me":ID}, the device it's signed in as.
+    /// ?rows=1 sends {"app":ID}, the web app serve has, then rows.rs's
+    /// instead, the web app's list, and after the first only what's changed: a phone needn't hear every session ever
+    /// started each time one of them works.
     pub(crate) fn sessions_stream(&self, r: &Request, cookie: Option<String>) -> Response {
         let me = cookie.and_then(|c| self.devs.web(&c)).map(|d| d.id);
         let ctx = r.ctx.clone();
+        let slim = r.query_get("rows").as_deref() == Some("1");
         let mut resp = Response::stream(
             200,
             Box::new(move |w: &mut dyn Write| {
@@ -146,13 +162,39 @@ impl Server {
                 // Reads the folder each second per stream.
                 let mut l = rush_host::Lister::default();
                 let mut last: Vec<u8> = Vec::new();
+                let mut sent = Sent::default();
                 let mut n = 0u64;
+                if slim {
+                    // Which web app this serve has: a page of another
+                    // loads itself again (core.js).
+                    if !sse(w, Some(&crate::web::app_line())) {
+                        return;
+                    }
+                    loop {
+                        let (marks, now) = (rows::marks(), rush_state::Time::now().to_ms());
+                        let rows = rows::list(&l.list_shared(), rows::up, &marks, now);
+                        let ok = match sent.next(rows) {
+                            Some(b) => {
+                                n = 0;
+                                sse(w, Some(&b))
+                            }
+                            // A message, not a comment: the browser can
+                            // tell a machine that's gone quiet by it.
+                            None if n % 15 == 14 => sse(w, Some(b"{}")),
+                            None => true,
+                        };
+                        if !ok || !ctx.sleep(Duration::from_secs(1)) {
+                            return;
+                        }
+                        n += 1;
+                    }
+                }
                 loop {
                     let out: Vec<Session> = l
                         .list()
                         .into_iter()
                         .map(|info| {
-                            let alive = rush_host::alive(info.host_pid);
+                            let alive = rows::up(&info);
                             Session { info, alive }
                         })
                         .collect();
@@ -218,6 +260,36 @@ mod tests {
         i.needs.clear();
         i.lost = true;
         assert_eq!(attention(&i), "stopped with an error");
+    }
+
+    #[test]
+    fn a_run_notifies_only_for_an_answer() {
+        let run = |f: fn(&mut Info)| {
+            vec![(
+                "mac".to_string(),
+                vec![s("r", |i| {
+                    i.meta.insert("spawnedBy".into(), "p".into());
+                    f(i);
+                })],
+            )]
+        };
+        for (what, f, want) in [
+            (
+                "finished",
+                (|i| {
+                    i.state = "idle".into();
+                    i.idle_since = Time::from_ms(1_000_000);
+                }) as fn(&mut Info),
+                0,
+            ),
+            ("failed", |i| i.error = "x".into(), 0),
+            ("decisions", |i| i.decisions = Some(Default::default()), 0),
+            ("approval", |i| i.needs = "approval".into(), 1),
+        ] {
+            let mut seen = Seen::new();
+            seen.look(&run(|_| {}));
+            assert_eq!(seen.look(&run(f)).len(), want, "{what}");
+        }
     }
 
     #[test]

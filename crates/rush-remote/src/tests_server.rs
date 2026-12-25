@@ -133,7 +133,8 @@ fn start_choices_are_private_and_loaded_per_agent() {
     assert_eq!(
         page_json(get("/api/agents/picker/choices")),
         json!({
-            "models":[{"id":"provider/model","note":"Fast","context":8192}], "efforts":["high"]
+            "models":[{"id":"provider/model","name":"provider/model","note":"Fast","context":8192}],
+            "efforts":["high"], "modes":[], "defaults":{"model":"","effort":"","mode":""}
         })
     );
     assert_eq!(get("/api/agents/paged/choices").status, 404);
@@ -775,6 +776,17 @@ fn devices_sign_in_and_revoke() {
         .unwrap()
         .id
         .clone();
+    // The phone's list stream, open as it's unpaired, ends with it.
+    let open = req(
+        "GET",
+        "/api/sessions/stream",
+        "",
+        &[("Cookie", &cookie(&phone))],
+    );
+    let stream = s.handler()(&open);
+    assert!(matches!(stream.body, Body::Stream(_)));
+    assert_eq!(s.live.count(&id), 1);
+    assert!(!open.ctx.done());
     let r = call(
         &s,
         "POST",
@@ -783,6 +795,9 @@ fn devices_sign_in_and_revoke() {
         &[("Authorization", &b), ("Content-Type", "application/json")],
     );
     assert_eq!(r.status, 200);
+    assert!(open.ctx.done(), "an unpaired device kept its stream");
+    drop(stream);
+    assert_eq!(s.live.count(&id), 0);
     assert_eq!(
         call(
             &s,
@@ -1021,6 +1036,42 @@ fn the_sessions_stream_starts_with_the_list() {
     assert!(got.starts_with("data: {\"sessions\":["), "{got}");
     assert!(got.contains("\"name\":\"first\""), "{got}");
     assert!(got.contains("\"alive\":false"), "{got}");
+    // The web app's: rows, and no session it leaves out.
+    let run = Info {
+        id: "d4d4d4d4".into(),
+        name: "a run long over".into(),
+        updated_at: Time::from_ms(1),
+        meta: [("spawnedBy".to_string(), "c3c3c3c3".to_string())].into(),
+        ..info
+    };
+    let dir = rush_host::dir("d4d4d4d4");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("info.json"), serde_json::to_vec(&run).unwrap()).unwrap();
+    let r = call(
+        &s,
+        "GET",
+        "/api/sessions/stream?rows=1",
+        "",
+        &[("Authorization", &bearer(TOKEN))],
+    );
+    let got = stream(r, 2);
+    // First which web app serve has, as the page it serves says its own.
+    let page = call(&s, "GET", "/", "", &[]);
+    let crate::http::Body::Bytes(page) = page.body else {
+        panic!("not bytes");
+    };
+    let page = String::from_utf8(page).unwrap();
+    let app = page.split("data-app=").nth(1).unwrap();
+    let app = &app[..app.find('>').unwrap()];
+    assert_ne!(app, "dev");
+    assert!(
+        got.starts_with(&format!(
+            "data: {{\"app\":\"{app}\"}}\n\ndata: {{\"rows\":["
+        )),
+        "{got}"
+    );
+    assert!(got.contains("\"name\":\"first\""), "{got}");
+    assert!(!got.contains("a run long over"), "{got}");
 }
 
 #[test]
@@ -1794,4 +1845,135 @@ fn browser_tail_keeps_outstanding_requests_and_the_latest_large_record() {
     assert!(!got.contains("old text") && got.contains("replay-"));
     assert!(got.contains(&"z".repeat(270_000)));
     assert!(got.contains(r#""t":"ready""#));
+}
+
+#[test]
+fn what_agents_tell_each_other_is_replayed_where_it_came() {
+    let _h = home();
+    let s = server(vec![]);
+    let mut replay = Vec::new();
+    let mut append = |event| {
+        replay.extend(rush_host::lines::event_line(&event).unwrap());
+        replay.push(b'\n');
+    };
+    for n in 0..100 {
+        if n == 10 || n == 95 {
+            append(Event::Exchange(Box::new(rush_core::event::Exchange {
+                archived: true,
+                id: format!("x{n}"),
+                direction: "received".into(),
+                phase: "result".into(),
+                text: format!("result {n}"),
+                ..Default::default()
+            })));
+        }
+        append(line_message(format!("line {n:03}").as_bytes()));
+    }
+    let _host = fake_host_with_replay("aa11aa16", "live", "", replay);
+    let get = |suffix: &str| {
+        call(
+            &s,
+            "GET",
+            &format!("/api/sessions/aa11aa16/events{suffix}"),
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        )
+    };
+    let got = stream(get("?resume=1&tail=1"), 84);
+    let at = |t: &str| got.find(t).unwrap_or_else(|| panic!("no {t}"));
+    assert!(at("line 094") < at("result 95") && at("result 95") < at("line 095"));
+    assert!(!got.contains("result 10"), "its page isn't this one");
+    let cursor = got
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .find(|v| v["t"] == "cut")
+        .unwrap()["e"]["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let older = page_json(get(&format!("/before?cursor={cursor}&limit=100")));
+    let events = older["events"].as_array().unwrap();
+    assert_eq!(events.len(), 21, "{older}");
+    assert_eq!(events[10]["e"]["Text"], "result 10");
+}
+
+/// A host sends its whole journal once its replay is over: each goes in by
+/// its time, and one from before the page waits for its own.
+#[test]
+fn a_hosts_journal_goes_in_by_time() {
+    let _h = home();
+    let s = server(vec![]);
+    let mut replay = Vec::new();
+    let mut line = |l: Vec<u8>| {
+        replay.extend(l);
+        replay.push(b'\n');
+    };
+    let t0 = 1_790_000_000_000i64;
+    for n in 0..100i64 {
+        line(rush_host::lines::time_line(t0 + n * 1000));
+        line(
+            rush_host::lines::event_line(&line_message(format!("line {n:03}").as_bytes())).unwrap(),
+        );
+    }
+    for n in [-500i64, 3, 40, 90, 200] {
+        let e = Event::Exchange(Box::new(rush_core::event::Exchange {
+            archived: true,
+            at: t0 + n * 1000 + 500,
+            id: format!("x{n}"),
+            direction: "received".into(),
+            phase: "result".into(),
+            text: format!("result {n}."),
+            ..Default::default()
+        }));
+        line(rush_host::lines::event_line(&e).unwrap());
+    }
+    let _host = fake_host_with_replay("aa11aa17", "live", "", replay);
+    let got = stream(
+        call(
+            &s,
+            "GET",
+            "/api/sessions/aa11aa17/events?resume=1&tail=1",
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        ),
+        86,
+    );
+    let at = |t: &str| got.find(t).unwrap_or_else(|| panic!("no {t} in {got}"));
+    for (after, what, before) in [
+        ("line 040", "result 40.", "line 041"),
+        ("line 090", "result 90.", "line 091"),
+    ] {
+        assert!(at(after) < at(what) && at(what) < at(before), "{what}");
+    }
+    assert!(at("line 099") < at("result 200."));
+    assert!(
+        !got.contains("result 3.") && !got.contains("result -500."),
+        "not this page's"
+    );
+}
+
+#[test]
+fn what_you_said_is_yours_when_a_transcript_is_read_back() {
+    let user = |text: &str| {
+        Event::Message(
+            serde_json::from_value(
+                serde_json::json!({"Role":"user","Injected":true,"Parts":[{"Kind":0,"Text":text}]}),
+            )
+            .unwrap(),
+        )
+    };
+    for (text, yours) in [
+        ("fix the paging", true),
+        ("is 1 < 2?", true),
+        ("[Request interrupted by user]", false),
+        (
+            "<task-notification><status>done</status></task-notification>",
+            false,
+        ),
+        ("<agent-message>x</agent-message>", false),
+    ] {
+        let v: Value = serde_json::from_str(&crate::server::as_told(&user(text)).unwrap()).unwrap();
+        assert_eq!(v["e"]["Injected"] == true, !yours, "{text}");
+    }
 }

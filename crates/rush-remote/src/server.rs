@@ -30,13 +30,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::config::{Config, current, hex, rand_bytes};
+use crate::config::{Config, Peer, current, hex, rand_bytes};
 use crate::ctx::Ctx;
 use crate::devices::{Device, Devices, LiveConns, device_name, same};
 use crate::expose::{Log, Up, expose, fields, say};
 use crate::http::{self, Request, Response};
 use crate::pair::{PairCodes, Pairing};
 use crate::push::{Notice, Push, Subscription};
+use crate::rows;
 
 /// A new session as a remote client asks for it: what the web app's form
 /// offers, and nothing that reaches past the agent.
@@ -54,6 +55,9 @@ pub struct StartRequest {
     pub model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    /// The permission mode; "" is the agent's own setting. Rust-only.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mode: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     /// The session id of a past session rush didn't start: it carries on
@@ -95,6 +99,9 @@ const COOKIE: &str = "rush_token";
 /// One machine's rush serve.
 pub struct Server {
     pub config: Config,
+    /// The peers are remote.json's as it is now, not config's as serve
+    /// began: one added, changed or removed is so at once. Rust-only.
+    pub live_peers: bool,
     pub token: String,
     /// Starts a session as rush session start does.
     pub start: Option<StartFn>,
@@ -117,6 +124,7 @@ impl Server {
     pub fn new(config: Config, token: String, reg: Registry) -> Server {
         Server {
             config,
+            live_peers: false,
             token,
             start: None,
             push: None,
@@ -128,6 +136,12 @@ impl Server {
             live: LiveConns::default(),
             tuis: crate::sshd::Tuis::default(),
         }
+    }
+
+    /// Whether a device is using rush over serve's SSH: ending serve would
+    /// cut it off.
+    pub fn ssh_in_use(&self) -> bool {
+        self.tuis.shown()
     }
 
     /// Serve's whole HTTP surface, as one handler.
@@ -207,8 +221,15 @@ impl Server {
         let Some(dev) = dev else {
             return fail(401, "sign in");
         };
-        let _live = self.live.add(&dev.id, r.ctx.clone());
+        let live = self.live.add(&dev.id, r.ctx.clone());
+        // Unpaired between the look and the count, it was missed by what
+        // ends the rest.
+        if !dev.id.is_empty() && !self.devs.has(&dev.id) {
+            return fail(401, "sign in");
+        }
         let mut resp = self.api(r, Some(c));
+        // Till it's written: a stream is open long after this returns.
+        resp.hold = Some(Box::new(live));
         if let Some(set) = cookie {
             resp.add("Set-Cookie", &set);
         }
@@ -280,7 +301,7 @@ impl Server {
             }
             ["api", "push"] => match m {
                 "GET" | "HEAD" => self.push_key(),
-                "POST" => self.push_subscribe(r),
+                "POST" => self.push_subscribe(r, cookie),
                 _ => allow(false, "GET, HEAD, POST").unwrap_or_else(|| fail(405, "")),
             },
             _ => text(404, "404 page not found\n"),
@@ -350,19 +371,43 @@ impl Server {
             name: self.config.name.clone(),
             me: true,
         }];
-        out.extend(self.config.peers.iter().map(|p| Machine {
-            name: p.name.clone(),
+        out.extend(self.peers().into_iter().map(|p| Machine {
+            name: p.name,
             me: false,
         }));
         write_json(&out)
     }
 
+    /// The other machines this one shows. One by this machine's own name
+    /// couldn't be told from it, so it's left out.
+    pub(crate) fn peers(&self) -> Vec<Peer> {
+        let mut ps = if self.live_peers {
+            current().peers
+        } else {
+            self.config.peers.clone()
+        };
+        ps.retain(|p| p.name != self.config.name);
+        ps
+    }
+
     // A read never signs an agent in. Only ask the selected agent for
     // models: a lister can talk to a local model server.
     fn agents(&self) -> Response {
+        // The one a session starts with when none is named (session.rs).
+        let c = rush_state::Store::load().config;
+        let first = c
+            .profile_for("", "")
+            .pick(&Default::default())
+            .map_or_else(|| c.default_agent(), |p| p.kind);
         let agents: Vec<_> = rush_host::kind::installed(&self.reg)
             .into_iter()
-            .map(|a| json!({"kind": a.kind().as_str(), "name": a.name()}))
+            .map(|a| {
+                let mut v = json!({"kind": a.kind().as_str(), "name": a.name()});
+                if a.kind().as_str() == first {
+                    v["default"] = json!(true);
+                }
+                v
+            })
             .collect();
         write_json(&agents)
     }
@@ -384,10 +429,31 @@ impl Server {
         let models: Vec<_> = choices
             .models
             .iter()
-            .map(|m| json!({"id": m.id, "note": m.note, "context": m.context}))
+            .map(|m| {
+                json!({"id": m.id, "name": self.reg.model_name(kind, &m.id),
+                    "note": m.note, "context": m.context})
+            })
             .collect();
         let efforts: Vec<_> = choices.efforts.iter().map(|e| &e.id).collect();
-        write_json(&json!({"models": models, "efforts": efforts}))
+        let modes: Vec<_> = choices
+            .modes
+            .iter()
+            .map(|m| json!({"id": m.id, "note": m.note}))
+            .collect();
+        // What a session starts with when none of these is picked.
+        let d = rush_state::Store::load().config.dispatch.resolved_for(kind);
+        // With none set, the agent's own, so it's named before you start.
+        let model = if d.model.is_empty() {
+            a.default_modeler()
+                .map(|m| m.default_model())
+                .unwrap_or_default()
+        } else {
+            d.model
+        };
+        write_json(
+            &json!({"models": models, "efforts": efforts, "modes": modes,
+            "defaults": {"model": model, "effort": d.effort, "mode": d.mode}}),
+        )
     }
 
     /// Session lists and the Agents tab share parsed info files. Lister
@@ -405,7 +471,7 @@ impl Server {
             .iter()
             .map(|info| {
                 let info = Info::clone(info);
-                let alive = rush_host::alive(info.host_pid);
+                let alive = rows::up(&info);
                 Session { info, alive }
             })
             .collect()
@@ -467,7 +533,7 @@ impl Server {
             // It's rush's now.
             crate::others::forget();
         }
-        let alive = rush_host::alive(info.host_pid);
+        let alive = rows::up(&info);
         write_json(&Session { info, alive })
     }
 
@@ -518,7 +584,7 @@ impl Server {
         let info = rush_host::read_info(id);
         let mut woke = false;
         let mut err: Option<String> = None;
-        let running = info.as_ref().is_ok_and(|i| rush_host::alive(i.host_pid));
+        let running = info.as_ref().is_ok_and(rows::up);
         if o.op == "send" && !running {
             woke = true;
             err = rush_host::ensure(id, "").err().map(|e| e.to_string());
@@ -563,7 +629,8 @@ impl Server {
     /// remote.json's: a request can't name somewhere else to go.
     fn proxy(&self, r: &Request, name: &str) -> Response {
         let rest = r.path.strip_prefix(&format!("/m/{name}")).unwrap_or("");
-        let Some(p) = self.config.peer(name).filter(|_| rest.starts_with("/api/")) else {
+        let peer = self.peers().into_iter().find(|p| p.name == name);
+        let Some(p) = peer.filter(|_| rest.starts_with("/api/")) else {
             return fail(404, "no such machine");
         };
         let mut url = format!("{}{rest}", p.url.trim_end_matches('/'));
@@ -574,6 +641,11 @@ impl Server {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
+            // A machine that's asleep says nothing at all. The body has no
+            // limit: a stream's is as long as it's open.
+            .timeout_resolve(Some(Duration::from_secs(5)))
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
             .build()
             .into();
         let mut b = ureq::http::Request::builder()
@@ -613,6 +685,14 @@ impl Server {
             }
         };
         let status = res.status().as_u16();
+        // The peer turning this hub's token away says nothing of the
+        // browser's own sign-in, which a 401 would end.
+        if status == 401 {
+            return fail(
+                502,
+                &format!("{name} doesn't take this machine's token for it"),
+            );
+        }
         let mut headers = Vec::new();
         for (k, v) in res.headers() {
             let k = k.as_str();
@@ -698,6 +778,9 @@ impl Server {
             return fail(404, "no such device");
         }
         self.live.drop_device(id);
+        if let Some(p) = &self.push {
+            p.drop_device(id);
+        }
         write_json(&json!({}))
     }
 
@@ -708,16 +791,26 @@ impl Server {
         }
     }
 
-    fn push_subscribe(&self, r: &Request) -> Response {
+    fn push_subscribe(&self, r: &Request, cookie: Option<String>) -> Response {
         let Some(p) = &self.push else {
             return fail(404, "notifications aren't set up here");
         };
-        let sub = match read_json::<Subscription>(r, 1 << 20) {
+        let mut sub = match read_json::<Subscription>(r, 1 << 20) {
             Ok(s) => s,
             Err(e) => return fail(400, &e),
         };
-        if let Err(e) = p.add(sub) {
-            return fail(400, &e);
+        let dev = cookie.and_then(|c| self.devs.web(&c)).map(|d| d.id);
+        sub.device = dev.clone().unwrap_or_default();
+        let new = match p.add(sub) {
+            Ok(new) => new,
+            Err(e) => return fail(400, &e),
+        };
+        if let Some(id) = dev.filter(|id| !self.devs.has(id)) {
+            p.drop_device(&id);
+            return fail(401, "sign in");
+        }
+        if !new {
+            return Response::new(204, Vec::new());
         }
         let p = p.clone();
         rush_core::threads::soon("push-on", move || {
@@ -745,8 +838,13 @@ impl Server {
         let full = r.query_get("full").as_deref() == Some("1");
         let resume = r.query_get("resume").as_deref() == Some("1");
         let tail = resume && !full && r.query_get("tail").as_deref() == Some("1");
+        // Where it left off: the header is EventSource's own, sent when it
+        // reconnects by itself; ?after= is the app opening another.
         let mut after = if resume {
-            r.header("last-event-id").to_owned()
+            match r.header("last-event-id") {
+                "" => r.query_get("after").unwrap_or_default(),
+                id => id.to_owned(),
+            }
         } else {
             String::new()
         };
@@ -768,14 +866,21 @@ impl Server {
                             return;
                         }
                     };
-                    if rush_host::alive(info.host_pid) {
+                    if rows::up(&info) {
                         if let Ok(c) = rush_host::Client::dial(&id) {
                             refused = 0;
                             let mut replay = Replay::begin(w, resume, &after, tail);
                             if !info.replay_from.is_zero() {
-                                history_events(&reg, &info, info.replay_from, full, &mut |t, b| {
-                                    replay.event(w, t, &b);
-                                });
+                                history_events(
+                                    &reg,
+                                    &info,
+                                    info.replay_from,
+                                    full,
+                                    resume,
+                                    &mut |t, b| {
+                                        replay.event(w, t, &b);
+                                    },
+                                );
                             }
                             let ok = pump(&ctx, &c, w, &mut replay);
                             after = replay.last;
@@ -799,7 +904,7 @@ impl Server {
                         if !resume {
                             send(w, "info", &data);
                         }
-                        history_events(&reg, &info, Time::default(), full, &mut |t, b| {
+                        history_events(&reg, &info, Time::default(), full, resume, &mut |t, b| {
                             replay.event(w, t, &b);
                         });
                         if !replay.finish(w) || (resume && !send(w, "info", &data)) {
@@ -863,14 +968,14 @@ impl Server {
         let mut page = BrowserPage::default();
         let mut hash = Sha256::new();
         let mut found = false;
-        let live = rush_host::alive(info.host_pid);
+        let live = rows::up(info);
         if !live || !info.replay_from.is_zero() {
             let before = if live {
                 info.replay_from
             } else {
                 Time::default()
             };
-            history_events(&self.reg, info, before, false, &mut |t, b| {
+            history_events(&self.reg, info, before, false, true, &mut |t, b| {
                 if !found {
                     found = page.scan(&mut hash, end, limit, t, b);
                 }
@@ -1665,6 +1770,19 @@ fn sse_data(w: &mut dyn Write, id: Option<&str>, data: &[u8]) -> bool {
 const BROWSER_RECORDS: usize = 80;
 const BROWSER_BYTES: usize = 256 << 10;
 
+/// Whether a message between agents is from a host's journal, not told now.
+fn archived(data: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(data).is_ok_and(|v| v["e"]["Archived"] == true)
+}
+
+/// What tells one message between agents from another.
+fn exchange_key(data: &[u8]) -> Option<String> {
+    let v = serde_json::from_slice::<Value>(data).ok()?;
+    let e = &v["e"];
+    let s = |k: &str| e[k].as_str().unwrap_or_default();
+    Some(format!("{}:{}:{}", s("Direction"), s("Phase"), s("ID")))
+}
+
 fn checkpoint(hash: &mut Sha256, kind: &str, data: &[u8]) -> Option<String> {
     if !matches!(kind, "message" | "turn_end" | "sent") {
         return None;
@@ -1690,6 +1808,11 @@ struct BrowserPage {
     sequence: usize,
     position: usize,
     partial: String,
+    /// When each of records was said, by the stamps between them (0 when
+    /// nothing said), the last left out's, and the clock as it stands.
+    times: VecDeque<i64>,
+    gone: i64,
+    now: i64,
 }
 
 impl BrowserPage {
@@ -1707,6 +1830,9 @@ impl BrowserPage {
             self.cut(&data);
         }
         let Some(id) = checkpoint(hash, t, &data) else {
+            if matches!(t, "exchange" | "stamp") {
+                self.state(t, &data);
+            }
             return false;
         };
         let found = id == end;
@@ -1719,15 +1845,39 @@ impl BrowserPage {
         self.bytes += data.len();
         self.position += 1;
         self.records.push_back((id, data));
+        self.times.push_back(self.now);
         while self.records.len() > 1 && (self.records.len() > limit || self.bytes > BROWSER_BYTES) {
             let (id, data) = self.records.pop_front().unwrap();
             self.bytes -= data.len();
+            self.gone = self.times.pop_front().unwrap_or_default();
             self.cursor = format!("replay-{id}");
             self.more = true;
         }
     }
 
+    /// Where in the page something a host's journal tells of goes, by
+    /// when it came: the host sends them all once its replay is over,
+    /// however old. None when it's from before this page; at the end when
+    /// nothing says when.
+    fn place(&self, data: &[u8]) -> Option<usize> {
+        let v = serde_json::from_slice::<Value>(data).ok()?;
+        let at = serde_json::from_value::<Time>(v["e"]["At"].clone())
+            .map(|t| if t.is_zero() { 0 } else { t.to_ms() })
+            .unwrap_or_default();
+        let known = self.times.iter().find(|t| **t != 0);
+        let Some(&oldest) = known.filter(|_| at != 0) else {
+            return Some(self.position);
+        };
+        let start = if self.gone != 0 { self.gone } else { oldest };
+        if self.more && at < start {
+            return None;
+        }
+        let after = self.times.iter().rposition(|t| *t != 0 && *t <= at);
+        Some(self.position - self.times.len() + after.map_or(0, |i| i + 1))
+    }
+
     fn state(&mut self, t: &str, data: &[u8]) {
+        let mut position = self.position;
         let key = match t {
             "cut" => {
                 self.cut(data);
@@ -1738,6 +1888,32 @@ impl BrowserPage {
                     && d.kind == event::PartKind::Text
                 {
                     self.partial.push_str(&d.text);
+                }
+                return;
+            }
+            // Between agents: drawn where it came, not one of the records
+            // a reconnect counts, since a host waking tells of old ones
+            // again.
+            "exchange" => match exchange_key(data) {
+                Some(k) => {
+                    // The journal's copy of one already told in its place.
+                    let key = (t.to_owned(), k);
+                    if self.state.contains_key(&key) {
+                        return;
+                    }
+                    match self.place(data) {
+                        Some(p) => position = p,
+                        None => return,
+                    }
+                    key
+                }
+                None => return,
+            },
+            "stamp" => {
+                if let Ok(v) = serde_json::from_slice::<Value>(data)
+                    && let Ok(t) = serde_json::from_value::<Time>(v["e"]["At"].clone())
+                {
+                    self.now = t.to_ms();
                 }
                 return;
             }
@@ -1768,11 +1944,11 @@ impl BrowserPage {
                     _ => (t.to_owned(), id),
                 }
             }
-            _ => return, // stamps, archived exchanges and other events the browser never draws
+            _ => return, // other events the browser never draws
         };
         self.sequence += 1;
         self.state
-            .insert(key, (self.position, self.sequence, data.to_vec()));
+            .insert(key, (position, self.sequence, data.to_vec()));
     }
 
     fn send(self, w: &mut dyn Write) -> bool {
@@ -1784,13 +1960,13 @@ impl BrowserPage {
             .state
             .into_iter()
             .filter_map(|((kind, _), (pos, seq, data))| {
-                if pos < first && matches!(kind.as_str(), "call_updated" | "error") {
+                if pos < first && matches!(kind.as_str(), "call_updated" | "error" | "exchange") {
                     return None;
                 }
                 Some((pos, seq, data))
             })
             .collect();
-        state.sort_by_key(|(_, seq, _)| *seq);
+        state.sort_by_key(|(pos, seq, _)| (*pos, *seq));
         let mut state = state.into_iter().peekable();
         for (n, (id, b)) in self.records.into_iter().enumerate() {
             while state.peek().is_some_and(|(pos, _, _)| *pos <= first + n) {
@@ -1815,10 +1991,26 @@ impl BrowserPage {
     }
 
     fn json(self) -> Response {
-        let events: Vec<Value> = self
-            .records
+        let first = self.position - self.records.len();
+        let mut between: Vec<_> = self
+            .state
             .into_iter()
-            .filter_map(|(_, b)| serde_json::from_slice(&b).ok())
+            .filter(|((kind, _), (pos, _, _))| kind == "exchange" && *pos >= first)
+            .map(|(_, v)| v)
+            .collect();
+        between.sort_by_key(|(pos, seq, _)| (*pos, *seq));
+        let mut between = between.into_iter().peekable();
+        let mut lines = Vec::new();
+        for (n, (_, b)) in self.records.into_iter().enumerate() {
+            while let Some((_, _, x)) = between.next_if(|(pos, _, _)| *pos <= first + n) {
+                lines.push(x);
+            }
+            lines.push(b);
+        }
+        lines.extend(between.map(|(_, _, x)| x));
+        let events: Vec<Value> = lines
+            .iter()
+            .filter_map(|b| serde_json::from_slice(b).ok())
             .collect();
         write_json(&json!({"events":events, "more":self.more, "cursor":self.cursor}))
     }
@@ -1886,6 +2078,9 @@ impl Replay {
                 self.after.clear();
                 self.failed = !sse(w, Some(br#"{"t":"resume"}"#));
             }
+        } else if self.replaying && t == "exchange" && archived(data) {
+            // Carrying on: what came since is in the host's replay itself,
+            // and the rest of its journal is already on the page.
         } else {
             self.failed = !sse_data(w, checkpoint.then_some(self.last.as_str()), data);
         }
@@ -2035,6 +2230,29 @@ fn parse_cursor(c: &str) -> Option<(u64, u64)> {
     (at <= end).then_some((end, at))
 }
 
+/// ev from a saved transcript as the web app is told it. Claude Code's
+/// text in your name all comes as put there by it, since a live host says
+/// what you sent itself; read back, there's no host to, so what isn't a
+/// wrapper of the agent's own is yours, as the terminal has it.
+pub(crate) fn as_told(ev: &Event) -> Result<String, event::CodecError> {
+    if let Event::Message(m) = ev
+        && m.injected
+        && m.role == "user"
+    {
+        let own = |p: &rush_core::event::Part| {
+            p.kind == rush_core::event::PartKind::Text
+                && (p.text.trim().starts_with("[Request interrupted by user")
+                    || rush_convo::injected(&p.text).is_some())
+        };
+        if !m.parts.iter().any(own) {
+            let mut m = m.clone();
+            m.injected = false;
+            return event::marshal(&Event::Message(m));
+        }
+    }
+    event::marshal(ev)
+}
+
 /// The answer of a page: its events as the wire's own {"t":…,"e":…}, the
 /// first cut of them skipped, with the next cursor and whether there's
 /// more before it.
@@ -2048,7 +2266,7 @@ fn page_json(groups: &[(u64, Vec<Event>)], cut: usize, cursor: &str, more: bool)
                 skipped += 1;
                 continue;
             }
-            if let Ok(e) = event::marshal(ev) {
+            if let Ok(e) = as_told(ev) {
                 if !first {
                     b.push(',');
                 }
@@ -2143,14 +2361,16 @@ pub fn send_history(
     full: bool,
     emit: &mut dyn FnMut(Vec<u8>),
 ) {
-    history_events(reg, info, before, full, &mut |_, b| emit(b))
+    history_events(reg, info, before, full, false, &mut |_, b| emit(b))
 }
 
+/// browser says which prompts are yours (as_told).
 fn history_events(
     reg: &Registry,
     info: &Info,
     before: Time,
     full: bool,
+    browser: bool,
     emit: &mut dyn FnMut(&str, Vec<u8>),
 ) {
     let Some((a, s)) = history_parts(reg, info) else {
@@ -2221,8 +2441,24 @@ fn history_events(
             emit("cut", br#"{"t":"cut"}"#.to_vec());
         }
     }
+    let mut told = 0;
     for ev in &evs {
-        if let Ok(b) = event::marshal(ev) {
+        // When it was said, for what agents told each other to go between.
+        if let Event::Message(m) = ev
+            && browser
+            && m.recorded_at != 0
+            && m.recorded_at != told
+        {
+            told = m.recorded_at;
+            let at = json!({ "At": Time::from_ms(told) });
+            emit("stamp", tagged("stamp", &at));
+        }
+        let b = if browser {
+            as_told(ev)
+        } else {
+            event::marshal(ev)
+        };
+        if let Ok(b) = b {
             emit(ev.name().unwrap_or_default(), b.into_bytes());
         }
     }

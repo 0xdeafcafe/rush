@@ -87,14 +87,15 @@ speed or memory claim has a number behind it.
 | `rush-prdrive`| `rush pr`: what's left before merge in order, trusted reviewers, reply/resolve guards, the detached follower that wakes a session only with news | `internal/prdrive`, `cmd/rush/pr.go`, `prfollow.go` |
 | `rush-remind` | reminders agents set: a file each under rush's folder, a detached waiter (`rush remind run`) that sleeps until due and sends it through the session's host, waking it; `when` read as a wait, a time of day or a date | `internal/remind`, `cmd/rush/remind.go` |
 | `rush-memory` | rush's side of an agent's memory notes: a note drafted from a few words by a cheap model the caller hands in, which notes are worth a look, those kept as they are (`memory-kept.json`), `rush memory add`'s flags, and `Keeper`, the agent's side of writing and tidying them: rush-claude's `keeper::NoteKeeper`, which the binary registers for the UI (`memreview::register_keeper`) and `rush memory` (in the binary) uses through the adapter's MemoryKeeper | `internal/memory`, `cmd/rush/memory.go` |
-| `rush-remote` | `rush serve`: the HTTP server in front of this machine's session hosts (web app, devices, pairing, push, a hub's peers, attach), what puts it in reach (Tailscale, Cloudflare), and its SSH (rush itself per paired key, kept 30 min after a drop): the transport is its own (sshwire.rs: curve25519, ed25519 host key, chacha20-poly1305 and AES-GCM, strict kex, re-keying) on ring, tested against this Mac's OpenSSH on loopback. The web app is rich, all client-side over the same API (new in the port): history pages back as you scroll (a byte cursor through the adapter's HistoryWindow, a count cursor where there is none), the conversation draws calls, todos and thinking as the TUI does, a session carries tabs (its subagents with their own conversations, its shells and background tasks, its changes, an overview read from its transcript), and a fleet screen spans the hub's peers' sessions beside rush-room's feed (chirps, replies, resolving; the feed itself is rush-room's board) | `internal/remote`, `cmd/rush/serve.go` |
+| `rush-remote` | `rush serve`: the HTTP server in front of this machine's session hosts (web app, devices, pairing, push, a hub's peers, attach), what puts it in reach (Tailscale, Cloudflare), and its SSH (rush itself per paired key, kept 30 min after a drop): the transport is its own (sshwire.rs: curve25519, ed25519 host key, chacha20-poly1305 and AES-GCM, strict kex, re-keying) on ring, tested against this Mac's OpenSSH on loopback. The web app is rich, all client-side over the same API (new in the port): history pages back as you scroll (a byte cursor through the adapter's HistoryWindow, a count cursor where there is none), the conversation draws calls, todos and thinking as the TUI does, a session carries tabs (its subagents with their own conversations, its shells and background tasks, its changes, an overview read from its transcript), home lists the hub's and its peers' sessions together, and rush-room's feed has a screen (chirps, replies, resolving; the feed itself is rush-room's board) | `internal/remote`, `cmd/rush/serve.go` |
 | `rush-testenv` | tests only: every test process in a throwaway home (see "Tests never reach the real home") | — |
 | `rush-efficiency` | where tokens go: transcripts read into hourly figures on threads of its own (a Store, its cache Go's), the savers and what they changed, findings, and the advisor's record, digest, briefs and passes (a model's call behind `advisor::Ask`) | `internal/efficiency`, `internal/advisor`, `adapters/claude/efficiency.go` |
 
-The [web app](docs/remote.md) filters session snapshots before nesting
-runs, keeps unchanged rows and folds across snapshots, and paints streamed
-Markdown once per animation frame. It reads the selected machine's installed
-agents through `rush_host::kind::installed` and asks only the selected adapter
+The [web app](docs/remote.md) is sent slim rows and then only what changed
+(`rows.rs`), from each machine at once. It keeps unchanged rows, and paints
+streamed Markdown once per animation frame, a block at a time. `rush serve`
+moves onto a rush installed over it, and open pages load the new app. It reads the
+selected machine's installed agents through `rush_host::kind::installed` and asks only the selected adapter
 for choices. The picker uses its `Chooser`, then a `ModelLister` on its first
 profile for account-specific models. Codex offers the configured model even
 without a cache, while leaving typed ids open. Kimi lists its configured
@@ -173,7 +174,12 @@ Claude, fleet, the other adapters) builds on these.
   news made (Rust-only); unmatched, it goes at its turn's end. Two or
   more of rush's PR news in a row draw as one card (`t<n>:news:<i>`): a
   row a pull request, how it stands at its last news and what came
-  before; opened, each its own card. `TaskStarted/Updated/Progress/Done` and
+  before; opened, each its own card. Results agents hand back don't part a
+  run of steps: those among it are one line under it, how many and whose
+  (`t<n>:results:<i>`); opened, a row each. Read back from the journal,
+  one goes in its turn by when it came (Go put them all at its end,
+  under the answer), and one from before a conversation whose end alone is
+  read waits for the whole; `rush serve` pages them by time the same way. `TaskStarted/Updated/Progress/Done` and
   `Background` keep `Session::jobs()` (`Job`, Go's jobs.go: running,
   backgrounded, ended, a shell task with no call of its own given a
   stand-in step); a task that ends or fires puts the turn the agent wakes
