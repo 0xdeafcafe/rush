@@ -88,15 +88,16 @@ server in front of those hosts. This is the simpler plan that replaced
     when it refuses, 504 when it doesn't answer in 15 seconds and 502 when it
     closes on it. A host from before protocol 13 answers nothing: there 202
     says only that the op was written to it.
+    A host has them from `proto` 13 on (`GET /api/sessions`).
     A send may name its message with a `key` of the client's own (at most 200
     bytes): after an error or no answer, send it again under the same key.
     - A key the host has queued, or has handed the agent, answers 202 and does
       nothing. Only the key counts: a new key with the same text runs.
     - It holds for a session's last 200 keys and across its hosts: the next
       host takes the queue over with its keys, and remembers what was handed
-      over once the agent has said something since. A host or an agent that
-      goes between the hand-over and that first word leaves a key that runs
-      again: the message may then be read twice, never lost.
+      over once the agent has answered since. A host or an agent that goes
+      between the hand-over and that answer leaves a key that runs again: the
+      message may then be read twice, never lost.
     - One taken off the queue (`queue_remove`) is let go of: sent again, it
       runs. One edited or merged in the queue stays taken.
     - A turn that failed keeps its key: to have the message read again on

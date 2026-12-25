@@ -1544,7 +1544,6 @@ pub(crate) fn under(p: &Path, root: &Path) -> bool {
     p == root || p.starts_with(&root)
 }
 
-/// A session id with a session folder behind it.
 /// The longest key a send takes.
 const KEY_MOST: usize = 200;
 
@@ -1596,6 +1595,7 @@ fn host_took(id: &str, o: &rush_host::Op) -> Result<(), (u16, String)> {
     }
 }
 
+/// A session id with a session folder behind it.
 fn valid_id(id: &str) -> bool {
     if id.is_empty() || id.contains(['/', '\\', '.']) {
         return false;

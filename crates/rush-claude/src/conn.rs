@@ -201,9 +201,13 @@ impl Driver for Claude {
         }
         // A first turn cut short (its host killed) left a transcript, and
         // Claude Code takes the id of one there only to resume it.
+        // It names its folder for the one it runs in with links followed.
+        let real = std::fs::canonicalize(&o.dir).unwrap_or_default();
         if !o.resume
             && !o.session_id.is_empty()
-            && acct.transcript_path(&o.dir, &o.session_id).exists()
+            && [&*o.dir, &*real.to_string_lossy()]
+                .iter()
+                .any(|d| acct.transcript_path(d, &o.session_id).exists())
         {
             o.resume = true;
         }

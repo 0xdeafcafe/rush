@@ -8,9 +8,10 @@
 //! message can't be lost:
 //!
 //! - queued, it's in info.json, which the next host takes the queue from;
-//! - handed over, the agent has said something since, and so has read it.
-//!   Before that an agent or a host that goes takes the key with it, and
-//!   the message sent again runs: said twice, at worst, never lost.
+//! - handed over, at once or from the queue, the agent has answered since,
+//!   and so has read it. Before that an agent or a host that goes takes the
+//!   key with it, and the message sent again runs: said twice, at worst,
+//!   never lost.
 //!
 //! A message taken off the queue is let go of: sent again, it's a new one.
 
@@ -25,13 +26,16 @@ use super::*;
 const KEYS_MOST: usize = 200;
 
 /// How far a send with a key has come.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Step {
     /// Its client's op is still being done.
     Taking,
-    /// The agent has it, and hasn't said anything since.
+    /// It waits in the queue: on disk, as the queue is.
+    Queued,
+    /// The agent has it, and hasn't answered since: not on disk.
     Handed,
-    /// It can't be lost: on disk.
+    /// The agent has read it: on disk.
     #[default]
     Kept,
 }
@@ -39,9 +43,9 @@ enum Step {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Key {
     key: String,
-    /// Its text's hash, to find it as it's taken off the queue.
+    /// Its text's hash, to find it in the queue.
     text: u64,
-    #[serde(skip)]
+    #[serde(default)]
     step: Step,
 }
 
@@ -68,13 +72,36 @@ impl Taken {
     }
 
     fn save(&self, id: &str) {
-        let kept: Vec<&Key> = self.0.iter().filter(|k| k.step == Step::Kept).collect();
-        if let Ok(b) = serde_json::to_vec(&kept) {
+        let safe = |k: &&Key| matches!(k.step, Step::Queued | Step::Kept);
+        let safe: Vec<&Key> = self.0.iter().filter(safe).collect();
+        if let Ok(b) = serde_json::to_vec(&safe) {
             let _ = crate::json::write_atomic(&file(id), &b);
         }
     }
 
-    /// The agent said something: it has read what it was handed.
+    /// Tells the messages that wait in queue from those handed over, as the
+    /// queue has just been written.
+    pub(super) fn settle(&mut self, id: &str, queue: &[String]) {
+        let open = |k: &Key| matches!(k.step, Step::Queued | Step::Handed);
+        if !self.0.iter().any(open) {
+            return;
+        }
+        let waits: Vec<u64> = queue.iter().map(|t| hash(t)).collect();
+        let mut any = false;
+        for k in self.0.iter_mut().filter(|k| open(k)) {
+            let step = if waits.contains(&k.text) {
+                Step::Queued
+            } else {
+                Step::Handed
+            };
+            any |= std::mem::replace(&mut k.step, step) != step;
+        }
+        if any {
+            self.save(id);
+        }
+    }
+
+    /// The agent answered: it has read what it was handed.
     pub(super) fn heard(&mut self, id: &str) {
         let mut any = false;
         for k in self.0.iter_mut().filter(|k| k.step == Step::Handed) {
@@ -91,19 +118,26 @@ impl Taken {
         self.0.retain(|k| k.step != Step::Handed);
     }
 
-    /// The newest message of this text was taken off the queue.
-    pub(super) fn off_queue(&mut self, id: &str, text: &str) {
+    fn queued(&mut self, text: &str) -> Option<usize> {
         let h = hash(text);
-        if let Some(i) = self.0.iter().rposition(|k| k.text == h) {
+        let mut ks = self.0.iter();
+        ks.rposition(|k| k.step == Step::Queued && k.text == h)
+    }
+
+    /// A queued message was taken off the queue.
+    pub(super) fn off_queue(&mut self, id: &str, text: &str) {
+        if let Some(i) = self.queued(text) {
             self.0.remove(i);
             self.save(id);
         }
     }
 
-    /// The queue the last host left isn't this one's: its messages are gone.
-    pub(super) fn forget(&mut self, id: &str) {
-        self.0.clear();
-        self.save(id);
+    /// A queued message's text is now to.
+    pub(super) fn retext(&mut self, id: &str, text: &str, to: &str) {
+        if let Some(i) = self.queued(text) {
+            self.0[i].text = hash(to);
+            self.save(id);
+        }
     }
 }
 
@@ -135,23 +169,20 @@ impl Host {
         }
         let r = send();
         let mut st = self.lock();
-        let queued = st.info.queue.iter().any(|q| q == text);
-        let id = st.cfg.id.clone();
+        let (id, queue) = (st.cfg.id.clone(), st.info.queue.clone());
         let t = &mut st.taken;
         let Some(i) = t.0.iter().rposition(|k| k.key == key) else {
-            return r; // taken off the queue meanwhile
+            return r;
         };
         if r.is_err() {
             t.0.remove(i);
             return r;
         }
-        t.0[i].step = if queued { Step::Kept } else { Step::Handed };
+        t.0[i].step = Step::Handed;
         while t.0.len() > KEYS_MOST {
             t.0.pop_front();
         }
-        if queued {
-            t.save(&id);
-        }
+        t.settle(&id, &queue);
         r
     }
 
@@ -229,6 +260,16 @@ mod tests {
         h.lock().info.queue.clone()
     }
 
+    fn answers(h: &Host) {
+        says(
+            h,
+            Event::Message(event::Message {
+                role: "assistant".into(),
+                ..event::Message::default()
+            }),
+        );
+    }
+
     /// The keys on disk: what the next host remembers.
     fn on_disk(id: &str) -> Vec<String> {
         Taken::load(id).0.into_iter().map(|k| k.key).collect()
@@ -273,7 +314,10 @@ mod tests {
             crate::client::read_info_file("taken2").unwrap().queue,
             ["two"]
         );
-        says(&h, Event::Message(event::Message::default()));
+        // Its start isn't its answer.
+        says(&h, Event::Init(Box::default()));
+        assert_eq!(on_disk("taken2"), ["b"]);
+        answers(&h);
         assert_eq!(on_disk("taken2"), ["a", "b"]);
 
         let (h, c2) = resting("taken2");
@@ -305,13 +349,63 @@ mod tests {
         assert_eq!(got(&c), ["one", "two"]);
     }
 
+    // One handed over from the queue is as unread as one handed over at
+    // once until the agent answers.
+    #[test]
+    fn a_queued_message_handed_over_unread_runs_again() {
+        let _home = Home::new();
+        let (h, c) = resting("taken7");
+        h.do_op(send("one", "a")).unwrap();
+        answers(&h);
+        h.do_op(send("two", "b")).unwrap();
+        says(&h, Event::TurnEnd(event::TurnEnd::default()));
+        assert_eq!(
+            (got(&c), queue(&h).len()),
+            (vec!["one".into(), "two".into()], 0)
+        );
+        assert_eq!(on_disk("taken7"), ["a"]);
+        let key = h.lock().conn_key;
+        h.take(Msg::Ended(key, None), &mut HashSet::new());
+        let c = Arc::new(Kept::default());
+        with_conn(&h, c.clone());
+        h.do_op(send("two", "b")).unwrap();
+        assert_eq!(got(&c), ["two"]);
+        answers(&h);
+        assert_eq!(on_disk("taken7"), ["a", "b"]);
+    }
+
+    // The next host keeps the keys of the queue it took over, and lets go
+    // of one whose message the last host had just handed over.
+    #[test]
+    fn a_queued_key_goes_with_its_queue() {
+        let _home = Home::new();
+        let (h, _c) = resting("taken8");
+        h.do_op(send("one", "a")).unwrap();
+        answers(&h);
+        for (text, key) in [("two", "b"), ("three", "c"), ("four", "d"), ("five", "e")] {
+            h.do_op(send(text, key)).unwrap();
+        }
+        let mut o = Op::named("queue_edit");
+        (o.index, o.text) = (0, "2".into());
+        h.do_op(o).unwrap();
+        let mut o = Op::named("queue_merge");
+        o.index = 1;
+        h.do_op(o).unwrap();
+        assert_eq!(queue(&h), ["2", "three\n\nfour", "five"]);
+        let mut t = Taken::load("taken8");
+        t.settle("taken8", &["2".into(), "three\n\nfour".into()]);
+        t.unheard();
+        let left: Vec<String> = t.0.into_iter().map(|k| k.key).collect();
+        assert_eq!(left, ["a", "b", "c", "d"]);
+    }
+
     // Taken off the queue, a message is let go of: sent again it's new.
     #[test]
     fn a_message_taken_off_the_queue_can_come_again() {
         let _home = Home::new();
         let (h, _c) = resting("taken4");
         h.do_op(send("go", "a")).unwrap();
-        says(&h, Event::Message(event::Message::default()));
+        answers(&h);
         h.do_op(send("yes", "b")).unwrap();
         let mut o = Op::named("queue_remove");
         o.was = "yes".into();
