@@ -111,6 +111,20 @@ server in front of those hosts. This is the simpler plan that replaced
   in rush's folder), reached over Tailscale and letting in the web app and
   SSH unless remote.json already says otherwise. Off stops it and takes its tailnet mappings down. macOS
   only; elsewhere run `rush serve` as a service of your own.
+- **Serve moves onto a newer rush by itself** (`crates/rush/src/serve.rs`,
+  Rust-only). Every 30 seconds it looks at its own binary; once another is
+  there (an update, a build), whole, and answers `--version`, it stops
+  taking requests, lets each write under way be answered (5 s at most) and
+  runs the installed one in the same process. One that doesn't start leaves
+  it as it was, saying so in the log. It waits while a device is using rush
+  over its SSH. Installing the update is still yours: the terminal's update
+  key, or `rush update` on a machine with no terminal open.
+  Open pages follow: the page (`data-app` in index.html) and the list
+  stream's first line, `{"app":ID}`, each name the app by a hash of its
+  files, and a page that hears another from the machine it came from loads
+  itself again, once. Never with pictures added, a message in the outbox, a
+  request under way or a sheet open; with words in a box only as you come
+  back to the page, where the draft is kept.
 - **Pairing a device.** Settings › Remote › *Pair a device* asks serve
   (`POST /api/pair`, with the token) for a one-time code: 8 characters
   (`K7QM-3XHP`, no letters that read as others), working once, for 10
@@ -144,54 +158,54 @@ server in front of those hosts. This is the simpler plan that replaced
   logins, sleep, orphans, tidying and notifications to it; with none, it
   leads, and a rush opened on the Mac later takes over.
 - **Web app** (`crates/rush-remote/web`) is plain HTML and JS with a
-  committed stylesheet, embedded by `crates/rush-remote/src/web.rs`.
-  The browser checks in `tools/web-check.cjs` run against fixture data
-  with Chrome and `playwright-core` on Node's module path. Routes
-  are the hash alone (`#/`, `#/s/<machine>/<id>`, `#/new`, `#/devices`,
-  `#/fleet`); each screen is a scope whose streams and timers end when you
-  leave it, and whose late answers are dropped, so nothing draws over the
-  screen you're on. Lists update their rows in place, keyed by id. The
-  session list comes from `GET /api/sessions/stream` (SSE: the list when it
-  changes, a keepalive every 15s, and first the browser's own device id); a
-  peer without it is polled. It also serves a PWA manifest and a service
-  worker.
-  - On home and fleet, press `/` to find sessions. Words match across
-    name, id, machine, folder, agent, model and activity. Pick a state
-    to narrow the list, or press Escape in search to clear both filters.
-    A matching run stays visible when its parent is filtered out.
-    Click a state heading to fold it until the next search or filter change.
-    The totals above the list include hidden sessions.
-  - A conversation renders streaming text once per animation frame and
-    pages its history back as you scroll up (the endpoint
-    above), keeps only a window of it in the DOM, and draws what a turn
-    holds as the TUI does: tool calls with their arguments and output,
-    files read and edited (a diff), todos, thinking, plans, subagent
-    spawns, questions and their answers.
-  - A session carries tabs beside its conversation: its **subagents** (each
-    one's status, model and activity, its own conversation a sheet away),
-    its **shells** (its tasks and background commands, to stop or read),
-    its **changes** (the working tree, as the changes sheet), and an
-    **overview** (the endpoint above, drawn as bars, tables and money).
-    Switching tabs keeps the session's stream running underneath and its
-    scroll position; the route is `#/s/<machine>/<id>/<tab>`.
-  - Every list of sessions (home, the sidebar, the fleet) draws the same
-    rows: a rule per state (needs you, working, idle, asleep, stopped) with
-    its count and spend, each session newest first with what it needs or is
-    doing, and the runs it spawned (`meta.spawnedBy`) nested under it with a
-    count of those at work.
-  - On a wide screen (1100px and up) a session keeps the machine's list
-    beside it, the one you're in marked, kept current from
-    `/api/sessions/stream`.
-  - **The fleet** (`#/fleet`) is the dashboard over every machine: counts
-    of what needs you, what's working, runs working, idle and the spend;
-    then every peer's sessions (through the hub's `/m/<name>` proxy) in one
-    list by state, each named with its machine when there's more than one;
-    and this machine's feed — threads with replies and resolving, a chirp to
-    post when the feed is on. Wide, the feed sits beside the sessions;
-    narrow, it's a tab.
-  - The page's Content-Security-Policy allows no inline styles: what's
-    sized at run time (the context bar, the composer's height) is set
-    through the CSSOM, and the rest are classes in `app.css`.
+  committed stylesheet, embedded by `crates/rush-remote/src/web.rs`:
+  `core.js` (words, markdown, asking a machine, the live lists, sheets, the
+  model picker), `lists.js` (home, the sidebar, a new session, devices, the
+  feed), `session.js` (one session) and `app.js` (signing in and routing).
+  `tools/web-check.cjs` checks it in Chrome against fixtures, with
+  `playwright-core` on Node's module path; its checks run at once, and one
+  can be named. Routes are the hash alone (`#/`, `#/s/<machine>/<id>[/tab]`,
+  `#/new[/machine]`, `#/devices`, `#/feed`). Each screen is a scope whose
+  streams, timers and listeners end when you leave it, and whose late
+  answers are dropped. A request always names its machine, and a machine
+  that isn't there any more is said to be gone, never swapped for another.
+  - **Home is every machine's sessions in one list**: what needs you,
+    what's working, recent (a day), and earlier, folded. Buttons narrow it
+    to one machine. A run is under the session that started it, three at
+    most, and one that waits on you is with what needs you, saying whose it
+    is. While you point at, press or scroll the list nothing in it moves.
+    `/` finds by name, folder, machine, agent or model.
+  - The list comes from `GET /api/sessions/stream?rows=1`, a stream a
+    machine: slim rows (`rows.rs`), then only what changed. It leaves out
+    what the terminal does: sessions you hid with all below them, and runs
+    over for a minute. What a run ended on is its answer to the session that
+    started it, so it's never listed as needing you. An idle stream sends
+    `{}` every 15s; after 35s of nothing the app says it's reconnecting and
+    opens another, keeping the rows it had. Without `rows=1` the stream is
+    the full list, as an attached rush reads it. A tab you aren't looking at
+    has no streams open, since a browser allows few to one place.
+  - **Enter sends**, on a phone too; with command, ctrl or shift it's a new
+    line, and a phone has a button for one. Enter that ends a composition
+    never sends. Typing, pasting and dictation go to the box wherever you
+    last clicked. A draft is kept per machine and session. What you send is
+    shown as sending, queued, or not confirmed; only one that was refused
+    goes back in the box, as another may have arrived.
+  - The conversation folds calls in a row into a line ("3 reads, 1 search")
+    and results agents hand back into another. Edits, agents and anything
+    that failed are always shown. It opens at its end, keeps to it until you
+    scroll up, pages back above, and keeps only a window in the DOM.
+  - What it asks you is above the box on every tab. *Always allow* and a
+    mode that never asks both want a second yes.
+  - **Now** is a line above the box, or a column on a wide screen: what the
+    session is doing, its plan, its agents, its shells, what it's changed,
+    and who else needs you. Rush works it out; no agent writes it. It has no
+    pull request or checks yet, as serve doesn't know them.
+  - A phone has three tabs, Chat, Changes and More (agents, shells, overview,
+    settings); a wide screen has them all. Settings change a session's
+    model, effort and permissions.
+  - The page's Content-Security-Policy allows no inline styles: what's sized
+    at run time (the box's height, the dock over a keyboard) is set through
+    the CSSOM, and the rest are classes in `app.css`.
 - **Native terminal, two ways.** `rush session --on <name> list|start|send|interrupt|stop|info|watch`
   goes over HTTP; `<name>` is a peer in `remote.json` (`rush remote add`), or `self`.
   `list --others` lists sessions Rush didn't start there, and `start --resume SESSION`
@@ -431,7 +445,8 @@ Four things the port added to the app, each behind the same token:
    output, diffs, todos, thinking, questions — as the TUI draws them.
 3. **A session has tabs**: subagents (each with its own conversation a
    sheet away), shells (tasks and background commands), changes, overview.
-4. **The fleet** (`#/fleet`): every peer's sessions beside the feed.
+4. **The fleet** (`#/fleet`): every peer's sessions beside the feed. Since
+   2026-12-25 Home lists every machine, and the feed is a screen of its own.
 
 Tested (`crates/rush-remote/src/tests_server.rs`, table-driven through the
 handler): pages back under both cursors — the byte cursor through line
@@ -448,9 +463,8 @@ switch, and every malformed post 400.
 
 ## Open questions
 
-- **The fleet's feed is one machine's.** The fleet screen spans every
-  peer's sessions, but its feed pane reads the board of the serve you
-  opened — each machine's board is its own (`rush-room` keeps one per
+- **The feed is one machine's.** Home spans every peer's sessions, but
+  the feed screen reads the board of the serve you opened — each machine's board is its own (`rush-room` keeps one per
   home), and nothing merges them. Right thing or not: should the fleet
   ask each machine and interleave the boards, or is one board the point
   (agents you share a home with)? Left as one machine's for now, the
@@ -459,16 +473,12 @@ switch, and every malformed post 400.
   install, assets embedded, keyed in-place updates and manual windowing
   already written. If the app outgrows that, the first thing to try is a
   vendored Preact + htm (about 11 KB, no build step), not React or Svelte.
-- **Live-tried, and not.** None of the four was driven against a real
-  `rush serve`: CI builds a binary artifact only for pushes to main, so a
-  branch has nothing to run, and local builds are off (CLAUDE.md). They
-  are covered by the handler tests above, and the app's JS only by
-  `node --check` — the fixture harness that drove the Go app in a real
-  browser (`testdata/controls.js`) has no Rust-port counterpart yet;
-  bringing it over is its own piece of work. A throwaway-home fixture
-  for that harness is drafted at `crates/rush-remote/testdata/mkfixture.py`
-  (a claude transcript with calls, todos and a subagent, the feed on),
-  waiting for a binary to serve it.
+- **Live-tried, and not.** Two real `rush serve`s in throwaway homes have
+  been driven from one browser: both machines in one list, a long
+  transcript paged once and in order, changes read through the hub, and a
+  frozen machine noticed and picked up again. The app itself is checked in
+  a real Chrome against fixtures (`tools/web-check.cjs`). Not tried: a real
+  iPhone, dictation, VoiceOver, and sending to a live agent.
 - **`?full=1` and the paged history are two doors to the same room.** The
   stream's whole-history mode is what *Show earlier* used; the app now
   pages instead, but `rush remote attach` still asks for `full`. Whether

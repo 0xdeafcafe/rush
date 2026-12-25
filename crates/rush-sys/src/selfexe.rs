@@ -86,6 +86,38 @@ pub fn wait(exe: &Path, settle: Duration) -> std::io::Result<()> {
     }
 }
 
+/// Whether the rush at exe starts: --version, within most. macOS scans a
+/// new program as it's first run, which can take several seconds.
+pub fn starts(exe: &Path, most: Duration) -> Result<(), String> {
+    let mut child = std::process::Command::new(exe)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(s)) => {
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut e, &mut err);
+                }
+                return Err(format!("{s}: {}", err.trim()));
+            }
+            Ok(None) if start.elapsed() > most => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("--version didn't answer in {}s", most.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

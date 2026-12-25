@@ -1,6 +1,8 @@
 //! List prices of Claude's models, and what tokens cost. Port of
 //! internal/adapters/claude/claude/pricing.go.
 
+use std::borrow::Cow;
+
 use rush_core::agent::TokenUsage;
 
 /// Dollars per million tokens. A cache_read of zero means 0.1x input.
@@ -28,12 +30,14 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-mythos-5-1", p(10.0, 50.0, 0.25)),
     ("claude-fable-5", p(10.0, 50.0, 0.0)),
     ("claude-mythos-5", p(10.0, 50.0, 0.0)),
+    ("claude-opus-5-6", p(4.0, 20.0, 0.20)),
     ("claude-opus-5-5", p(4.0, 20.0, 0.20)),
     ("claude-opus-5", p(5.0, 25.0, 0.0)),
     ("claude-opus-4-1", p(15.0, 75.0, 0.0)),
     ("claude-opus-4-0", p(15.0, 75.0, 0.0)),
     ("claude-opus-4-2025", p(15.0, 75.0, 0.0)),
     ("claude-opus-4", p(5.0, 25.0, 0.0)),
+    ("claude-sonnet-5-6", p(2.0, 10.0, 0.10)),
     ("claude-sonnet-5-5", p(2.0, 10.0, 0.10)),
     ("claude-sonnet-5", p(2.0, 10.0, 0.0)),
     ("claude-sonnet-4", p(3.0, 15.0, 0.0)),
@@ -43,21 +47,29 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-3-5-haiku", p(0.8, 4.0, 0.0)),
 ];
 
-/// The models Claude Code's --model aliases run now; by hand, moved when
-/// Claude Code's aliases move.
-pub(crate) fn alias(m: &str) -> Option<&'static str> {
-    Some(match m {
+/// The models Claude Code's --model aliases run now, as it last said
+/// (offered), else as they were when this was written.
+pub(crate) fn alias(m: &str) -> Option<Cow<'static, str>> {
+    // A full id is no alias: asked of every line priced, so told cheaply.
+    if m.is_empty() || m.contains('-') {
+        return None;
+    }
+    if let Some(id) = crate::offered::resolved(m) {
+        return Some(id.into());
+    }
+    Some(Cow::Borrowed(match m {
         "opus" => "claude-opus-5-5",
         "sonnet" => "claude-sonnet-5-5",
         "haiku" => "claude-haiku-5-5",
         "fable" => "claude-fable-5-2",
         _ => return None,
-    })
+    }))
 }
 
 /// The model's price, when it's one rush knows.
 pub fn price_for(model: &str) -> Option<Price> {
-    let model = alias(model.strip_suffix("[1m]").unwrap_or(model)).unwrap_or(model);
+    let full = alias(model.strip_suffix("[1m]").unwrap_or(model));
+    let model = full.as_deref().unwrap_or(model);
     PRICES
         .iter()
         .filter(|(pre, _)| model.starts_with(pre))
@@ -89,7 +101,8 @@ pub fn cost(model: &str, u: TokenUsage, fast: bool) -> f64 {
 /// The model's window: 1M for everything current, 200K for Haiku before
 /// 5.5.
 pub fn context_window(model: &str) -> i64 {
-    let model = alias(model.strip_suffix("[1m]").unwrap_or(model)).unwrap_or(model);
+    let full = alias(model.strip_suffix("[1m]").unwrap_or(model));
+    let model = full.as_deref().unwrap_or(model);
     if model.contains("haiku") && !model.contains("haiku-5") {
         200_000
     } else {
@@ -116,6 +129,8 @@ mod tests {
             ("fable", 8.0, 0.20),
             ("claude-fable-5-2", 8.0, 0.20),
             ("claude-fable-5-1", 10.0, 0.25),
+            ("claude-opus-5-6", 4.0, 0.20),
+            ("claude-sonnet-5-6", 2.0, 0.10),
             ("claude-sonnet-5", 2.0, 0.0),
         ] {
             let p = price_for(m).unwrap();

@@ -663,6 +663,7 @@ impl Inner {
                     return true;
                 }
                 if e.id == self.init_id && e.error.is_empty() {
+                    crate::offered::keep(e);
                     let carried = std::mem::take(&mut *lock(&self.carried));
                     if !carried.is_empty() {
                         self.sink.event(Event::Init(Box::new(event::Init {

@@ -16,13 +16,11 @@
 #tabpane fieldset{margin-block:calc(var(--spacing)*2)}
 #tabpane fieldset:first-child{margin-top:0}
 .tabular-nums{font-variant-numeric:tabular-nums}
-.ctxbar{margin-top:calc(var(--spacing)*2);height:6px;background-color:var(--color-input)}
-.ctxfill{height:100%;background-color:var(--color-orange)}
 .ttable{width:100%}
 .ttable td{padding-block:calc(var(--spacing)*.5);text-align:right;vertical-align:baseline;white-space:nowrap}
 .ttable td:first-child{text-align:left;color:var(--color-text);overflow-wrap:anywhere}
 .ttable td:nth-child(2){color:var(--color-dim)}
-/* ── the fleet screen's feed, hand-written ── */
+/* ── the feed, hand-written ── */
 .chirp{margin-inline:calc(var(--spacing)*3);margin-block:var(--spacing);border-left-style:var(--tw-border-style);border-left-width:2px;border-color:var(--color-edge);background-color:var(--color-chrome);padding-inline:calc(var(--spacing)*3);padding-block:calc(var(--spacing)*1.5)}
 .chirp>summary{gap:calc(var(--spacing)*2);min-width:0;align-items:baseline;list-style-type:none;display:flex}
 .chirp>summary::-webkit-details-marker{display:none}
@@ -38,13 +36,10 @@
 .chirp .actions .field{flex:1}
 #fsay{margin-inline:calc(var(--spacing)*3)}
 /* ── layout: CSP-safe helpers, the sidebar, the fleet dashboard, hand-written ── */
-.jump{position:fixed;right:14px;bottom:88px;z-index:5}
 .shrink-0{flex-shrink:0}
 .text-queue{color:rgb(var(--queue))}
 .text-orange{color:var(--color-orange)}.text-yellow{color:var(--color-yellow)}.text-blue{color:var(--color-blue)}.text-green{color:var(--color-green)}.text-red{color:var(--color-red)}.text-bright{color:var(--color-bright)}
 .step .agent{color:rgb(var(--queue))}
-.ctxfill{width:0;transition:width .2s ease-out}
-.ctxfill.ctx-hot{background-color:var(--color-red)}
 .row-top .tree{color:var(--color-faint);flex-shrink:0;white-space:pre}
 .row-top .tree:empty,.row-top .mach:empty{display:none}
 .row-top .mach{color:var(--color-dim);font-size:12px;flex-shrink:0}
@@ -66,14 +61,6 @@
 .side-sub{display:flex;gap:calc(var(--spacing)*2);flex-wrap:wrap;padding:calc(var(--spacing)*2) calc(var(--spacing)*3) 0;color:var(--color-dim);font-size:12px}
 .side-sub:empty{display:none}
 .side .rule{padding-top:calc(var(--spacing)*3)}
-.main-wide{max-width:84rem}
-.fleet-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:calc(var(--spacing)*6);padding-inline:calc(var(--spacing)*3)}
-.fleet-grid>section:last-child{border-left:1px solid var(--color-faint);padding-left:calc(var(--spacing)*3);min-height:60vh}
-.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:calc(var(--spacing)*2);padding:calc(var(--spacing)*3) calc(var(--spacing)*3) 0}
-.stat{border:1px solid var(--color-edge);padding:calc(var(--spacing)*2) calc(var(--spacing)*3);display:flex;flex-direction:column;min-width:0}
-.stat b{font-size:20px;line-height:1.2;font-variant-numeric:tabular-nums}
-.stat span{color:var(--color-dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-@media (max-width:40rem){.stats{grid-template-columns:repeat(3,minmax(0,1fr))}.stat b{font-size:17px}}
 .hidden{display:none!important}
 .say pre{white-space:pre;overflow-wrap:normal}
 
@@ -96,32 +83,160 @@
 /* Safari on a phone zooms in on a focused field whose text is under 16px */
 @media (pointer:coarse){input,textarea,select,.field,.composer textarea{font-size:16px}}
 
-.session-filter{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:.5rem;padding:1rem .75rem 0}
-.session-filter .field{min-width:0;height:2.5rem}
-.session-filter select{max-width:10rem}
-.session-filter button:disabled{visibility:hidden}
 #list:has(+ #oth #othlist) .empty[role=status]{display:none}
 #actions #new{color:var(--color-ground);background:var(--color-orange);font-weight:600;padding-inline:.75rem}
 #actions #new:hover{filter:brightness(1.1)}
 .row-sub .why .text-faint{color:var(--color-dim)}
-.session-filter select,.session-filter button,#mkform select{cursor:pointer}
 button.rule{width:100%;text-align:left;cursor:pointer}
 button.rule:is(:hover,:focus-visible) b{color:var(--color-orange)}
-@media(max-width:36rem){
-  .session-filter{grid-template-columns:minmax(0,1fr) auto;gap:.375rem}
-  .session-filter input{grid-column:1/-1}
-  .session-filter select{max-width:none}
-  .appbar{gap:.25rem;padding-inline:.5rem}
-  .appbar:has(#new){flex-wrap:wrap;padding-bottom:.375rem}
-  #actions:has(#new){width:100%;justify-content:space-between;flex-wrap:wrap}
-  #actions select{max-width:7rem}
-  .appbar-title:has(+ #actions #new) small{flex-wrap:wrap}
-  #actions .key{min-height:2.25rem}
-}
-.agent-options{display:flex;flex-wrap:wrap;gap:.75rem}
-.agent-options label{flex:1 1 9rem;min-width:0;color:var(--color-sub)}
-.agent-options label:first-child{flex-grow:3;flex-basis:15rem}
-.agent-options .field{display:block;margin-top:.25rem;height:2.5rem}
 #mkform fieldset{min-width:0}
-#modelNote{overflow-wrap:anywhere}
-#modelNote:empty{display:none}
+
+/* ── the look since the lists, the dock and the folded conversation ── */
+/* words read at 4.5:1 and more on what they're on, in either light */
+:root{--dim:158 152 142;--faint:84 79 73}
+@media (prefers-color-scheme:light){:root{--dim:102 95 86;--orange:172 70 36;--yellow:132 90 6;--green:30 108 56;--red:178 44 32}}
+body{font-family:var(--font-sans);font-size:15px;line-height:1.5;overflow-x:clip}
+pre,code,.glyph,.mark,.dl,.file,.cmd,.out{font-family:var(--font-mono)}
+pre,.dl,.out,.file{font-size:13px;line-height:1.5}
+small{font-size:13px}
+:is(a,button,summary,input,textarea,select):focus-visible{outline:2px solid var(--color-orange);outline-offset:1px}
+.field:focus,.box-row textarea:focus{outline:none}
+.key{border-radius:6px;justify-content:center;min-height:36px}
+.key-plain{color:var(--color-sub)}
+.key-bad{color:var(--color-red)}
+.field{border-radius:6px}
+.add-n{color:var(--color-green)}.del-n{color:var(--color-red)}
+.tag{font-size:12px;font-weight:400;color:var(--color-sub);background:var(--color-sel);border-radius:4px;padding:0 5px}
+.ask-for{display:block;color:var(--color-sub);font-size:13px}
+.ask-for .field{display:block;margin-top:4px;font-size:15px;min-height:42px;text-align:left}
+.pick:after{content:"▾";float:right;color:var(--color-dim)}
+.card{border:1px solid var(--color-faint);border-radius:8px;padding:14px}
+.card h2{font-weight:600;color:var(--color-bright);padding-bottom:4px}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:4px 14px}
+.facts dt{color:var(--color-dim)}.facts dd{overflow-wrap:anywhere;min-width:0}
+.pane-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:4px}
+.pane-title{color:var(--color-sub);font-weight:600;padding:14px 0 4px}
+/* rows */
+.row{padding-block:9px;min-height:44px}
+.row-run{padding-block:5px;padding-left:28px;min-height:0}
+.row-top b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.row-top time{color:var(--color-dim);font-size:13px;flex-shrink:0;font-variant-numeric:tabular-nums}
+.row-top .mach{border:1px solid var(--color-faint);border-radius:4px;padding:0 5px}
+.row-sub{font-size:13px}
+.row-sub .why{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.row-more{color:var(--color-sub);font-size:13px;padding-left:28px;min-height:36px}
+#list>.row-more[data-rest]{padding-left:12px}
+.row .mark{width:1ch;flex-shrink:0;color:var(--color-dim)}
+.row[data-state=blocked] .mark{color:var(--color-yellow)}
+.row:is([data-state=working],[data-state=starting]) .mark{color:var(--color-orange)}
+.row[data-state=idle] .mark{color:var(--color-green)}
+.menu-row{display:block;border-radius:6px}
+.menu-row small{display:block;color:var(--color-dim)}
+.menu-row[aria-selected=true]{background:var(--color-sel)}
+.rule{min-height:40px;font-size:13px}
+.trouble{display:flex;align-items:center;gap:8px;justify-content:space-between;margin:8px 12px;padding:8px 12px;border-radius:6px;background:var(--color-ask);color:var(--color-text);font-size:13px}
+.find{padding:10px 12px 0}
+.machs{display:flex;gap:6px;padding:10px 12px 0;overflow-x:auto;scrollbar-width:none}
+.machs button{white-space:nowrap;border:1px solid var(--color-faint);border-radius:18px;padding:0 13px;min-height:36px;color:var(--color-sub)}
+.machs button[aria-pressed=true]{background:var(--color-tab);border-color:var(--color-orange);color:var(--color-bright)}
+.how{border:1px solid var(--color-faint);border-radius:6px}
+.how small{display:block;color:var(--color-dim)}
+.opts{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr))}
+/* the session's tabs: a phone has three */
+.tabs{gap:4px;padding-inline:8px}
+.tabs .tab{flex:0 0 auto;padding:10px 12px;border-bottom:2px solid transparent;background:none}
+.tabs .tab-on{border-color:var(--color-orange);color:var(--color-bright)}
+.tab small{color:var(--color-dim);font-weight:400}
+.tab.narrow{display:none}
+@media (max-width:700px){.tab.narrow{display:block}.tab.wide{display:none}.tabs .tab{flex:1;text-align:center}}
+/* the conversation */
+#log{padding-top:8px;overflow-anchor:none}
+#log[hidden]{display:none}
+.say{padding-left:12px;font-size:16px;line-height:1.55;padding-block:6px}
+.say code{font-size:.88em;background:var(--color-chrome);border-radius:4px;padding:1px 4px}
+.say pre{background:var(--color-chrome);border-radius:6px;padding:10px 12px;overflow-x:auto}
+.say h1.md-h,.say h2.md-h{color:var(--color-bright);font-size:1.08em}
+.say ul{list-style:disc outside}
+.you{border-radius:0 6px 6px 0;font-size:16px;margin-inline:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.you>div{min-width:0;flex:1}
+.you .who{font-size:13px;line-height:1.85;color:var(--color-orange)}
+.waits{opacity:.92;border-style:dashed}
+.waits small{color:var(--color-sub)}
+.step,.steps{margin-inline:12px;padding-inline:0;border-radius:6px;background:none}
+.step>summary,.steps>summary{display:flex;align-items:baseline;gap:8px;min-height:32px;padding:5px 0;list-style:none;cursor:pointer;color:var(--color-sub);font-size:14px}
+.step>summary::-webkit-details-marker,.steps>summary::-webkit-details-marker,.change>summary::-webkit-details-marker{display:none}
+.step>summary .what,.steps>summary .what,.change>summary .what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.step>summary b{font-weight:600;color:var(--color-text)}
+.step .dir,.file .dir,.change .dir{color:var(--color-dim);font-weight:400}
+.step>summary .more{flex-shrink:0;font-size:13px}
+.step>summary .glyph{color:var(--color-dim)}
+.steps>summary:after,.exch>summary:after,.change>summary:after{content:"›";color:var(--color-dim)}
+.steps[open]>summary:after,.exch[open]>summary:after,.change[open]>summary:after{content:"⌄"}
+summary .ok{color:var(--color-dim)}summary .bad{color:var(--color-red)}summary .run{color:var(--color-orange)}
+.run-body{border-left:1px solid var(--color-faint);margin-left:4px;padding-left:4px}
+.step[data-err]{background:var(--color-err);padding-inline:8px;margin-inline:4px}
+.step[data-kind=agent]{background:none}
+.step-body{padding:0 0 10px 4px;overflow-wrap:anywhere}
+.step-body pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.step .file,.pane .file{color:var(--color-text);padding-block:2px}
+.exch .step-body{padding-left:12px;border-left:1px solid var(--color-faint)}
+.diff{border-radius:6px;overflow:hidden;background:var(--color-chrome);margin-block:4px}
+.dl{display:flex;gap:8px;padding-inline:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dl i{font-style:normal;width:1ch;flex-shrink:0;user-select:none}
+.dl.add{background:rgb(var(--green)/.13)}.dl.del{background:rgb(var(--red)/.13)}
+.dl.add i{color:var(--color-green)}.dl.del i{color:var(--color-red)}
+.dl.hunk{color:var(--color-dim);padding-block:3px}
+.change{border-bottom:1px solid var(--color-faint)}
+.change>summary{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;list-style:none}
+#earlier{display:flex;margin:4px auto}
+/* the dock: what it's at, what it asks, and the message box */
+.dock{position:fixed;inset-inline:0;bottom:0;z-index:20;margin-inline:auto;max-width:48rem;background:var(--color-ground);border-top:1px solid var(--color-faint);padding-bottom:env(safe-area-inset-bottom)}
+.jump{position:absolute;right:12px;top:-48px;width:40px;height:40px;border:1px solid var(--color-edge);border-radius:20px}
+.now{display:flex;gap:16px;overflow-x:auto;scrollbar-width:none;padding:0 12px;font-size:13px}
+.now a{display:flex;align-items:center;gap:6px;white-space:nowrap;min-height:34px;color:var(--color-sub);max-width:75vw}
+.now b{display:none}
+.now .w{overflow:hidden;text-overflow:ellipsis}
+.asks{max-height:55dvh;overflow-y:auto}
+.ask{margin:6px 12px;border-radius:0 6px 6px 0}
+.ask h3{font-weight:600;color:var(--color-bright);padding-bottom:4px}
+.ask-body{max-height:36dvh;overflow-y:auto}
+.ask .actions{display:flex;gap:8px;padding-top:8px;flex-wrap:wrap}
+.ask .actions .key{min-height:42px;min-width:76px}
+.q{border:0;padding:0 0 10px;min-width:0}
+.q legend{color:var(--color-text);padding-bottom:4px}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:7px 0;cursor:pointer}
+.opt>span{min-width:0;flex:1}.opt input{margin-top:4px;width:18px;height:18px;flex-shrink:0;accent-color:var(--color-orange)}
+.opt small{display:block;color:var(--color-sub)}
+.opt pre{overflow-x:auto;margin-top:4px;padding:8px;background:var(--color-chrome);border-radius:6px;font-size:12px}
+.dock .composer{position:static;padding:4px 12px 8px;background:none}
+.box-row{display:flex;align-items:flex-end;gap:2px;border:1px solid var(--color-edge);border-radius:10px;padding:4px;background:var(--color-input)}
+.box-row:focus-within{border-color:var(--color-orange)}
+.box-row textarea{flex:1;min-width:0;resize:none;background:none;border:0;padding:7px 4px;font-size:16px;line-height:1.4;color:var(--color-bright);max-height:180px}
+.box-row textarea::placeholder{color:var(--color-dim)}
+.box-row .key{height:36px}
+.touch{display:none}
+@media (hover:none) and (pointer:coarse){
+  .touch{display:inline-flex}
+  .key,.box-row .key{min-height:44px;min-width:44px}
+  .now a{min-height:40px}.step>summary,.steps>summary{min-height:44px;align-items:center}
+}
+.sheet{border-radius:12px 12px 0 0}
+@media (min-width:640px){.sheet{border-radius:10px}}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px}
+.sheet-head b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sublog .step,.sublog .steps,.sublog .you{margin-inline:0}.sublog .say{padding-inline:0}
+.toast{border-radius:6px}
+@media (min-width:1100px){body.with-side .dock{left:320px}}
+/* wide enough, what it's at has a column of its own */
+@media (min-width:1420px){
+  body.with-side.with-now #main{margin-right:320px;margin-left:auto}
+  body.with-side.with-now .dock{right:300px}
+  .with-side .now{position:fixed;right:0;top:calc(3.25rem + 1px);width:280px;flex-direction:column;gap:0;padding:12px 16px;overflow:visible}
+  .with-side .now:before{content:"Now";color:var(--color-dim);font-size:13px;padding-bottom:4px}
+  .with-side .now a{display:grid;grid-template-columns:1.5ch 1fr;gap:0 8px;padding-block:7px;white-space:normal;max-width:none;border-top:1px solid var(--color-faint)}
+  .with-side .now b{display:block;font-weight:400;color:var(--color-dim)}
+  .with-side .now .w{grid-column:2;color:var(--color-text);overflow-wrap:anywhere}
+}
+@media (max-width:1419px){.now a[data-key=ask]{display:none}}
+@media (max-width:700px){#sub .text-orange{display:none}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

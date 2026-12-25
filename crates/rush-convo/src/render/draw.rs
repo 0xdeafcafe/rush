@@ -852,9 +852,12 @@ impl<'a> Drawer<'a> {
     fn story(&mut self) {
         let items = &self.t.items;
         let mut run: Vec<usize> = Vec::new();
+        // Results its agents handed back among those steps: they don't
+        // part the run, and are one line under it (Rust-only).
+        let mut got: Vec<usize> = Vec::new();
         let mut at = 0;
         for (i, it) in items.iter().enumerate() {
-            if run.is_empty() {
+            if run.is_empty() && got.is_empty() {
                 self.bangs_upto(i);
             }
             match it {
@@ -866,9 +869,14 @@ impl<'a> Drawer<'a> {
                     continue;
                 }
                 Item::Thinking(_) => continue,
+                it if agent_result(it) => {
+                    got.push(i);
+                    continue;
+                }
                 _ => {}
             }
             self.flush_story(&mut run, at);
+            self.results(&std::mem::take(&mut got));
             self.bangs_upto(i);
             self.item(i);
             if let Item::Step(id) = it
@@ -878,7 +886,25 @@ impl<'a> Drawer<'a> {
             }
         }
         self.flush_story(&mut run, at);
+        self.results(&got);
         self.bangs_upto(usize::MAX);
+    }
+
+    /// The results at these items: one as its own row, more as one line.
+    fn results(&mut self, at: &[usize]) {
+        let items = &self.t.items;
+        let run: Vec<&Exchange> = at
+            .iter()
+            .filter_map(|&i| match &items[i] {
+                Item::Exchange(x) => Some(&x.exchange),
+                _ => None,
+            })
+            .collect();
+        match run[..] {
+            [] => {}
+            [one] => self.exchange(one),
+            _ => self.results_run(at[0], &run),
+        }
     }
 
     fn flush_story(&mut self, run: &mut Vec<usize>, at: usize) {
@@ -1161,10 +1187,19 @@ impl<'a> Drawer<'a> {
                 i = j;
                 continue;
             }
-            if !self.o.verbose && step_of(i).is_some() && i < keep {
+            // Results its agents handed back don't part a run of steps:
+            // they're one line under it (Rust-only).
+            let result = |i: usize| !prose && agent_result(&items[i]);
+            if !self.o.verbose && (result(i) || step_of(i).is_some() && i < keep) {
                 let mut j = i;
-                while j < keep && j < hi {
-                    let Some(id) = step_of(j) else { break };
+                while j < hi {
+                    if result(j) {
+                        j += 1;
+                        continue;
+                    }
+                    let Some(id) = step_of(j).filter(|_| j < keep) else {
+                        break;
+                    };
                     let st = self.s.step(id);
                     if shown(st) {
                         break;
@@ -1177,11 +1212,15 @@ impl<'a> Drawer<'a> {
                     }
                     j += 1;
                 }
-                if j - i >= 2 || runs && j > i {
-                    let ids: Vec<StepId> = (i..j).filter_map(step_of).collect();
+                let ids: Vec<StepId> = (i..j).filter_map(step_of).collect();
+                let got: Vec<usize> = (i..j).filter(|&k| result(k)).collect();
+                if ids.len() >= 2 || !got.is_empty() || runs && j > i {
                     let r = format!("{}:run:{i}", self.r);
                     self.memoized(i, j, |d| {
-                        if !d.o.open.get(&r).copied().unwrap_or(false) {
+                        if ids.is_empty() {
+                        } else if ids.len() == 1 && !runs {
+                            d.step(ids[0], 0);
+                        } else if !d.o.open.get(&r).copied().unwrap_or(false) {
                             d.run(&r, &ids);
                             // What the run did that you'd want to see
                             // stays out, what's about one change as one
@@ -1201,6 +1240,7 @@ impl<'a> Drawer<'a> {
                                 }
                             });
                         }
+                        d.results(&got);
                     });
                     i = j;
                     continue;
@@ -1326,6 +1366,22 @@ impl<'a> Drawer<'a> {
                 // rush's news of pull requests, two or more in a row: one
                 // card, drawn at the first (Rust-only).
                 let items = &self.t.items;
+                if agent_result(&items[i]) {
+                    if i > 0 && agent_result(&items[i - 1]) {
+                        return; // the run's line, drawn at its first, has it
+                    }
+                    let run: Vec<&Exchange> = items[i..]
+                        .iter()
+                        .map_while(|it| match it {
+                            Item::Exchange(y) if agent_result(it) => Some(&y.exchange),
+                            _ => None,
+                        })
+                        .collect();
+                    if run.len() < 2 {
+                        return self.exchange(&x.exchange);
+                    }
+                    return self.results_run(i, &run);
+                }
                 if !pr_news(&items[i]) {
                     return self.exchange(&x.exchange);
                 }
@@ -1343,6 +1399,53 @@ impl<'a> Drawer<'a> {
                     return self.exchange(&x.exchange);
                 }
                 self.news_run(i, &run);
+            }
+        }
+    }
+
+    /// Results its agents handed back, two or more in a row, as one line:
+    /// how many, and whose; opened, each its own row again (Rust-only).
+    fn results_run(&mut self, i: usize, run: &[&Exchange]) {
+        let r = format!("{}:results:{i}", self.r);
+        let picked = self.o.selected == r;
+        let mut names: Vec<&str> = Vec::new();
+        let mut from: Vec<&str> = Vec::new();
+        for e in run {
+            let name = first_non_empty(&[&e.sender.name, &e.sender.kind, "agent"]);
+            let id = first_non_empty(&[&e.sender.session_id, name]);
+            if !from.contains(&id) {
+                from.push(id);
+                names.push(name);
+            }
+        }
+        let whose = if from.len() == 1 {
+            one_line(names[0])
+        } else {
+            format!("{} agents", from.len())
+        };
+        let open = self.o.open.get(&r).copied().unwrap_or(self.o.verbose);
+        let hint = match (picked, open) {
+            (true, true) => key_hint("space", "folds"),
+            (true, false) => key_hint("space", "shows each"),
+            (false, true) => faint("▾"),
+            (false, false) => faint("▸"),
+        };
+        let head = self
+            .sp(GUTTER)
+            .and(paint(C_BLUE, "← "))
+            .and(paint(C_TEXT, &format!("{} results", run.len())))
+            .and(dim(&format!(" from {whose}")));
+        let mut line = head;
+        // Whose they were, as far as there's room.
+        let room = self.cw.saturating_sub(line.width() + hint.width() + 3);
+        if !open && from.len() > 1 && room > 12 {
+            let all: Vec<String> = names.iter().map(|n| one_line(n)).collect();
+            line = line.and(faint(&format!("  {}", all.join(", "))).truncate(room, &faint("…")));
+        }
+        self.add(&r, Color::Default, line, hint);
+        if open {
+            for e in run {
+                self.exchange(e);
             }
         }
     }
@@ -5330,6 +5433,18 @@ fn exchange_body(e: &Exchange, text: &str) -> String {
         }
         _ => text.to_owned(),
     }
+}
+
+/// Whether it's a result an agent handed back to this one.
+pub(crate) fn agent_result(it: &Item) -> bool {
+    matches!(it, Item::Exchange(x) if x.exchange.direction != "sent"
+        && x.exchange.phase == "result"
+        && pr_news_parts(&x.exchange.text).is_none())
+}
+
+/// Whether two items are drawn as one, at the first of their run.
+pub(crate) fn one_run(a: &Item, b: &Item) -> bool {
+    (pr_news(a) && pr_news(b)) || (agent_result(a) && agent_result(b))
 }
 
 /// Whether an item is rush's news of a pull request (rush pr follow).
