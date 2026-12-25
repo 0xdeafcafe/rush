@@ -2951,9 +2951,12 @@ to the second), where nothing can be moved, only for a 5-minute cache of
 the smallest context worth it or more, and while refreshes since its last
 request cost under half a rewrite (5, about 27 minutes). What each did cost
 counts too (`subkeep::cost`): one more goes only while the sum and another
-like the last stay under half the rewrite, as a fork can be told of what
-changed since its subagent's last request (tens of thousands of tokens for
-an instruction file), which it writes each time. Its next request
+like the last stay under half the rewrite. Any compaction in the process has
+Claude Code read the instruction files again, and one that changed is told
+whole to every agent at its next request, a fork's too: tens of thousands of
+tokens, written once, and again only when the file has changed again. A
+module's `prompt.attachment` hook could leave that out, but Claude Code's
+own `cc-plugin-sec-default` takes the event first. Its next request
 starts all of it over. None is made while the account is at a limit. A held
 queue holds none: the subagent works on. The kind of call doesn't matter,
 nor how many are open, nor whether another subagent started this one. An
