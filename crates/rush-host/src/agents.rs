@@ -757,7 +757,8 @@ mod tests {
         let defs = agent_defs(&reg, "claude", &rush_state::Store::load().config, "5m");
         let names: Vec<&str> = defs.keys().map(String::as_str).collect();
         assert_eq!(names, ["fable", "haiku", "opus", "sonnet"]);
-        // Fable is there for when the user names it, and says no more.
+        // Fable is described as Claude Code does. Held back, it's there for
+        // when the user names it, and says no more.
         let what = |settings: &str, name: &str| -> String {
             std::fs::write(_home.path().join("config.json"), settings).unwrap();
             let defs = agent_defs(&reg, "claude", &rush_state::Store::load().config, "5m");
@@ -765,18 +766,24 @@ mod tests {
             v["description"].as_str().unwrap().to_string()
         };
         let by_name = "Only when the user asks for it by name.";
-        assert_eq!(what("{}", "fable"), by_name);
-        let tagged = r#"{"modelGuides":{"claude/fable":{"tags":["UI"]}}}"#;
+        assert!(what("{}", "fable").contains("most capable model"));
+        let held = r#"{"modelTiers":{"fable":"by-name"}}"#;
+        assert_eq!(what(held, "fable"), by_name);
+        let tagged =
+            r#"{"modelTiers":{"fable":"by-name"},"modelGuides":{"claude/fable":{"tags":["UI"]}}}"#;
         assert_eq!(what(tagged, "fable"), by_name);
         let moved = r#"{"modelTiers":{"fable":"top","opus":"by-name"}}"#;
         assert!(what(moved, "fable").contains("most capable model"));
         assert_eq!(what(moved, "opus"), by_name);
-        std::fs::write(_home.path().join("config.json"), "{}").unwrap();
-        let shell = agents_prompt(&reg, "pi");
-        assert!(
-            shell.contains("fable (only when the user asks for it by name)"),
-            "{shell}"
-        );
+        for (settings, says) in [("{}", false), (held, true)] {
+            std::fs::write(_home.path().join("config.json"), settings).unwrap();
+            let shell = agents_prompt(&reg, "pi");
+            assert_eq!(
+                shell.contains("fable (only when the user asks for it by name)"),
+                says,
+                "{shell}"
+            );
+        }
     }
 
     #[test]

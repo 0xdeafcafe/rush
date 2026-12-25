@@ -736,9 +736,6 @@ fn cell_pick_key(m: &mut Model, s: &str) -> Out {
 
 /// The tier model c of agent kind's name puts it in.
 fn named_tier(kind: &str, c: &Choice) -> Tier {
-    if by_name(&Default::default(), &c.id).is_some() {
-        return Tier::ByName;
-    }
     let local = reg().provider_of(kind) == "ollama";
     place(&c.id, c.context, local).tier
 }
@@ -751,8 +748,5 @@ fn tier_of(cfg: &rush_state::Config, kind: &str, c: &Choice) -> Tier {
     cfg.model_tiers
         .get(&c.id)
         .and_then(|t| Tier::parse(t))
-        .unwrap_or_else(|| {
-            let local = reg().provider_of(kind) == "ollama";
-            place(&c.id, c.context, local).tier
-        })
+        .unwrap_or_else(|| named_tier(kind, c))
 }

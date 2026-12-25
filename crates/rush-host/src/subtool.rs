@@ -1077,7 +1077,7 @@ mod tests {
     /// has asked for it.
     #[test]
     fn a_model_run_by_name_is_chosen_once_asked_for() {
-        let _home = Home::new();
+        let home = Home::new();
         let sa = SubAgents {
             reg: Registry::new(),
             parent: "caller01".into(),
@@ -1104,11 +1104,22 @@ mod tests {
             ready: true,
             ..Default::default()
         }]);
-        for (name, model) in [
+        let held = [
             ("fable", ""),
             ("claude", "fable"),
             ("claude", "claude-fable-5-1"),
-        ] {
+        ];
+        // With no config, any may be chosen.
+        said("");
+        for (name, model) in held {
+            assert!(sa.choose(&ps, name, model).is_ok(), "{name} {model}");
+        }
+        std::fs::write(
+            home.path().join("config.json"),
+            r#"{"modelTiers":{"fable":"by-name"}}"#,
+        )
+        .unwrap();
+        for (name, model) in held {
             said("");
             let err = sa.choose(&ps, name, model).unwrap_err();
             assert!(

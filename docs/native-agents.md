@@ -98,7 +98,7 @@ Three traits can sit on top of a tier: `long-context`, `vision` and `cheap`.
 
 ## Models that run only by name
 
-Agents don't choose some models on their own. They start one when the user asks for it by name. Fable is one by default (`BY_NAME_WORDS` in `others.rs`). `"modelTiers": { "gpt-6-astra": "by-name" }` adds another, and `"modelTiers": { "fable": "top" }` lets agents choose Fable again. `t` in Settings › Config sets both. An entry for a plain name covers that family's versioned ids: `fable` covers `claude-fable-5-2`. An entry for the exact id wins.
+Agents don't choose some models on their own. They start one when the user asks for it by name. None is one by default: with no config, agents may start every model, and each is listed and placed in a tier as its vendor and its name say. `"modelTiers": { "fable": "by-name" }` in `config.json` holds Fable back. `t` in Settings › Config sets the same. An entry for a plain name covers that family's versioned ids: `fable` covers `claude-fable-5-2`. An entry for the exact id wins.
 
 - **What agents see:** the type stays, so a request for it resolves, but its description is "Only when the user asks for it by name." Its strengths and the user's tags are left out. This applies to every list: Claude Code's types, `run_agent`, `spawn_agent`, `start_agent` and the shell list.
 - **Tiers:** no tier picks it, with any trait, and no tier's description names it (`Tier::ByName`).

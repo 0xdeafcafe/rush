@@ -1,5 +1,5 @@
 //! Models that run only when the user asks for them by name (Tier::ByName:
-//! Fable, and those Settings › Config puts there). A host keeps which of
+//! those Config.model_tiers holds back; none unless it does). A host keeps which of
 //! them its user's newest message named (Config.asked_models), and every
 //! way an agent starts another on a model it names is refused unless that
 //! one did. An ask lasts through its turn and the ones the agent takes up
@@ -93,6 +93,15 @@ mod tests {
     fn refused_until_the_user_names_it() {
         let home = Home::new();
         session("plain001", "");
+        // With no config, nothing is held back.
+        for model in ["fable", "claude-fable-5-2", "opus", "gpt-6-astra"] {
+            assert_eq!(refusal("plain001", model), None, "{model}");
+        }
+        std::fs::write(
+            home.path().join("config.json"),
+            r#"{"modelTiers":{"fable":"by-name"}}"#,
+        )
+        .unwrap();
         session("asked001", r#","askedModels":["fable"]"#);
         session("child001", r#","meta":{"spawnedBy":"asked001"}"#);
         session("child002", r#","meta":{"spawnedBy":"plain001"}"#);

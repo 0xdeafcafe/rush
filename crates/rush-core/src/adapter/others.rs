@@ -171,10 +171,6 @@ pub fn place(id: &str, context: i64, local: bool) -> Placement {
     Placement { tier, traits }
 }
 
-/// Families that run only when the user asks for them by name, unless
-/// Settings › Config puts them in a tier (Config.model_tiers).
-const BY_NAME_WORDS: &[&str] = &["fable"];
-
 /// What an agent is told a Tier::ByName model is for, in place of what it
 /// does well.
 pub const BY_NAME_NOTE: &str = "Only when the user asks for it by name";
@@ -185,8 +181,9 @@ fn bare(id: &str) -> &str {
 }
 
 /// The name that holds model id back until the user says it, when it runs
-/// only then: the entry of tiers (Config.model_tiers) that says so, else
-/// its family's word. None for any other model. An entry for a plain name
+/// only then: the entry of tiers (Config.model_tiers) that says so. None
+/// for any other model, so for all of them unless the user's config holds
+/// one back. An entry for a plain name
 /// ("fable") covers the ids of that family ("claude-fable-5-2"); one for
 /// the id itself wins over it.
 pub fn by_name(tiers: &BTreeMap<String, String>, id: &str) -> Option<String> {
@@ -196,16 +193,11 @@ pub fn by_name(tiers: &BTreeMap<String, String>, id: &str) -> Option<String> {
         return (t == Tier::ByName).then_some(b);
     }
     let words = id_words(&b);
-    if let Some((w, t)) = words
-        .iter()
-        .filter(|w| w.chars().all(|c| c.is_ascii_lowercase()))
-        .find_map(|w| set(w).map(|t| (w, t)))
-    {
-        return (t == Tier::ByName).then(|| w.clone());
-    }
-    words
+    let (w, t) = words
         .into_iter()
-        .find(|w| BY_NAME_WORDS.contains(&w.as_str()))
+        .filter(|w| w.chars().all(|c| c.is_ascii_lowercase()))
+        .find_map(|w| set(&w).map(|t| (w, t)))?;
+    (t == Tier::ByName).then_some(w)
 }
 
 /// The word a name by_name gave is said by: fable for claude-fable-5-2,
@@ -226,7 +218,7 @@ pub fn names_said(tiers: &BTreeMap<String, String>, text: &str) -> Vec<String> {
         said.iter()
             .any(|s| s == w || s.trim_end_matches(|c: char| c.is_ascii_digit()) == w)
     };
-    let mut names: Vec<String> = BY_NAME_WORDS.iter().map(|w| w.to_string()).collect();
+    let mut names: Vec<String> = Vec::new();
     for (k, t) in tiers {
         let k = bare(k).to_lowercase();
         if Tier::parse(t) == Some(Tier::ByName) && !names.contains(&k) {
@@ -350,10 +342,11 @@ mod tests {
             .collect()
     }
 
-    /// Fable runs only when asked for by name, by every id it has;
-    /// Settings puts it in a tier, and any other model where Fable was.
+    /// A model runs only when asked for by name where the config says so,
+    /// by every id it has. With no config, none does.
     #[test]
     fn some_models_run_only_by_name() {
+        let held = tiers(&[("fable", "by-name")]);
         let moved = tiers(&[
             ("fable", "top"),
             ("opus", "by-name"),
@@ -361,16 +354,15 @@ mod tests {
             ("claude-opus-5-1", "workhorse"),
         ]);
         for (set, id, want) in [
-            (&tiers(&[]), "fable", Some("fable")),
-            (&tiers(&[]), "fable[1m]", Some("fable")),
-            (&tiers(&[]), "claude-fable-5-2", Some("fable")),
-            (
-                &tiers(&[]),
-                "us.anthropic.claude-fable-5-1-v1:0",
-                Some("fable"),
-            ),
-            (&tiers(&[]), "opus", None),
-            (&tiers(&[]), "", None),
+            (&tiers(&[]), "fable", None),
+            (&tiers(&[]), "claude-fable-5-2", None),
+            (&tiers(&[]), "gpt-6-astra", None),
+            (&held, "fable", Some("fable")),
+            (&held, "fable[1m]", Some("fable")),
+            (&held, "claude-fable-5-2", Some("fable")),
+            (&held, "us.anthropic.claude-fable-5-1-v1:0", Some("fable")),
+            (&held, "opus", None),
+            (&held, "", None),
             (&moved, "fable", None),
             (&moved, "claude-fable-5-2", None),
             (&moved, "opus[1m]", Some("opus")),
@@ -388,17 +380,19 @@ mod tests {
     /// A message names a by-name model by its word, whatever is around it.
     #[test]
     fn a_message_names_a_model_by_its_word() {
-        let astra = tiers(&[("gpt-6-astra", "by-name")]);
+        let held = tiers(&[("fable", "by-name")]);
+        let astra = tiers(&[("fable", "by-name"), ("gpt-6-astra", "by-name")]);
         let moved = tiers(&[("fable", "top")]);
         for (set, text, want) in [
-            (&tiers(&[]), "have Fable review it", vec!["fable"]),
-            (&tiers(&[]), "use claude-fable-5-2.", vec!["fable"]),
-            (&tiers(&[]), "fable5.2 please", vec!["fable"]),
-            (&tiers(&[]), "no fable", vec!["fable"]),
-            (&tiers(&[]), "old fables and affable people", vec![]),
-            (&tiers(&[]), "use astra", vec![]),
+            (&tiers(&[]), "have Fable review it", vec![]),
+            (&held, "have Fable review it", vec!["fable"]),
+            (&held, "use claude-fable-5-2.", vec!["fable"]),
+            (&held, "fable5.2 please", vec!["fable"]),
+            (&held, "no fable", vec!["fable"]),
+            (&held, "old fables and affable people", vec![]),
+            (&held, "use astra", vec![]),
             (&astra, "use astra, not Fable", vec!["fable", "gpt-6-astra"]),
-            (&moved, "write it", vec![]),
+            (&moved, "have Fable review it", vec![]),
         ] {
             assert_eq!(names_said(set, text), want, "{text}");
         }
