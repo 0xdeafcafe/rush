@@ -1558,11 +1558,8 @@ impl Host {
         st.conn = None;
         st.info.claude_pid = 0;
         st.w.waits_on.clear();
-        st.sk.clear();
+        self.sub_gone(st);
         st.info.sub_kept.clear();
-        if let Some(t) = st.sk.timer.take() {
-            self.timers.cancel(t);
-        }
         st.info.background.clear();
         st.info.waking = Time::default();
         st.info.tasks = 0;
@@ -1913,6 +1910,7 @@ impl Host {
                 let _ = rush_plugin::ensure_broker();
             });
         }
+        let resumes = o.resume && !o.fork;
         let (key, sink) = self.agent_sink(st, &mut o);
         let conn = match d.start(o, sink) {
             Ok(c) => c,
@@ -1927,6 +1925,9 @@ impl Host {
             st.info.home = m.home();
             st.info.home_at = Time::now();
             st.info.login = m.login();
+        }
+        if resumes {
+            self.sub_ended_back(st);
         }
         st.info.claude_pid = conn.pid().unwrap_or(0) as i64;
         st.info.error.clear();
@@ -1960,6 +1961,8 @@ impl Host {
     fn detach(&self, st: &mut State) -> Option<Arc<dyn Conn>> {
         let c = st.conn.take();
         st.info.claude_pid = 0;
+        self.sub_gone(st);
+        st.info.sub_kept.clear();
         st.w.waits_on.clear();
         st.info.background.clear();
         st.info.tasks = 0;

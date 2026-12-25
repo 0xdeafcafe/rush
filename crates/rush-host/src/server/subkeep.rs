@@ -15,6 +15,11 @@
 //! next request starts all of this over. One refresh that missed the cache
 //! ends them for its subagent, and two for the session's agent.
 //!
+//! The ended ones are written to the session's folder as they change
+//! ([`FILE`]), so an agent started again on the same conversation and
+//! login, or a host moved onto a new build, refreshes on what is still
+//! warm. The agent isn't stopped for being idle meanwhile.
+//!
 //! It also notes how long each shell command took (took.json), for the
 //! PreToolUse hook to run a known-long one in the background from the
 //! start (rush-gate's gate_hook, rush_core::subkeep::ahead).
@@ -28,10 +33,12 @@ use rush_core::subcache::SHORT;
 use rush_core::subkeep::{self, Doing, Step, Sub};
 use rush_core::time::Ms;
 use rush_core::tool;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Host, State};
 use crate::events::clip;
+use crate::paths::dir;
 use crate::timer::TimerId;
 
 /// What the subagent's row says once rush has moved its call.
@@ -42,9 +49,18 @@ pub const MOVED_NOTE: &str = "moved to background to keep its cache";
 /// has named yet (its message comes once it has ended).
 const SCRIPT: &str = "REPL";
 
-/// Code Mode's tool that waits on a script: it returns by itself just
-/// before the cache lapses, so its subagent needs no refresh.
+/// Code Mode's tool that waits on a script. It returns by itself after 4
+/// and a half minutes, just before a cache its subagent read as it began
+/// lapses; this is that, with the time its answer takes.
 const POLL: &str = "Poll";
+const POLL_RETURNS: Ms = 280_000;
+
+/// The ended subagents whose caches are kept, in the session's folder.
+const FILE: &str = "subcaches.json";
+
+/// How much of its life a cache has left, at least, for a refresh to still
+/// be asked for by an agent that has just started.
+const IN_TIME: Ms = 15_000;
 
 /// How many refreshes may miss their caches, and fail in a row, before
 /// none is asked of this agent process again: what changes a fork's
@@ -69,6 +85,9 @@ struct Followed {
     last: Ms,
     /// When a call of its last returned: its next request goes then.
     fed: Ms,
+    /// When a call its request made returned, 0 with none yet: the next in
+    /// a chain of Code Mode's, which run one after another, began then.
+    turned: Ms,
     ttl: Ms,
     context: i64,
     /// Step-ins in a row: one for each of the requests before this one, back
@@ -122,6 +141,33 @@ struct Task {
     at: Ms,
 }
 
+/// What is kept on disk of a subagent that ended: enough to refresh its
+/// cache after its agent, or its host, has started again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Ended {
+    call: String,
+    id: String,
+    model: String,
+    last: Ms,
+    ttl: Ms,
+    context: i64,
+    ended: Ms,
+    refreshed: Ms,
+    refreshes: u32,
+}
+
+/// [`FILE`]: whose caches they are. Another login has none of them, and
+/// another conversation none of the subagents.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct EndedFile {
+    session: String,
+    home: String,
+    login: String,
+    subs: Vec<Ended>,
+}
+
 /// What a look decided for one subagent.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Decided {
@@ -172,7 +218,15 @@ pub(crate) struct SubWatch {
     /// The subagents a refresh missed the cache of, and how many refreshes
     /// failed in a row.
     missed: HashSet<String>,
+    misses: u32,
     fails: u32,
+    /// The smallest context a refresh was compacted at instead of reading
+    /// it (0: none was): its agent compacts any as big.
+    full: i64,
+    /// The ended subagents read back from disk, until the agent can refresh
+    /// a cache, and what is on disk now.
+    back: Vec<Ended>,
+    saved: Vec<Ended>,
     /// Why this agent process is asked for none, once said.
     off: Option<String>,
 }
@@ -251,9 +305,16 @@ impl SubWatch {
             f.fed = now;
         }
         for p in &m.parts {
-            if p.kind == PartKind::ToolResult
-                && let Some(o) = &p.output
-                && let Some(c) = self.returned(&o.call_id)
+            if p.kind != PartKind::ToolResult {
+                continue;
+            }
+            let Some(o) = &p.output else { continue };
+            if self.calls.contains_key(&o.call_id)
+                && let Some(f) = self.subs.get_mut(&m.parent)
+            {
+                f.turned = now;
+            }
+            if let Some(c) = self.returned(&o.call_id)
                 && c.shell
             {
                 ended.push((c.command, now - c.at));
@@ -276,6 +337,7 @@ impl SubWatch {
         }
         f.request = id.to_string();
         f.last = now;
+        f.turned = 0;
         f.moved = false;
         f.why = None;
         f.let_said = false;
@@ -422,9 +484,78 @@ impl SubWatch {
     /// a message.
     pub fn forget_ended(&mut self) {
         self.subs.retain(|_, f| f.ended == 0);
+        self.back.clear();
     }
 
-    /// The agent ended: nothing of its is running.
+    /// The ended subagents followed, as they're kept on disk.
+    fn ended(&self) -> Vec<Ended> {
+        let mut v: Vec<Ended> = self
+            .subs
+            .iter()
+            .filter(|(_, f)| f.ended > 0)
+            .map(|(k, f)| Ended {
+                call: k.clone(),
+                id: f.id.clone(),
+                model: f.model.clone(),
+                last: f.last,
+                ttl: f.ttl,
+                context: f.context,
+                ended: f.ended,
+                refreshed: f.refreshed,
+                refreshes: f.refreshes,
+            })
+            .chain(self.back.iter().cloned())
+            .collect();
+        v.sort_by(|a, b| a.call.cmp(&b.call));
+        v
+    }
+
+    /// The agent can refresh a cache now: those read back from disk whose
+    /// caches are still warm are followed on.
+    fn follow_back(&mut self, now: Ms) {
+        for e in std::mem::take(&mut self.back) {
+            let f = Followed {
+                id: e.id,
+                model: e.model,
+                last: e.last,
+                ttl: e.ttl,
+                context: e.context,
+                ended: e.ended,
+                refreshed: e.refreshed,
+                refreshes: e.refreshes,
+                ..Followed::default()
+            };
+            if self.on && f.lapses() - now >= IN_TIME {
+                self.subs.entry(e.call).or_insert(f);
+            }
+        }
+    }
+
+    /// Whether the agent is needed at now, idle as it is: the cache of a
+    /// subagent that ended is being kept.
+    pub fn keeps(&self, now: Ms) -> bool {
+        self.on
+            && self.off.is_none()
+            && (self.subs.values().any(|f| f.ended > 0)
+                || self
+                    .back
+                    .iter()
+                    .any(|e| e.last.max(e.refreshed) + e.ttl > now))
+    }
+
+    /// Whether all sub waits on is a Poll that returns by itself before its
+    /// cache lapses. One behind other calls, or begun late in the cache's
+    /// life, as in a chain of scripts and Polls, doesn't.
+    fn polls(&self, sub: &str, f: &Followed) -> bool {
+        let mut open = self.calls.values().filter(|c| c.sub == sub);
+        matches!(
+            (open.next(), open.next()),
+            (Some(c), None) if c.poll && c.at.max(f.turned) + POLL_RETURNS <= f.lapses()
+        )
+    }
+
+    /// The agent ended: nothing of its is running. What its ended subagents
+    /// need to be followed on is on disk.
     pub fn clear(&mut self) {
         self.subs.clear();
         self.ids.clear();
@@ -434,8 +565,11 @@ impl SubWatch {
         self.moved.clear();
         self.refresh = false;
         self.missed.clear();
+        self.misses = 0;
         self.fails = 0;
+        self.full = 0;
         self.off = None;
+        self.back.clear();
     }
 
     /// What a subagent is doing, by its open calls, and those to move for
@@ -558,7 +692,8 @@ impl SubWatch {
                     && !f.failed
                     && !f.id.is_empty()
                     && !self.missed.contains(&k)
-                    && !self.calls.values().any(|c| c.sub == k && c.poll),
+                    && (self.full == 0 || f.context < self.full)
+                    && !self.polls(&k, f),
                 refreshed: f.refreshed,
                 refreshes: f.refreshes,
                 ended: f.ended,
@@ -603,7 +738,9 @@ impl SubWatch {
 
     /// What came of the refresh d asked for: whether it kept the cache. One
     /// that wrote the context again costs as much as the lapse, so the
-    /// subagent gets no other.
+    /// subagent gets no other. One that wrote far less than the context was
+    /// compacted first: that tells how big a context may be, and nothing of
+    /// the others' refreshes.
     pub fn refreshed(&mut self, d: &Decided, r: &Result<Refreshed, String>) -> bool {
         let missed = r
             .as_ref()
@@ -612,6 +749,14 @@ impl SubWatch {
         self.fails = if r.is_ok() { 0 } else { self.fails + 1 };
         if missed {
             self.missed.insert(d.sub.clone());
+            if r.as_ref().is_ok_and(|t| compacted(d, t)) {
+                self.full = match self.full {
+                    0 => d.seen.context,
+                    n => n.min(d.seen.context),
+                };
+            } else {
+                self.misses += 1;
+            }
         }
         if let Some(f) = self.subs.get_mut(&d.sub) {
             f.refreshing = false;
@@ -635,7 +780,7 @@ impl SubWatch {
         if self.off.is_some() {
             return None;
         }
-        if self.missed.len() as u32 >= MISSES {
+        if self.misses >= MISSES {
             self.off = Some("its refreshes missed the cache".into());
         } else if self.fails >= FAILS {
             self.off = Some("its refreshes failed".into());
@@ -673,6 +818,12 @@ impl SubWatch {
         f.moved = f.last == d.seen.last_request;
         first
     }
+}
+
+/// Whether the refresh d asked for was compacted rather than read its
+/// cache: it wrote less than half the context.
+fn compacted(d: &Decided, r: &Refreshed) -> bool {
+    r.wrote < d.seen.context / 2
 }
 
 impl Followed {
@@ -748,11 +899,64 @@ impl Host {
         {
             self.event(st, "subagent-cache-refresh-off", json!({"why": why}));
         }
+        if st.sk.refresh {
+            st.sk.follow_back(rush_core::time::now());
+        }
+    }
+
+    /// Reads back the ended subagents whose caches were kept when the agent
+    /// last ran, for the one just started on their conversation: only where
+    /// it's on their login.
+    pub(super) fn sub_ended_back(&self, st: &mut State) {
+        let k: EndedFile = std::fs::read(dir(&st.cfg.id).join(FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        st.sk.saved = k.subs.clone();
+        let theirs = k.session == st.cfg.session_id
+            && k.home == st.info.home
+            && k.login == st.info.login
+            && !k.session.is_empty();
+        st.sk.back = if theirs { k.subs } else { Vec::new() };
+    }
+
+    /// Writes the ended subagents whose caches are kept, once they changed.
+    fn note_ended(&self, st: &mut State) {
+        if st.conn.is_none() {
+            return;
+        }
+        let subs = st.sk.ended();
+        if subs == st.sk.saved {
+            return;
+        }
+        let p = dir(&st.cfg.id).join(FILE);
+        if subs.is_empty() {
+            let _ = std::fs::remove_file(&p);
+        } else {
+            let k = EndedFile {
+                session: st.cfg.session_id.clone(),
+                home: st.info.home.clone(),
+                login: st.info.login.clone(),
+                subs: subs.clone(),
+            };
+            let _ = crate::json::write_atomic(&p, &crate::json::line(&k));
+        }
+        st.sk.saved = subs;
+    }
+
+    /// The agent's process is gone, or is let go: nothing of its subagents
+    /// is followed.
+    pub(super) fn sub_gone(&self, st: &mut State) {
+        st.sk.clear();
+        if let Some(t) = st.sk.timer.take() {
+            self.timers.cancel(t);
+        }
     }
 
     /// Arms the look at the subagents' caches for when the soonest is due.
     pub(super) fn arm_sub_keep(&self, st: &mut State) {
         self.sub_can(st);
+        self.note_ended(st);
         if st.sk.busy || st.quit {
             return;
         }
@@ -894,7 +1098,7 @@ impl Host {
 
     /// Has the agent refresh the cache d is about, waits for it, and says
     /// what it read, wrote and cost. No turn, message or notice comes of
-    /// it, and the session can sleep or move to a new build meanwhile.
+    /// it, and the session can move to a new build meanwhile.
     fn sub_refresh(&self, c: &dyn Conn, key: u64, d: &Decided) {
         let ended = d.seen.ended > 0;
         let r = match c.subagent_keeper() {
@@ -938,6 +1142,7 @@ impl Host {
             self.event(&st, "subagent-cache-kept", f);
         } else {
             f["err"] = match r {
+                Ok(t) if compacted(d, &t) => "it was compacted, its context full".into(),
                 Ok(_) => "it missed the cache".into(),
                 Err(e) => e.into(),
             };
@@ -1535,21 +1740,133 @@ mod tests {
         assert_eq!(w.can(Err("no module".into())), None);
     }
 
+    /// Code Mode's scripts and Polls, which one request makes many of and
+    /// which run one after another. A Poll returns by itself before a cache
+    /// read as it began lapses, so one alone needs no refresh; one of
+    /// several, or begun late, doesn't give the subagent its turn back in
+    /// time.
+    #[test]
+    fn a_chain_of_scripts_and_polls_is_refreshed() {
+        const S: Ms = 1_000;
+        // Its calls, how long each runs, and when a refresh is made, all
+        // from the request.
+        type Case<'a> = (&'a str, &'a [(&'a str, Ms)], &'a [Ms]);
+        let cases: [Case; 7] = [
+            ("a Poll", &[("Poll", 270 * S)], &[]),
+            (
+                "a script and its Poll",
+                &[("REPL", 2 * S), ("Poll", 270 * S)],
+                &[],
+            ),
+            (
+                "a Poll begun late",
+                &[("REPL", 60 * S), ("Poll", 270 * S)],
+                &[240 * S],
+            ),
+            (
+                "two of each",
+                &[
+                    ("REPL", 2 * S),
+                    ("Poll", 230 * S),
+                    ("REPL", S),
+                    ("Poll", 157 * S),
+                ],
+                &[240 * S],
+            ),
+            (
+                "two of each, the first Poll its whole time",
+                &[
+                    ("REPL", 2 * S),
+                    ("Poll", 250 * S),
+                    ("REPL", S),
+                    ("Poll", 270 * S),
+                ],
+                &[240 * S],
+            ),
+            (
+                "three, sixteen minutes",
+                &[
+                    ("REPL", 2 * S),
+                    ("Poll", 250 * S),
+                    ("REPL", S),
+                    ("Poll", 240 * S),
+                    ("REPL", S),
+                    ("Poll", 240 * S),
+                    ("Poll", 240 * S),
+                ],
+                &[240 * S, 510 * S, 780 * S],
+            ),
+            ("another tool", &[("mcp__web__render", 270 * S)], &[240 * S]),
+        ];
+        let t0 = 1_000 * MIN;
+        for (name, calls, want) in cases {
+            let mut w = refreshing(t0, wrote(100_000), false, "");
+            let ids: Vec<String> = (0..calls.len()).map(|i| format!("tu-{i}")).collect();
+            let made: Vec<(&str, &str, &str)> = ids
+                .iter()
+                .zip(calls)
+                .map(|(id, (tool, _))| (id.as_str(), *tool, ""))
+                .collect();
+            w.message(&asked("m1", &made), t0);
+            let (mut now, mut got) = (t0, Vec::new());
+            for (id, (_, took)) in ids.iter().zip(calls) {
+                for (at, s) in looks(&mut w, now, now + took - 1) {
+                    assert_eq!(s, Step::Refresh, "{name}");
+                    got.push(now + at - t0);
+                }
+                now += took;
+                w.message(&result("agent-1", "user", id), now);
+                // What its scripts ran is told late, and is no call of its.
+                w.message(&result("agent-1", "user", "repl_0"), now);
+            }
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// A refresh of a context so big that its agent compacts it: it says
+    /// how big one may be, and stops no other subagent's.
+    #[test]
+    fn a_full_context_is_not_refreshed_again() {
+        let t0 = 1_000 * MIN;
+        let mut w = refreshing(t0, wrote(365_000), false, "");
+        w.task_done(&done("completed"), t0 + 1_000);
+        let d = w.look(t0 + 4 * MIN).remove(0);
+        let r = Ok(Refreshed {
+            at: t0 + 4 * MIN,
+            read: 0,
+            wrote: 76_684,
+            output: 4,
+        });
+        assert!(!w.refreshed(&d, &r));
+        assert_eq!((w.full, w.misses), (365_500, 0));
+        for (n, context, want) in [(2, 366_000, false), (3, 200_000, true)] {
+            let mut s = subagent(false, "");
+            (s.id, s.call_id) = (format!("a{n}"), format!("agent-{n}"));
+            w.task_started(&s, t0);
+            w.message(&said(&s.call_id, wrote(context), &[]), t0);
+            let mut e = done("completed");
+            (e.id, e.call_id) = (s.id, s.call_id);
+            w.task_done(&e, t0 + 1_000);
+            let got = looks(&mut w, t0, t0 + 4 * MIN + 1_000);
+            assert_eq!(!got.is_empty(), want, "{context}: {got:?}");
+        }
+    }
+
     /// A call that can't be moved: its subagent's cache is refreshed while
-    /// it waits, but for Code Mode's Poll, which returns in time.
+    /// it waits.
     #[test]
     fn a_waiting_subagent_is_refreshed_where_nothing_moves() {
         let t0 = 1_000 * MIN;
-        for (tool, want) in [("mcp__web__render", true), ("Poll", false)] {
-            let mut w = refreshing(t0, wrote(100_000), false, "");
-            w.message(&asked("m1", &[("tu-1", tool, "")]), t0 + 1_000);
-            let got = looks(&mut w, t0, t0 + 7 * MIN);
-            assert_eq!(
-                got.first().is_some_and(|(_, s)| *s == Step::Refresh),
-                want,
-                "{tool}: {got:?}"
-            );
-        }
+        // One beside the command that was moved is waited on still.
+        let mut w = refreshing(t0, wrote(100_000), false, "");
+        let calls = [("tu-1", "Bash", "make"), ("tu-2", "WebFetch", "")];
+        w.message(&asked("m1", &calls), t0);
+        w.task_started(&task("tu-1", false), t0 + 4_000);
+        let got = looks(&mut w, t0, t0 + 6 * MIN);
+        assert!(
+            matches!(got[..], [(_, Step::Move(_)), (_, Step::Refresh)]),
+            "{got:?}"
+        );
         // A shell command is moved, as it costs less and gives the
         // subagent its turn back.
         let mut w = refreshing(t0, wrote(100_000), false, "");
@@ -1670,6 +1987,102 @@ mod tests {
             self.asked.lock().unwrap().push((task.into(), ended));
             Ok(read(rush_core::time::now(), 100_000))
         }
+    }
+
+    /// A session whose subagent ended with its cache warm, its agent able to
+    /// refresh it.
+    fn ended_on(id: &str) -> Host {
+        let h = crate::server::tests::host(crate::Config {
+            id: id.into(),
+            kind: "fake".into(),
+            session_id: "sid".into(),
+            ..Default::default()
+        });
+        crate::server::tests::with_conn(&h, std::sync::Arc::new(Refreshes::default()));
+        {
+            let mut st = h.lock();
+            st.info.state = "idle".into();
+            st.info.login = "me".into();
+            st.sk.on = true;
+            h.sub_task(&mut st, &event::Event::TaskStarted(subagent(false, "")));
+            h.sub_message(&mut st, &said("agent-1", wrote(100_000), &[]));
+            h.sub_task(&mut st, &event::Event::TaskDone(done("completed")));
+        }
+        h
+    }
+
+    /// Its agent isn't stopped for being idle while the cache of a subagent
+    /// that ended is kept, as nothing else can keep it.
+    #[test]
+    fn an_ended_subagents_cache_holds_the_agents_rest() {
+        let _home = crate::testing::Home::new();
+        let h = ended_on("sr-rest");
+        let rest = |h: &Host| {
+            let g = {
+                let mut st = h.lock();
+                h.arm_idle(&mut st);
+                st.w.idle_gen
+            };
+            h.rest(g);
+            h.lock().info.sleeping
+        };
+        assert!(!rest(&h), "slept with a cache to keep");
+        assert!(h.lock().conn.is_some());
+        // Let go: it sleeps.
+        h.lock().sk.subs.clear();
+        assert!(rest(&h));
+    }
+
+    /// An agent started again on the same conversation and login, by this
+    /// host or another, goes on from where the last left off, with what is
+    /// still warm.
+    #[test]
+    fn an_ended_subagent_is_kept_across_a_restart() {
+        let _home = crate::testing::Home::new();
+        let again = |id: &str, session: &str, login: &str| {
+            let h = crate::server::tests::host(crate::Config {
+                id: id.into(),
+                kind: "fake".into(),
+                session_id: session.into(),
+                ..Default::default()
+            });
+            crate::server::tests::with_conn(&h, std::sync::Arc::new(Refreshes::default()));
+            let mut st = h.lock();
+            st.info.login = login.into();
+            st.sk.on = true;
+            h.sub_ended_back(&mut st);
+            h.arm_sub_keep(&mut st);
+            let got = st.sk.subs.get("agent-1").cloned();
+            assert_eq!(st.sk.timer.is_some(), got.is_some());
+            assert_eq!(st.sk.keeps(rush_core::time::now()), got.is_some());
+            drop(st);
+            got
+        };
+        let kept = |id: &str, ago: Ms| {
+            let h = ended_on(id);
+            let mut st = h.lock();
+            let f = st.sk.subs.get_mut("agent-1").unwrap();
+            f.last -= ago + 4 * MIN;
+            f.refreshed = f.last + 4 * MIN;
+            f.refreshes = 1;
+            h.arm_sub_keep(&mut st);
+            // Its process ended.
+            st.conn = None;
+            h.sub_gone(&mut st);
+            assert!(st.sk.subs.is_empty() && st.sk.timer.is_none());
+            h.arm_sub_keep(&mut st);
+        };
+        kept("sr-again", MIN);
+        assert!(again("sr-again", "sid", "another").is_none());
+        kept("sr-again", MIN);
+        assert!(again("sr-again", "another", "me").is_none());
+        kept("sr-again", MIN);
+        let f = again("sr-again", "sid", "me").expect("followed on");
+        assert_eq!((f.id.as_str(), f.refreshes, f.context), ("a1", 1, 100_500));
+        assert!(f.ended > 0 && f.ttl == SHORT);
+        kept("sr-late", 5 * MIN);
+        assert!(again("sr-late", "sid", "me").is_none(), "it had lapsed");
+        assert!(!dir("sr-late").join(FILE).exists());
     }
 
     /// The host asks its agent, says what came of it as an event, and the

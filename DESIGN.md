@@ -2927,15 +2927,34 @@ message for the last words of a subagent its parent waits on, so its last
 request is taken to have gone as its last call returned; one that never
 called a tool and was waited on isn't followed, as nothing says how long
 its cache lives. None is made while the
-queue is held or the account is at a limit, nor beside Code Mode's Poll,
-which returns before the cache lapses. A sleeping session has no agent
-to ask. The subagents followed are forgotten as the agent's process ends,
-the session's id changes, or rush upgrades.
+queue is held or the account is at a limit.
+
+Code Mode's Poll returns by itself after 4 and a half minutes, before a
+cache read as it began lapses, so a subagent that waits on one alone gets
+no refresh (`SubWatch::polls`). One request may hold a chain of scripts and
+Polls, though, which run one after another: a Poll with calls behind it, or
+begun more than 20 seconds into the cache's life, doesn't give the subagent
+its turn back in time, and it's refreshed as for any other call, as often
+as the chain needs.
+
+**Rest and restarts.** Only the agent's running process can refresh, so an
+idle session's agent isn't stopped, nor its host put to sleep, while the
+cache of a subagent that ended is kept (`SubWatch::keeps`): 32 minutes
+at most. The ended subagents are written to `subcaches.json` in the
+session's folder as they change, with the conversation and login they're
+of. An agent started again on both, or a host moved onto a new build, goes
+on with those whose caches are still warm; Claude Code forks one that ended
+before it was resumed from its transcript. The module reads its asks from
+the session's start for that. All are forgotten when the session's id
+changes.
 
 **A miss** (the refresh wrote more than it read, and read under half the
 context: `subkeep::missed`) costs what the lapse would have. It ends
 refreshes for its subagent, and a second one, or three failures in a row,
-for the agent process: `subagent-cache-refresh-off` with why. The same
+for the agent process: `subagent-cache-refresh-off` with why. A context as
+big as Claude Code compacts at is compacted by the fork instead (it writes
+less than half of it): that isn't counted for the agent, but no context as
+big is refreshed again. The same
 event says, once, that this Claude Code didn't load the module. What makes a
 fork miss is a tool list unlike its subagent's: in Code Mode, Claude Code
 2.1.328 leaves `Poll` out of a fork of a subagent that was started with it.
@@ -2945,7 +2964,7 @@ output before the tap and every event (`headless::Options.sift`,
 `Refresher::take`): its task's start, progress and end, its messages, and
 its entry in `background_tasks_changed`, which isn't passed on at all when
 nothing else in it changed. So it's in no list or count, the session stays
-idle, and it holds up neither sleep nor a move to a new build. On disk its
+idle, and it holds up no move to a new build. On disk its
 transcript begins with a copy of its subagent's: 3 seconds after it ends
 `tidy` cuts that down to the fork's own request and removes its meta file,
 so its cost is in what the session spent and it's no run of the session's.
