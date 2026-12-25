@@ -42,7 +42,9 @@ const baseOf = m => m.self ? '' : '/m/' + enc(m.name);
 class Refused { constructor(words, sure) { this.words = words; this.sure = sure; } toString() { return this.words; } }
 // GET reads are safe to repeat; writes are sent once and never retried
 // (a send that was delivered but unanswered would be sent twice).
-const ask = (m, p, o = {}) => fetch(baseOf(m) + '/api' + p, o.method ? o : {signal: AbortSignal.timeout(20000), ...o}).then(async r => {
+let writes = 0; // under way
+const ask = (m, p, o = {}) => o.method ? (writes++, request(m, p, o).finally(() => { writes--; })) : request(m, p, o);
+const request = (m, p, o) => fetch(baseOf(m) + '/api' + p, o.method ? o : {signal: AbortSignal.timeout(20000), ...o}).then(async r => {
   if (r.status === 401) throw 401;
   if (!r.ok) throw new Refused((await r.json().catch(() => ({}))).error || r.statusText, r.status < 500);
   return r;
@@ -188,6 +190,7 @@ const place = (l, r) => {
 };
 function took(l, v) {
   l.heard = Date.now();
+  if (v.app) { if (l.m.self) newApp(v.app); return; }
   if (v.me) { if (l.m.self && me !== v.me) { me = v.me; listsChanged(); } return; }
   // only a whole list says a machine is up to date; a change to one adds to it
   if (v.rows) l.rows = new Map(v.rows.map(r => [r.id, place(l, r)]));
@@ -198,6 +201,26 @@ function took(l, v) {
   l.status = 'live'; l.at = Date.now(); l.tries = 0;
   if (news) listsChanged();
 }
+// serve moves onto a newer rush by itself, and may have another app than
+// this page then: it's loaded again, once, when nothing of yours would be
+// lost or interrupted. Coming back to the page is the best time; otherwise
+// it waits for an empty box and a quiet moment.
+let appNow = '', touched = 0, back = 0;
+for (const t of ['keydown', 'input', 'pointerdown', 'wheel', 'touchmove']) addEventListener(t, () => { touched = Date.now(); }, {capture: true, passive: true});
+const holding = () => writes > 0 || $('#pics')?.childElementCount || $('#outbox')?.childElementCount || $('dialog[open]');
+const typed = () => $$('textarea, input').some(x => !['checkbox', 'radio', 'button', 'file'].includes(x.type) && x.value.trim());
+function newApp(id) {
+  appNow = id;
+  const mine = document.documentElement.dataset.app;
+  let tried = ''; try { tried = sessionStorage.getItem('rush.app'); } catch { return; }
+  if (id === mine || tried === id || holding()) return;
+  const now = Date.now();
+  // just back: a draft is kept, and nothing's being typed yet
+  if (touched > back || now - back > 5e3) { if (typed() || now - touched < 5e3) return; }
+  try { sessionStorage.setItem('rush.app', id); } catch { return; }
+  location.reload();
+}
+setInterval(() => { if (appNow && !document.hidden) newApp(appNow); }, 3e3);
 const lost = (l, status) => { if (l.status !== status) { l.status = status; listsChanged(); } };
 const deaf = l => { l.es?.close(); l.es = null; clearTimeout(l.timer); };
 // listen opens l's stream anew. What an earlier one still says is dropped.
@@ -241,6 +264,7 @@ const pickedMach = () => { const n = kept.get('mach', ''); return machines.some(
 // a phone drops them while it's put away: a tab you're not looking at has none.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { lists.forEach(deaf); return; }
+  back = Date.now();
   if (machines.length) { lists.forEach(listen); refreshMachines(); }
 });
 addEventListener('online', () => lists.forEach(listen));

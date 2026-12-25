@@ -2,6 +2,10 @@
 //! binary as Go embeds them, and served as Go's http.FileServerFS serves
 //! an embedded folder (server.go :31, :95).
 
+use std::sync::OnceLock;
+
+use sha2::{Digest, Sha256};
+
 use crate::http::{Request, Response};
 
 /// Each file, its name and what it holds.
@@ -19,6 +23,35 @@ const FILES: [(&str, &[u8]); 9] = [
     ),
     ("sw.js", include_bytes!("../web/sw.js")),
 ];
+
+/// Names this build's web app, by what its files hold.
+pub fn app_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        let mut h = Sha256::new();
+        for (name, b) in FILES {
+            h.update(name);
+            h.update((b.len() as u64).to_be_bytes());
+            h.update(b);
+        }
+        h.finalize()[..6]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    })
+}
+
+/// What a list stream starts with: {"app":ID}.
+pub(crate) fn app_line() -> Vec<u8> {
+    format!("{{\"app\":\"{}\"}}", app_id()).into_bytes()
+}
+
+/// index.html, saying which app it's of.
+fn index() -> Vec<u8> {
+    let s = String::from_utf8_lossy(FILES[0].1);
+    s.replacen("data-app=dev", &format!("data-app={}", app_id()), 1)
+        .into_bytes()
+}
 
 /// A file's type, as Go's mime package names it.
 fn content_type(name: &str) -> &'static str {
@@ -51,7 +84,12 @@ pub fn serve(r: &Request) -> Response {
     };
     match FILES.iter().find(|(n, _)| *n == name) {
         Some((n, b)) => {
-            let mut x = Response::new(200, b.to_vec());
+            let b = if *n == "index.html" {
+                index()
+            } else {
+                b.to_vec()
+            };
+            let mut x = Response::new(200, b);
             x.set("Content-Type", content_type(n));
             x.set("Accept-Ranges", "bytes");
             x

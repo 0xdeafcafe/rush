@@ -659,6 +659,11 @@ struct TuiState {
 }
 
 impl Tuis {
+    /// Whether a device is looking at its rush now.
+    pub(crate) fn shown(&self) -> bool {
+        lock(&self.by).values().any(|t| lock(&t.st).on.is_some())
+    }
+
     /// Device id's rush, shown on ch: the one kept, or a new one.
     fn attach(
         &self,
