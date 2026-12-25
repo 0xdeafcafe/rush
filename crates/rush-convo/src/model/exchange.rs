@@ -44,13 +44,13 @@ pub fn exchange_peer(r: &str) -> Option<&str> {
 impl Session {
     /// An exchange: a row of its own. A received message's own copy only
     /// attaches to that row, never makes another prompt of yours. Says
-    /// where it is: (turn, item).
-    pub(super) fn exchange(&mut self, e: &Exchange, now: Ms) -> (usize, usize) {
+    /// where it is: (turn, item); None when it's from before what's here.
+    pub(super) fn exchange(&mut self, e: &Exchange, now: Ms) -> Option<(usize, usize)> {
         let key: Box<str> = format!("{}:{}", e.direction, e.id).into();
         if !e.id.is_empty()
             && let Some(&at) = self.exchanges.get(&key)
         {
-            return at;
+            return Some(at);
         }
         if e.archived {
             return self.archived_exchange(e, key, now);
@@ -82,7 +82,7 @@ impl Session {
         if !e.id.is_empty() {
             self.exchanges.insert(key, at);
         }
-        at
+        Some(at)
     }
 
     /// You (through rush) sent another agent's message to this one: its row,
@@ -90,7 +90,9 @@ impl Session {
     /// host.Sent with an Exchange).
     pub fn sent_exchange(&mut self, e: &Exchange, now: Ms) {
         self.applied += 1;
-        let (turn, item) = self.exchange(e, now);
+        let Some((turn, item)) = self.exchange(e, now) else {
+            return;
+        };
         if self.echoes.len() == ECHOES {
             self.echoes.remove(0);
         }
@@ -165,7 +167,12 @@ impl Session {
         Some(text)
     }
 
-    fn archived_exchange(&mut self, e: &Exchange, key: Box<str>, now: Ms) -> (usize, usize) {
+    fn archived_exchange(
+        &mut self,
+        e: &Exchange,
+        key: Box<str>,
+        now: Ms,
+    ) -> Option<(usize, usize)> {
         const NEAR: Ms = 2 * 60 * 1000;
         let now = if e.at != 0 { e.at } else { now };
         let mut target = None;
@@ -227,6 +234,13 @@ impl Session {
                 t.from = peer_label(&e.sender);
             }
         } else {
+            // Only its end is read: one from before that waits for the
+            // whole, where its own turn is, rather than piling onto the
+            // first turn here (Rust-only).
+            if self.partial && e.at != 0 && self.turns.first().is_some_and(|t| now + NEAR < t.start)
+            {
+                return None;
+            }
             // Report-only records attach by time; they never wake a past
             // turn.
             target = self.turns.iter().rposition(|t| t.start <= now);
@@ -248,6 +262,7 @@ impl Session {
             exchange: e.clone(),
             pictures: Vec::new(),
         }));
+        let place = self.place(ti, e.at);
         let t = &mut self.turns[ti];
         let ii = match replace {
             Some(ii) => {
@@ -261,13 +276,35 @@ impl Session {
                 0
             }
             None => {
-                t.items.push(it);
-                t.items.len() - 1
+                t.items.insert(place, it);
+                self.shift_items(ti, place);
+                place
             }
         };
         self.turns[ti].touch();
         self.exchanges.insert(key, (ti, ii));
-        (ti, ii)
+        Some((ti, ii))
+    }
+
+    /// Where in turn ti something that came at `at` goes: after the last
+    /// thing known to be there by then, so a result handed back mid-turn
+    /// never lands under the answer it went into; at the end when it came
+    /// after the turn, or nothing says when (Rust-only: Go put them all at
+    /// the end).
+    fn place(&self, ti: usize, at: Ms) -> usize {
+        let t = &self.turns[ti];
+        if at == 0 || t.end != 0 && !t.live && at > t.end {
+            return t.items.len();
+        }
+        let by_then = |it: &Item| match it {
+            Item::Step(id) => {
+                let start = self.step(*id).start;
+                start != 0 && start <= at
+            }
+            Item::Exchange(x) => x.exchange.at != 0 && x.exchange.at <= at,
+            _ => false,
+        };
+        t.items.iter().rposition(by_then).map_or(0, |i| i + 1)
     }
 
     /// An item was put in at turn ti's index from: what the session keeps

@@ -43,23 +43,30 @@ impl Spawnable for Claude {
 impl Chooser for Claude {
     /// Claude Code's --model, --effort and --permission-mode.
     fn choices(&self) -> Choices {
+        let mut models = vec![
+            choice(
+                "opus",
+                "the most capable Opus, for hard, long-running work.",
+            ),
+            choice(
+                "opus[1m]",
+                "Opus with the 1M-token context window, for very large tasks.",
+            ),
+            choice("sonnet", "faster and cheaper, good for routine work."),
+            choice("haiku", "fastest and cheapest, for small tasks."),
+            choice(
+                "fable",
+                "Anthropic's most capable model, at a higher price.",
+            ),
+        ];
+        // What Claude Code has come to offer since this was written.
+        for o in crate::offered::offered().iter() {
+            if o.value != "default" && !models.iter().any(|m| m.id == o.value) {
+                models.push(choice(&o.value, &o.description));
+            }
+        }
         Choices {
-            models: vec![
-                choice(
-                    "opus",
-                    "the most capable Opus, for hard, long-running work.",
-                ),
-                choice(
-                    "opus[1m]",
-                    "Opus with the 1M-token context window, for very large tasks.",
-                ),
-                choice("sonnet", "faster and cheaper, good for routine work."),
-                choice("haiku", "fastest and cheapest, for small tasks."),
-                choice(
-                    "fable",
-                    "Anthropic's most capable model, at a higher price.",
-                ),
-            ],
+            models,
             efforts: vec![
                 choice(
                     "low",
@@ -99,7 +106,10 @@ impl Chooser for Claude {
 impl DefaultModeler for Claude {
     /// The Opus a session runs when none is picked.
     fn default_model(&self) -> String {
-        "claude-opus-5-5".into()
+        ["default", "opus"]
+            .iter()
+            .find_map(|m| crate::offered::resolved(m))
+            .unwrap_or_else(|| "claude-opus-5-5".into())
     }
 }
 

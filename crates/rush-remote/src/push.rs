@@ -28,6 +28,10 @@ use crate::expose::fields;
 pub struct Subscription {
     pub endpoint: String,
     pub keys: Keys,
+    /// The paired device it's on, set here and never by the browser; "" for
+    /// one from before that was kept.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub device: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -174,8 +178,9 @@ impl Push {
         B64.encode(self.key.public_key().as_ref())
     }
 
-    /// Keeps a browser's subscription, replacing one to the same endpoint.
-    pub fn add(&self, s: Subscription) -> Result<(), String> {
+    /// Keeps a browser's subscription, replacing one to the same endpoint;
+    /// true when it's a new one.
+    pub fn add(&self, s: Subscription) -> Result<bool, String> {
         if !push_host_ok(&s.endpoint) {
             return Err("not a push service rush sends to".into());
         }
@@ -186,11 +191,29 @@ impl Push {
             return Err("bad auth secret".into());
         }
         let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-        match subs.iter_mut().find(|x| x.endpoint == s.endpoint) {
-            Some(x) => *x = s,
-            None => subs.push(s),
+        let new = match subs.iter_mut().find(|x| x.endpoint == s.endpoint) {
+            Some(x) => {
+                *x = s;
+                false
+            }
+            None => {
+                subs.push(s);
+                true
+            }
+        };
+        self.save(&subs).map(|()| new)
+    }
+
+    /// Ends what device id is sent. One whose device isn't known goes too,
+    /// as it may be that one's: a browser still paired says itself again
+    /// when it next opens the app.
+    pub fn drop_device(&self, id: &str) {
+        let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+        let n = subs.len();
+        subs.retain(|s| !s.device.is_empty() && s.device != id);
+        if subs.len() != n {
+            let _ = self.save(&subs);
         }
-        self.save(&subs)
     }
 
     /// How many browsers are subscribed.
@@ -487,6 +510,7 @@ mod tests {
                 p256dh: B64.encode(&ua_pub),
                 auth: B64.encode(&auth),
             },
+            ..Default::default()
         };
         assert!(
             p.add(Subscription {
@@ -540,5 +564,29 @@ mod tests {
                 .chain([2])
                 .collect::<Vec<u8>>()
         );
+    }
+
+    #[test]
+    fn an_unpaired_device_is_sent_no_more() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("push.json");
+        let load = || Push::load_at(path.clone(), "", Box::new(|_, _, _| Ok(201))).unwrap();
+        let sub = |n: u8, device: &str| Subscription {
+            endpoint: format!("https://fcm.googleapis.com/{n}"),
+            keys: Keys {
+                p256dh: B64.encode([4u8; 65]),
+                auth: B64.encode([1u8; 16]),
+            },
+            device: device.into(),
+        };
+        let p = load();
+        // The last had no device kept: it could be the one unpaired.
+        for (n, dev) in [(1, "phone"), (2, "mac"), (3, "")] {
+            assert_eq!(p.add(sub(n, dev)), Ok(true));
+        }
+        assert_eq!(p.add(sub(2, "mac")), Ok(false), "the same browser again");
+        p.drop_device("phone");
+        assert_eq!(p.subscribed(), 1);
+        assert_eq!(load().subscribed(), 1, "and after a restart");
     }
 }

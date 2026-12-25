@@ -20,7 +20,7 @@ static MODEL_ID: LazyLock<Regex> = LazyLock::new(|| {
 /// model. Go said "Fable" for the alias and "Fable 5.2" for the id.
 pub fn model_name(s: &str) -> String {
     let full = crate::pricing::alias(s.strip_suffix("[1m]").unwrap_or(s));
-    let s = full.unwrap_or(s);
+    let s = full.as_deref().unwrap_or(s);
     if let Some(m) = MODEL_ID.captures(s) {
         let mut v = m[2].to_string();
         if let Some(minor) = m.get(3) {

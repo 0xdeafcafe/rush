@@ -491,6 +491,176 @@ fn a_run_of_pr_news_is_one_card() {
     );
 }
 
+/// Results its agents hand back, several in a row, are one line saying how
+/// many and whose; opened, a row each. What comes between ends the run.
+#[test]
+fn a_run_of_results_is_one_line() {
+    let result = |n: usize| Exchange {
+        id: format!("x{n}"),
+        direction: "received".into(),
+        phase: "result".into(),
+        text: format!("Finding number {n}."),
+        sender: peer(&format!("s{}", n % 4), "codex", &format!("scout {}", n % 4)),
+        ..Exchange::default()
+    };
+    let feed = |s: &mut Session, e: Exchange, at: i64| {
+        s.apply(&Event::Exchange(Box::new(e)), at);
+    };
+    let o = Options {
+        width: 100,
+        now: 9000,
+        ..Options::default()
+    };
+    let mut s = Session::new();
+    feed(&mut s, result(0), 1000);
+    let out = render(&s, &o);
+    assert!(out.contains("Finding number 0"), "one alone: {out}");
+    for n in 1..24 {
+        feed(&mut s, result(n), 1000 + n as i64);
+    }
+    let out = render(&s, &o);
+    assert!(out.contains("24 results from 4 agents"), "{out}");
+    assert!(out.contains("scout 0, scout 1, scout 2, scout 3"), "{out}");
+    assert!(!out.contains("Finding number"), "{out}");
+
+    let mut open = Options {
+        width: 100,
+        now: 9000,
+        ..Options::default()
+    };
+    let r = s.turns[0].n;
+    open.open.insert(format!("t{r}:results:0"), true);
+    assert_eq!(render(&s, &open).matches("Finding number").count(), 24);
+
+    // Another message between two runs is seen, and parts them.
+    let mut word = result(24);
+    word.phase = "message".into();
+    word.text = "A word with you.".into();
+    feed(&mut s, word, 2000);
+    for n in [25, 29] {
+        feed(&mut s, result(n), 2000 + n as i64);
+    }
+    let out = render(&s, &o);
+    assert!(out.contains("24 results from 4 agents"), "{out}");
+    assert!(out.contains("A word with you."), "{out}");
+    assert!(out.contains("2 results from scout 1"), "{out}");
+}
+
+/// Results read back from rush's journal go where they came in the turn,
+/// not under its answer; they don't part its steps, and those from before
+/// what's been read wait for the whole.
+#[test]
+fn past_results_go_where_they_came() {
+    let call = |n: usize| {
+        Event::Message(event::Message {
+            role: "assistant".into(),
+            parts: vec![event::Part {
+                kind: event::PartKind::ToolCall,
+                call: Some(Box::new(rush_core::tool::Call {
+                    id: format!("c{n}"),
+                    name: "Bash".into(),
+                    kind: rush_core::tool::Kind::Shell,
+                    ..Default::default()
+                })),
+                ..event::Part::default()
+            }],
+            ..event::Message::default()
+        })
+    };
+    let back = |n: usize| {
+        Event::Message(event::Message {
+            role: "user".into(),
+            parts: vec![event::Part {
+                kind: event::PartKind::ToolResult,
+                output: Some(Box::new(rush_core::tool::Output {
+                    call_id: format!("c{n}"),
+                    text: "ok".into(),
+                    ..Default::default()
+                })),
+                ..event::Part::default()
+            }],
+            ..event::Message::default()
+        })
+    };
+    let at = |n: usize| 1_000_000 + n as i64 * 60_000;
+    let mut s = Session::new();
+    s.partial = true;
+    s.apply(&say_event("On it."), at(0));
+    for n in 1..=20 {
+        s.apply(&call(n), at(n));
+        s.apply(&back(n), at(n) + 1000);
+    }
+    s.apply(&say_event("All of it is done."), at(21));
+    s.apply(&Event::TurnEnd(event::TurnEnd::default()), at(21) + 10);
+    let result = |id: &str, at: i64| Exchange {
+        id: id.into(),
+        at,
+        direction: "received".into(),
+        phase: "result".into(),
+        text: format!("Finding {id}."),
+        sender: peer(id, "codex", &format!("scout {id}")),
+        ..Exchange::default()
+    };
+    let mut all: Vec<Exchange> = (0..30)
+        .map(|n| result(&format!("old{n}"), 1000 + n))
+        .collect();
+    all.extend((1..=15).map(|n| result(&format!("r{n}"), at(n) + 30_000)));
+    s.restore_exchanges(&all);
+    s.restore_exchanges(&all);
+    let got = |s: &Session| {
+        s.turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter(|i| matches!(i, Item::Exchange(_)))
+            .count()
+    };
+    assert_eq!(got(&s), 15, "those from before wait");
+    let o = Options {
+        width: 100,
+        now: at(30),
+        ..Options::default()
+    };
+    let out = render(&s, &o);
+    assert!(out.contains("20 steps"), "{out}");
+    assert!(out.contains("15 results from 15 agents"), "{out}");
+    assert!(!out.contains("Finding"), "{out}");
+    assert!(
+        out.find("15 results") < out.find("All of it is done."),
+        "the answer's last: {out}"
+    );
+    s.partial = false;
+    s.restore_exchanges(&all);
+    assert_eq!(got(&s), 45, "the whole has them all");
+
+    // At work, they part nothing either.
+    let mut s = Session::new();
+    s.apply(&say_event("On it."), at(0));
+    for n in 1..=20 {
+        s.apply(&call(n), at(n));
+        s.apply(&back(n), at(n) + 1000);
+        s.apply(
+            &Event::Exchange(Box::new(result(&format!("r{n}"), at(n) + 2000))),
+            at(n) + 2000,
+        );
+    }
+    let out = render(
+        &s,
+        &Options {
+            width: 100,
+            now: at(21),
+            ..Options::default()
+        },
+    );
+    assert!(out.contains("17 results from 17 agents"), "{out}");
+    assert!(out.lines().count() < 30, "{out}");
+    for n in 18..=20 {
+        assert!(
+            out.contains(&format!("Finding r{n}.")),
+            "the last ones are seen: {out}"
+        );
+    }
+}
+
 // exchange_test.go: TestFoldedResultReadsAsMarkdown, as deecb643 has it.
 #[test]
 fn folded_result_reads_as_markdown() {

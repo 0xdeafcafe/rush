@@ -359,6 +359,7 @@ pub fn start_requested(reg: &Registry, r: &StartRequest) -> Result<Info, String>
             prompt: r.prompt.clone(),
             model: r.model.clone(),
             effort: r.effort.clone(),
+            mode: r.mode.clone(),
             name: r.name.clone(),
             session_id: r.resume.clone(),
             resume: !r.resume.is_empty(),
