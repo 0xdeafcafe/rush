@@ -165,6 +165,11 @@ impl Devices {
         out
     }
 
+    /// Whether device id is still paired.
+    pub fn has(&self, id: &str) -> bool {
+        self.with(|l| l.iter().any(|d| d.id == id))
+    }
+
     /// Unpairs device id; false when there's none (or it can't be saved).
     pub fn revoke(&self, id: &str) -> bool {
         self.with(|list| {

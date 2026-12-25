@@ -8,6 +8,7 @@
 //! After rush-fleet's loader.rs (hidden, done), spawn.rs (a finished run
 //! stays a minute) and predicates.rs (what waits on you). Rust-only.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -39,6 +40,11 @@ pub struct Marks {
 }
 
 impl Marks {
+    /// Whether you hid session id.
+    pub fn hid(&self, id: &str) -> bool {
+        self.hidden.contains(id)
+    }
+
     fn of(o: &rush_state::Overlay) -> Marks {
         // A rush session's key is "<profile>/a:<id>".
         let ids = |m: &BTreeMap<String, Time>| {
@@ -119,19 +125,65 @@ pub struct Row {
     pub remote: String,
 }
 
+/// The session that info is a run of; "" for one of your own, one started
+/// from another's shell included, as the terminal has it.
+fn parent(info: &Info) -> &str {
+    let m = |k: &str| info.meta.get(k).map(String::as_str);
+    rush_core::agent::subagent_of(m("spawnedBy"), m("startedFrom")).unwrap_or_default()
+}
+
+/// The list: a row each of infos but those it leaves out. A run whose own
+/// parent isn't listed is under the nearest one above that is, and one
+/// below a session you hid is hidden with it.
+pub fn list<I: Borrow<Info>>(
+    infos: &[I],
+    up: impl Fn(&Info) -> bool,
+    marks: &Marks,
+    now_ms: i64,
+) -> Vec<Row> {
+    let over: HashMap<&str, &str> = infos
+        .iter()
+        .map(|i| (i.borrow().id.as_str(), parent(i.borrow())))
+        .collect();
+    let mut rows: Vec<Row> = infos
+        .iter()
+        .filter_map(|i| row(i.borrow(), up(i.borrow()), marks, now_ms))
+        .collect();
+    let listed: HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
+    rows.retain_mut(|r| {
+        let (mut at, mut found) = (over.get(r.id.as_str()).copied().unwrap_or(""), "");
+        let mut seen = HashSet::new();
+        while !at.is_empty() && seen.insert(at) {
+            if marks.hidden.contains(at) {
+                return false;
+            }
+            if found.is_empty() && at != r.id && listed.contains(at) {
+                found = at;
+            }
+            at = over.get(at).copied().unwrap_or("");
+        }
+        r.parent = found.to_string();
+        true
+    });
+    rows
+}
+
 /// The row for info; None when the list leaves it out.
-pub fn row(info: &Info, alive: bool, marks: &Marks, now_ms: i64) -> Option<Row> {
+fn row(info: &Info, alive: bool, marks: &Marks, now_ms: i64) -> Option<Row> {
     if marks.hidden.contains(&info.id) {
         return None;
     }
     let at_work = alive && matches!(info.state.as_str(), "working" | "starting");
     let done = marks.done.contains(&info.id) || info.emeritus == "retired";
-    let failed = alive && !at_work && (info.lost || !info.error.is_empty());
+    let failed = !at_work && (info.lost || !info.error.is_empty());
+    let parent = parent(info).to_string();
+    // Decisions a run ended on are its answer to the session that started
+    // it, which has them already: not yours.
     let needs = if done {
         String::new()
     } else if alive && !info.needs.is_empty() {
         info.needs.clone()
-    } else if info.decisions.is_some() && !at_work {
+    } else if info.decisions.is_some() && !at_work && parent.is_empty() {
         "a decision".into()
     } else if alive && !info.queue_stuck.is_zero() {
         "its queue is stuck".into()
@@ -139,7 +191,6 @@ pub fn row(info: &Info, alive: bool, marks: &Marks, now_ms: i64) -> Option<Row> 
         String::new()
     };
     let busy = alive && !info.background.is_empty();
-    let parent = info.meta.get("spawnedBy").cloned().unwrap_or_default();
     if !parent.is_empty()
         && !at_work
         && !busy
@@ -320,6 +371,35 @@ mod tests {
                 Some(("blocked", "approval")),
             ),
             (
+                "a run that ended on decisions",
+                info("a", |i| {
+                    child(i);
+                    i.decisions = Some(Default::default());
+                }),
+                true,
+                Some(("idle", "")),
+            ),
+            (
+                "one that ended on decisions a while ago",
+                info("a", |i| {
+                    child(i);
+                    i.decisions = Some(Default::default());
+                    i.updated_at = old;
+                }),
+                true,
+                None,
+            ),
+            (
+                "a session of yours started from another",
+                info("a", |i| {
+                    child(i);
+                    i.meta.insert("startedFrom".into(), "p".into());
+                    i.updated_at = old;
+                }),
+                false,
+                Some(("idle", "")),
+            ),
+            (
                 "decisions, asleep",
                 info("a", |i| i.decisions = Some(Default::default())),
                 false,
@@ -356,6 +436,45 @@ mod tests {
             );
         }
         assert!(row(&info("away", |_| {}), true, &marks, NOW).unwrap().done);
+    }
+
+    #[test]
+    fn runs_go_under_the_nearest_session_listed() {
+        let run = |id: &str, by: &str, state: &str, at: i64| {
+            info(id, |i| {
+                i.meta.insert("spawnedBy".into(), by.into());
+                i.state = state.into();
+                i.updated_at = Time::from_ms(at);
+            })
+        };
+        let marks = Marks {
+            hidden: ["hid".to_string()].into(),
+            ..Marks::default()
+        };
+        let old = NOW - RUN_STAYS_MS - 1;
+        let infos = [
+            info("top", |_| {}),
+            run("over", "top", "idle", old),
+            run("busy", "over", "working", old),
+            info("hid", |_| {}),
+            run("under-hid", "hid", "working", NOW),
+            run("deep", "under-hid", "working", NOW),
+            run("orphan", "gone", "working", NOW),
+            run("x", "y", "working", NOW),
+            run("y", "x", "working", NOW),
+        ];
+        let got: Vec<(String, String)> = list(&infos, |_| true, &marks, NOW)
+            .into_iter()
+            .map(|r| (r.id, r.parent))
+            .collect();
+        let want = [
+            ("top", ""),
+            ("busy", "top"),
+            ("orphan", ""),
+            ("x", "y"),
+            ("y", "x"),
+        ];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
     }
 
     #[test]
