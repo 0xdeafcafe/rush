@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rush_core::adapter::Kind;
+use rush_core::adapter::{Adapter, Kind};
 
 use super::*;
 use crate::client::Client;
@@ -3466,4 +3466,173 @@ fn compaction_prompt_logs_measurements_without_content() {
     let v: Value = serde_json::from_str(line).unwrap();
     assert_eq!(v["uncached"], 20000);
     assert_eq!(v["first_delta_ms"], 1350);
+}
+
+/// A host for id with an agent running a turn, and its agents' queue.
+fn working(id: &str, hooks: Hooks) -> (Host, Receiver<Msg>, u64) {
+    let cfg = Config {
+        id: id.into(),
+        kind: "fake".into(),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(dir(&cfg.id)).unwrap();
+    let (h, rx) = build(registry(), hooks, cfg);
+    with_conn(&h, Arc::new(Kept::default()));
+    let key = {
+        let mut st = h.lock();
+        st.info.state = "working".into();
+        st.conn_key
+    };
+    (h, rx, key)
+}
+
+fn says(h: &Host, m: Msg) {
+    h.tx.lock().unwrap().send(m).unwrap();
+}
+
+fn assistant(id: &str) -> Event {
+    Event::Message(event::Message {
+        id: id.into(),
+        role: "assistant".into(),
+        tokens: Some(rush_core::usage::TokenUsage {
+            input: 7,
+            ..Default::default()
+        }),
+        ..event::Message::default()
+    })
+}
+
+// With no thread to be had, what the agent says is still taken, and what
+// each event sets going is done once there is one.
+#[test]
+fn agents_are_heard_while_threads_are_refused() {
+    let _home = Home::new();
+    let (did, done) = channel();
+    let did = Mutex::new(did);
+    let (h, rx, key) = working(
+        "refused1",
+        Hooks {
+            health_answered: Arc::new(move |_| did.lock().unwrap().send(()).unwrap()),
+            ..Hooks::quiet()
+        },
+    );
+    let end = event::TurnEnd {
+        reason: "done".into(),
+        ..Default::default()
+    };
+    says(&h, Msg::Event(key, Event::TurnEnd(end)));
+    says(&h, Msg::Event(key, assistant("m1")));
+    says(&h, Msg::Quit);
+    threads::refuse_here(true);
+    h.take_agents(rx);
+    threads::refuse_here(false);
+    assert_eq!(h.lock().info.context_tokens, 7, "the event after it");
+    done.recv_timeout(Duration::from_secs(20))
+        .expect("done once a thread could be had");
+}
+
+// An event that can't be taken in is one event lost: the ones after it
+// still reach the session.
+#[test]
+fn agents_are_heard_after_a_panic() {
+    let _home = Home::new();
+    let n = AtomicUsize::new(0);
+    let (h, rx, key) = working(
+        "panicked1",
+        Hooks {
+            net_answer: Arc::new(move |_, _| {
+                assert!(n.fetch_add(1, Ordering::SeqCst) > 0, "can't be taken in");
+            }),
+            ..Hooks::quiet()
+        },
+    );
+    says(&h, Msg::Event(key, assistant("m1")));
+    says(&h, Msg::Event(key, assistant("m2")));
+    says(&h, Msg::Quit);
+    h.take_agents(rx);
+    assert_eq!(h.lock().info.context_tokens, 7);
+}
+
+// A turn's end that can't be taken in leaves the session idle, not working
+// for good, and what's queued goes; another start's changes nothing.
+#[test]
+fn a_turn_whose_end_panicked_is_over() {
+    let _home = Home::new();
+    let (h, _rx, key) = working("panicked2", Hooks::quiet());
+    h.lost_event("no", Some((key + 1, false)));
+    assert_eq!(h.lock().info.state, "working");
+    h.lost_event("no", Some((key, false)));
+    {
+        let st = h.lock();
+        assert_eq!(st.info.state, "idle");
+        assert!(st.info.error.contains("no"), "{}", st.info.error);
+        assert!(st.conn.is_some());
+    }
+    h.lock().info.state = "working".into();
+    h.lost_event("no", Some((key, true)));
+    let st = h.lock();
+    assert_eq!((st.info.state.as_str(), st.conn.is_none()), ("idle", true));
+}
+
+/// A fake whose first starts fail as they do at the system's task limit.
+struct Crowded(AtomicUsize);
+
+impl Adapter for Crowded {
+    fn kind(&self) -> Kind {
+        Kind::from("fake")
+    }
+    fn name(&self) -> String {
+        "Fake".into()
+    }
+    fn features(&self) -> adapter::Features {
+        Fake::default().features()
+    }
+    fn level(&self) -> adapter::Level {
+        adapter::Level::Preview
+    }
+    fn profiles(&self) -> Vec<Profile> {
+        Vec::new()
+    }
+    rush_core::has!(driver: Driver);
+}
+
+impl Driver for Crowded {
+    fn start(&self, o: StartOptions, sink: Arc<dyn Sink>) -> adapter::Result<Box<dyn Conn>> {
+        if self.0.fetch_add(1, Ordering::SeqCst) < 2 {
+            return Err(std::io::Error::from_raw_os_error(libc::EAGAIN).into());
+        }
+        Fake::default().start(o, sink)
+    }
+}
+
+// A message whose agent the system has no room to start is kept, and sent
+// once it has, with nothing more asked of anyone.
+#[test]
+fn a_message_waits_for_room_to_start_its_agent() {
+    let _home = Home::new();
+    let reg = Registry::new();
+    reg.register(Crowded(AtomicUsize::new(0)));
+    let cfg = Config {
+        id: "crowded1".into(),
+        kind: "fake".into(),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(dir(&cfg.id)).unwrap();
+    let (h, _rx) = build(reg, Hooks::quiet(), cfg);
+    h.lock().info.state = "idle".into();
+    h.do_op(op("send", |o| o.text = "hello".into())).unwrap();
+    {
+        let st = h.lock();
+        assert_eq!(st.info.queue, ["hello"]);
+        assert!(threads::no_room(&st.info.error), "{}", st.info.error);
+    }
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.lock().conn.is_none() {
+        assert!(Instant::now() < end, "never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let st = h.lock();
+    assert!(st.info.queue.is_empty(), "{:?}", st.info.queue);
+    assert_eq!((st.info.state.as_str(), st.turn), ("working", 1));
+    assert!(st.info.error.is_empty(), "{}", st.info.error);
 }

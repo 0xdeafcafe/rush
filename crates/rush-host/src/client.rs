@@ -238,7 +238,7 @@ pub(crate) fn spawn_on(mut cfg: Config, exe: Option<&Path>) -> Result<Config> {
     let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let (stop, exited) = (stop.clone(), exited.clone());
-        std::thread::spawn(move || {
+        rush_core::threads::soon("host-wait", move || {
             let _ = child.wait();
             exited.store(true, std::sync::atomic::Ordering::SeqCst);
             stop.close();

@@ -244,6 +244,36 @@ fn stop_ends_one_that_wont_go() {
     assert_ne!(unsafe { libc::kill(-s.pid(), 0) }, 0, "the group is gone");
 }
 
+/// An event that can't be taken in is one event lost: the ones after it
+/// still come, and the session ends as it would have.
+#[test]
+fn reading_goes_on_after_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, _) = fake_claude(dir.path(), &format!("echo '{INIT}'\necho '{RESULT}'\n"));
+    let (s, r) = start(&Options {
+        binary: bin.display().to_string(),
+        ..Options::default()
+    })
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let t2 = tx.clone();
+    r.spawn(
+        s,
+        move |ev| {
+            assert!(!matches!(ev, Event::Init(_)), "can't be taken in");
+            let _ = tx.send(Got::Ev(ev));
+        },
+        move |e| {
+            let _ = t2.send(Got::End(e));
+        },
+    );
+    assert!(matches!(
+        rx.recv_timeout(WAIT),
+        Ok(Got::Ev(Event::Result(_)))
+    ));
+    assert!(matches!(rx.recv_timeout(WAIT), Ok(Got::End(None))));
+}
+
 #[test]
 fn a_reader_never_read_ends_the_session() {
     let dir = tempfile::tempdir().unwrap();

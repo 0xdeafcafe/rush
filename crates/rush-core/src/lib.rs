@@ -21,6 +21,7 @@ pub mod subkeep;
 pub mod tailread;
 pub mod text;
 pub mod theme;
+pub mod threads;
 pub mod time;
 pub mod tool;
 pub mod usage;

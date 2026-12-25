@@ -128,7 +128,7 @@ struct Who {
 pub struct Logger {
     main: Main,
     who: Mutex<Who>,
-    queue: OnceLock<SyncSender<Job>>,
+    queue: Mutex<Option<SyncSender<Job>>>,
     pending: Arc<Pending>,
 }
 
@@ -145,7 +145,7 @@ impl Logger {
                 proc: "rush".into(),
                 cause: String::new(),
             }),
-            queue: OnceLock::new(),
+            queue: Mutex::new(None),
             pending: Arc::new(Pending {
                 n: Mutex::new(0),
                 zero: Condvar::new(),
@@ -221,7 +221,17 @@ impl Logger {
         if paths.is_empty() {
             return;
         }
-        let queue = self.queue.get_or_init(|| self.start());
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.is_none() {
+            *queue = self.start().ok();
+        }
+        let Some(queue) = queue.as_ref() else {
+            // No thread to write on: written here, until one can be had.
+            for p in &paths {
+                append_line(p, &b);
+            }
+            return;
+        };
         *self.pending.n.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         match queue.try_send(Job { paths, b }) {
             Ok(()) => {}
@@ -230,20 +240,18 @@ impl Logger {
         }
     }
 
-    fn start(&self) -> SyncSender<Job> {
+    fn start(&self) -> std::io::Result<SyncSender<Job>> {
         let (tx, rx): (SyncSender<Job>, Receiver<Job>) = sync_channel(QUEUE);
         let pending = self.pending.clone();
-        let _ = std::thread::Builder::new()
-            .name("rush-events".into())
-            .spawn(move || {
-                for j in rx {
-                    for p in &j.paths {
-                        append_line(p, &j.b);
-                    }
-                    pending.done();
+        rush_core::threads::spawn("rush-events", 0, move || {
+            for j in rx {
+                for p in &j.paths {
+                    append_line(p, &j.b);
                 }
-            });
-        tx
+                pending.done();
+            }
+        })?;
+        Ok(tx)
     }
 
     /// Waits, up to a second, for what's been logged to be written.

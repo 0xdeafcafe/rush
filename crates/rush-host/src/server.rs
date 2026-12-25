@@ -38,6 +38,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rush_core::adapter::{self, Conn, Feature, Input, Profile, Registry, Sink, StartOptions};
 use rush_core::event::{self, ApprovalOption, Event, Exchange, OptionKind, Peer};
 use rush_core::failure;
+use rush_core::threads;
 use rush_core::tool;
 use rush_core::wire::RawJson;
 use rush_state::Time;
@@ -369,6 +370,10 @@ impl Sink for HostSink {
     }
 }
 
+/// How long after the system had no room to start the agent it's tried
+/// again.
+const ROOM_RETRY: Duration = Duration::from_secs(2);
+
 /// How far behind its writer a client may fall, in bytes queued for it,
 /// before it's let go to reconnect for a replay: that far behind, the
 /// replay (at most RING_MAX) is the quicker way back. Go lets one go at
@@ -542,6 +547,10 @@ pub(crate) struct State {
     /// being tried (server/upgrade.rs).
     upgrade_due: bool,
     upgrading: bool,
+    /// Its agent's last start failed as the system had no room for one
+    /// more process, and a new try is on the timers.
+    no_room: bool,
+    room_due: bool,
     /// Tries the move has had, its agent busy a moment each (Busy).
     upgrade_tries: u32,
     /// Its socket's listener, by number: what a move keeps open.
@@ -549,6 +558,7 @@ pub(crate) struct State {
 }
 
 pub(crate) struct Shared {
+    id: String,
     reg: Registry,
     hooks: Hooks,
     home: PathBuf,
@@ -579,16 +589,44 @@ impl Shared {
             .expect("the host lives while its threads do")
     }
 
-    /// Starts a thread of the host's, in its rush folder.
+    /// Runs f on a thread of the host's, in its rush folder: now, or as
+    /// soon as the system has one to give.
     fn go(&self, name: &str, f: impl FnOnce(Arc<Shared>) + Send + 'static) {
         let me = self.arc();
-        let _ = std::thread::Builder::new()
-            .name(format!("host-{name}"))
-            .spawn(move || {
+        self.go_job(
+            &format!("host-{name}"),
+            Box::new(move || {
                 rush_state::set_thread_dir(Some(me.home.clone()));
                 rush_state::set_thread_cache_dir(Some(me.cache.clone()));
                 f(me)
-            });
+            }),
+        );
+    }
+
+    /// Has the threads the rest of this process is refused asked for again
+    /// too (its agent's reader, a tool's answer).
+    fn threads_later(&self) {
+        let id = self.id.clone();
+        self.timers
+            .threads_later(move |kind, v| crate::events::log_event(&id, kind, v));
+    }
+
+    /// job on a thread called name, asked for again on the host's timers
+    /// while the system refuses one.
+    fn go_job(&self, name: &str, job: threads::Job) {
+        let Err(r) = threads::start(name, job) else {
+            return;
+        };
+        if threads::report_due("thread-refused", name) {
+            log_event(
+                &self.id,
+                "thread-refused",
+                json!({"thread": name, "err": r.err.to_string()}),
+            );
+        }
+        let me = self.arc();
+        self.timers
+            .after(threads::RETRY, move || me.go_job(&r.name, r.job));
     }
 
     fn event(&self, st: &State, kind: &str, fields: Value) {
@@ -657,9 +695,10 @@ pub fn run_with(reg: Registry, hooks: Hooks, id: &str) -> Result<(), String> {
     }
     // Reminders' waiters end with the machine; the first session to start
     // after starts again those that lost theirs (host.go:555).
-    std::thread::spawn(rush_remind::resume);
+    threads::soon("host-remind", rush_remind::resume);
     let (h, rx) = build(reg, hooks, cfg);
     let sh = h.0.clone();
+    sh.threads_later();
     {
         let mut st = sh.lock();
         // What it has done, as the last host kept it (work.rs, Rust-only).
@@ -936,10 +975,13 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         em: Em::default(),
         upgrade_due: false,
         upgrading: false,
+        no_room: false,
+        room_due: false,
         upgrade_tries: 0,
         listen_fd: -1,
     };
     let sh = Arc::new_cyclic(|me| Shared {
+        id: st.cfg.id.clone(),
         reg,
         hooks,
         home: rush_state::dir(),
@@ -1323,10 +1365,15 @@ fn runs_shells(pid: i64) -> bool {
 fn stop_agent(conn: &Arc<dyn Conn>) {
     let (tx, rx) = channel();
     let c = conn.clone();
-    std::thread::spawn(move || {
+    let closing = threads::spawn("host-close", 0, move || {
         let _ = c.close();
         let _ = tx.send(());
     });
+    if closing.is_err() {
+        // It must end, with a thread or without.
+        let _ = conn.close();
+        return;
+    }
     let _ = rx.recv_timeout(Duration::from_secs(10));
 }
 
@@ -1538,33 +1585,78 @@ impl Host {
         // what it says then goes nowhere, and its turn is carried on.
         let mut cut: HashSet<u64> = HashSet::new();
         while let Ok(m) = rx.recv() {
-            match m {
+            let ends = match &m {
                 Msg::Quit => return,
-                Msg::Tap(key, line) => {
-                    let mut st = self.lock();
-                    if st.conn_key == key && st.conn.is_some() {
-                        self.record(&mut st, line);
-                    }
-                }
-                Msg::Event(key, ev) => {
-                    let mut st = self.lock();
-                    if st.conn_key == key && st.conn.is_some() {
-                        let conn = st.conn.clone().unwrap();
-                        self.on_agent_event(&mut st, &conn, ev);
-                    } else if let Event::Message(m) = &ev
-                        && m.role == "assistant"
-                        && m.parent.is_empty()
-                    {
-                        cut.insert(key);
-                    }
-                }
-                Msg::Ended(key, err) => {
-                    let was_cut = cut.remove(&key);
-                    let mut st = self.lock();
-                    self.agent_ended(&mut st, key, err, was_cut);
-                }
+                Msg::Event(key, Event::TurnEnd(_)) => Some((*key, false)),
+                Msg::Ended(key, _) => Some((*key, true)),
+                _ => None,
+            };
+            // Every client's events come through this one thread: a panic
+            // over one of them must not end the rest.
+            let took = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.take(m, &mut cut);
+            }));
+            if let Err(p) = took {
+                self.lost_event(&threads::panic_text(&*p), ends);
             }
         }
+    }
+
+    /// Takes one thing an agent's session said.
+    fn take(&self, m: Msg, cut: &mut HashSet<u64>) {
+        match m {
+            Msg::Quit => {}
+            Msg::Tap(key, line) => {
+                let mut st = self.lock();
+                if st.conn_key == key && st.conn.is_some() {
+                    self.record(&mut st, line);
+                }
+            }
+            Msg::Event(key, ev) => {
+                let mut st = self.lock();
+                if st.conn_key == key && st.conn.is_some() {
+                    let conn = st.conn.clone().unwrap();
+                    self.on_agent_event(&mut st, &conn, ev);
+                } else if let Event::Message(m) = &ev
+                    && m.role == "assistant"
+                    && m.parent.is_empty()
+                {
+                    cut.insert(key);
+                }
+            }
+            Msg::Ended(key, err) => {
+                let was_cut = cut.remove(&key);
+                let mut st = self.lock();
+                self.agent_ended(&mut st, key, err, was_cut);
+            }
+        }
+    }
+
+    /// Notes that taking something the agent said panicked with why. When
+    /// it was the turn's end or the agent's (ends: whose, and whether the
+    /// agent's), the session is left idle rather than working for good, and
+    /// what's queued goes.
+    fn lost_event(&self, why: &str, ends: Option<(u64, bool)>) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut st = self.lock();
+            self.event(&st, "agents-panicked", json!({"err": why}));
+            let Some((_, gone)) = ends.filter(|(key, _)| st.conn_key == *key) else {
+                return;
+            };
+            if gone {
+                st.conn = None;
+                st.info.claude_pid = 0;
+                st.pending.clear();
+            }
+            if st.info.state == "working" && st.pending.is_empty() {
+                st.info.state = "idle".into();
+                st.info.error = format!("rush failed as the turn ended: {why}");
+                if self.ready(&st) && st.info.limit.is_none() {
+                    self.send_queue(&mut st);
+                }
+            }
+            self.publish(&mut st);
+        }));
     }
 
     /// One agent's session has ended. Called with the lock held.
@@ -2855,7 +2947,50 @@ impl Host {
     /// Gives the agent a message now; mid-turn it is picked up at the next
     /// step. rush's own words, not yours.
     fn send_locked(&self, st: &mut State, text: &str) -> Result<(), String> {
-        self.deliver_inline(st, text, &[], &[], None, "", false)
+        let r = self.deliver_inline(st, text, &[], &[], None, "", false);
+        self.kept(st, r, text, &[], &[], None)
+    }
+
+    /// What a delivery came to, r: a message whose agent couldn't start for
+    /// want of room waits in the queue for the next try (start_again), and
+    /// counts as taken.
+    fn kept(
+        &self,
+        st: &mut State,
+        r: Result<(), String>,
+        text: &str,
+        images: &[String],
+        pics: &[String],
+        exchange: Option<Box<Exchange>>,
+    ) -> Result<(), String> {
+        if r.is_ok() || !st.no_room {
+            return r;
+        }
+        let at = st.info.queue.len();
+        self.cut_in(st, text, images, Some(pics), at, exchange, true);
+        Ok(())
+    }
+
+    /// Sends what's queued in ROOM_RETRY, starting the agent the system had
+    /// no room for.
+    fn start_again(&self, st: &mut State) {
+        if std::mem::replace(&mut st.room_due, true) {
+            return;
+        }
+        let h = self.clone();
+        self.timers.after(ROOM_RETRY, move || {
+            let mut st = h.lock();
+            st.room_due = false;
+            if st.quit || !st.no_room || st.conn.is_some() || st.info.queue.is_empty() {
+                return;
+            }
+            if st.stopping || st.info.state != "idle" || st.info.limit.is_some() || !h.ready(&st) {
+                h.start_again(&mut st);
+                return;
+            }
+            h.send_queue(&mut st);
+            h.publish(&mut st);
+        });
     }
 
     /// deliver, with the guard owned: it may wait for a stopping agent.
@@ -2870,7 +3005,8 @@ impl Host {
     ) -> (G<'a>, Result<(), String>) {
         let mut st = self.wait_stopped(st);
         let yours = exchange.is_none();
-        let r = self.deliver_inline(&mut st, text, images, pics, exchange, cause, yours);
+        let r = self.deliver_inline(&mut st, text, images, pics, exchange.clone(), cause, yours);
+        let r = self.kept(&mut st, r, text, images, pics, exchange);
         (st, r)
     }
 
@@ -2912,13 +3048,22 @@ impl Host {
         let r = self.start_locked(st);
         st.starting.clear();
         let ex = exchange.as_deref();
+        let said = std::mem::replace(
+            &mut st.no_room,
+            r.as_ref().is_err_and(|e| threads::no_room(e)),
+        );
         if let Err(e) = r {
             st.info.error = e.clone();
-            let f = sent_by(
-                json!({"text": clip(text), "err": e, "ev": ev, "cause": cause}),
-                ex,
-            );
-            self.event(st, "deliver-failed", f);
+            if !(said && st.no_room) {
+                let f = sent_by(
+                    json!({"text": clip(text), "err": e, "ev": ev, "cause": cause}),
+                    ex,
+                );
+                self.event(st, "deliver-failed", f);
+            }
+            if st.no_room {
+                self.start_again(st);
+            }
             self.publish(st);
             return Err(e);
         }
@@ -4225,7 +4370,7 @@ impl Host {
         if e.reason == "done" && e.err.is_empty() && !e.text.starts_with("API Error:") {
             // Answered: it writes only if that clears a failure.
             let (f, k) = (self.hooks.health_answered.clone(), self.health_key(st));
-            std::thread::spawn(move || f(&k));
+            self.go("health", move |_| f(&k));
         }
         if st.pending.is_empty() {
             st.info.state = "idle".into();
@@ -4378,7 +4523,7 @@ impl Host {
             self.health_key(st),
             said.clone(),
         );
-        std::thread::spawn(move || f(&k, &s2));
+        self.go("health", move |_| f(&k, &s2));
         let text = said.to_lowercase();
         if kind == failure::Kind::Auth {
             self.event(
@@ -4451,7 +4596,7 @@ impl Host {
         st.info.state = "idle".into();
         let target = self.target(st);
         let f = self.hooks.net_fail.clone();
-        std::thread::spawn(move || f(&target, SystemTime::now()));
+        self.go("net-fail", move |_| f(&target, SystemTime::now()));
         if r.attempt > most {
             r.gave_up = true;
             r.why = format!("{most} retries used");
@@ -4988,7 +5133,8 @@ impl Host {
                 }
                 st.cfg.workspace = Some(n);
             }
-            (None, Some(w)) if !w.own => {
+            // Still in its folder, git only failed to say so.
+            (None, Some(w)) if !w.own && !Path::new(cwd).starts_with(&w.path) => {
                 st.cfg.workspace = None; // back out of a worktree it had gone into
             }
             _ => return,

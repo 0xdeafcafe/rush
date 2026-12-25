@@ -272,9 +272,15 @@ fn run(mut c: Command, both: bool, most: Duration) -> Result<Vec<u8>, String> {
     let child = c.spawn().map_err(|e| e.to_string())?;
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let started = rush_core::threads::start("cmd-wait", move || {
         let _ = tx.send(child.wait_with_output());
     });
+    if let Err(r) = started {
+        // SAFETY: kill only signals the child this started, not yet waited
+        // for.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        return Err(r.later().to_string());
+    }
     let out = match rx.recv_timeout(most) {
         Ok(r) => r.map_err(|e| e.to_string())?,
         Err(_) => {
@@ -532,7 +538,7 @@ pub fn cloudflared_run(ctx: &Ctx, cfg: &Config, port: u16, log: &Log) -> Result<
     .flatten()
     {
         let log = log.clone();
-        std::thread::spawn(move || {
+        let _ = rush_core::threads::lasting("tunnel-log", move || {
             let mut r = r;
             let mut buf = [0u8; 8192];
             while let Ok(n) = r.read(&mut buf) {
@@ -546,20 +552,19 @@ pub fn cloudflared_run(ctx: &Ctx, cfg: &Config, port: u16, log: &Log) -> Result<
     }
     let pid = child.id() as i32;
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let _ = rush_core::threads::lasting("tunnel-wait", move || {
         let _ = tx.send(child.wait());
     });
     // Waits on the tunnel or the end, whichever is first.
-    let stopper = {
+    {
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        let _ = rush_core::threads::lasting("tunnel-stop", move || {
             ctx.wait();
             // SAFETY: kill only signals the tunnel this started.
             unsafe { libc::kill(pid, libc::SIGKILL) };
-        })
-    };
+        });
+    }
     let st = rx.recv().map_err(|e| e.to_string())?;
-    let _ = stopper;
     match st {
         Ok(s) if !s.success() && !ctx.done() => Err(match s.code() {
             Some(c) => format!("exit status {c}"),

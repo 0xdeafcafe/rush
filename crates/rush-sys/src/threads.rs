@@ -15,6 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+pub use rush_core::threads::{lasting, soon, spawn, start};
+
 /// For a helper that waits on one thing and hands what it gets on: a
 /// reader of a pipe or socket, a waiter on a child, a timer. Big enough for
 /// serde_json on a message and a log line.
@@ -30,10 +32,7 @@ pub fn spawn_sized<T: Send + 'static>(
     stack: usize,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> io::Result<JoinHandle<T>> {
-    std::thread::Builder::new()
-        .name(name.into())
-        .stack_size(stack)
-        .spawn(f)
+    spawn(name, stack, f)
 }
 
 /// Starts f on a thread called name with a [`SMALL`] stack.

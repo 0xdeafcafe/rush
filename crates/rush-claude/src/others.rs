@@ -135,7 +135,7 @@ impl Native {
         self.calls().insert(id.to_string(), rx);
         let (delegate, open) = (self.delegate.clone(), self.open.clone());
         open.fetch_add(1, Ordering::SeqCst);
-        std::thread::spawn(move || {
+        rush_core::threads::soon("claude-delegate", move || {
             let out = delegate.run(call);
             open.fetch_sub(1, Ordering::SeqCst);
             let _ = tx.send(out);

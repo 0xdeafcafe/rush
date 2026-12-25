@@ -139,7 +139,7 @@ impl Client {
         let (tx, rx) = mpsc::sync_channel(1);
         *lock(&c.stderr_done) = Some(rx);
         let tail = c.stderr.clone();
-        std::thread::spawn(move || {
+        let _ = rush_core::threads::lasting("pi-stderr", move || {
             let mut buf = [0u8; 4096];
             while let Ok(n) = stderr.read(&mut buf) {
                 if n == 0 {
@@ -150,7 +150,10 @@ impl Client {
             let _ = tx.send(());
         });
         let c = Arc::new(c);
-        c.clone().start(stdout, handle, done);
+        if let Err(e) = c.clone().start(stdout, handle, done) {
+            let _ = rush_sys::proc::kill_group(pid, libc::SIGKILL);
+            return Err(e);
+        }
         Ok(c)
     }
 
@@ -160,15 +163,15 @@ impl Client {
         r: impl Read + Send + 'static,
         handle: Handle,
         done: Done,
-    ) {
-        std::thread::spawn(move || {
+    ) -> std::io::Result<()> {
+        rush_core::threads::lasting("pi-rpc", move || {
             self.read(r, &handle);
             // What pi said on its way out is all there before it's asked.
             if let Some(rx) = lock(&self.stderr_done).take() {
                 let _ = rx.recv_timeout(Duration::from_secs(1));
             }
             done(&self);
-        });
+        })
     }
 
     /// Splits what pi writes on LF alone, as its protocol asks: a JSON
@@ -190,7 +193,7 @@ impl Client {
                 b = rest;
             }
             if !b.is_empty() {
-                self.line(b, handle);
+                rush_core::threads::piece("pi-rpc", || self.line(b, handle));
             }
         }
         let mut st = lock(&self.st);

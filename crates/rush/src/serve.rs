@@ -54,13 +54,15 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
         )
     })?;
     let ctx = Ctx::new();
+    rush_host::threads_later();
     rush_watch::stop::on_signals();
     {
         let c = ctx.clone();
-        std::thread::spawn(move || {
+        rush_core::threads::spawn("serve-signals", 0, move || {
             while rush_watch::stop::sleep(Duration::from_secs(86_400)) {}
             c.cancel();
-        });
+        })
+        .map_err(|e| e.to_string())?;
     }
     let addr = ln.local_addr().map_err(|e| e.to_string())?;
     eprintln!(
@@ -119,10 +121,11 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
             rush_watch::stop::on_signals();
             {
                 let c = ctx.clone();
-                std::thread::spawn(move || {
+                rush_core::threads::spawn("serve-signals", 0, move || {
                     while rush_watch::stop::sleep(Duration::from_secs(86_400)) {}
                     c.cancel();
-                });
+                })
+                .map_err(|e| e.to_string())?;
             }
             eprintln!(
                 "rush remote attach: {}'s sessions are in rush here until this ends",

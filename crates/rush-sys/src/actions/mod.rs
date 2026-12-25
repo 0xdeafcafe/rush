@@ -305,7 +305,7 @@ pub fn notify(title: &str, body: &str) {
         .stderr(std::process::Stdio::null())
         .spawn()
     {
-        std::thread::spawn(move || {
+        rush_core::threads::soon("notify-wait", move || {
             let _ = c.wait();
         });
     }

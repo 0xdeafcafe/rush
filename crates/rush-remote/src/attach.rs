@@ -429,7 +429,7 @@ impl Bridge {
         let (b, stop, rid) = (self.clone(), stop.clone(), rid.to_string());
         let id_dir = String::new();
         let _ = id_dir;
-        std::thread::spawn(move || {
+        let _ = rush_core::threads::lasting("attach-serve", move || {
             loop {
                 let mut fds = [
                     libc::pollfd {
@@ -461,7 +461,7 @@ impl Bridge {
                     continue;
                 };
                 let (b, stop, rid) = (b.clone(), stop.child(), rid.clone());
-                std::thread::spawn(move || b.conn(&stop, &rid, c));
+                let _ = rush_core::threads::lasting("attach-conn", move || b.conn(&stop, &rid, c));
             }
         });
     }
@@ -489,7 +489,7 @@ impl Bridge {
         {
             // The view's ops.
             let (b, ctx, rid, write) = (self.clone(), ctx.clone(), rid.to_string(), write.clone());
-            std::thread::spawn(move || {
+            let _ = rush_core::threads::lasting("attach-ops", move || {
                 let mut r = BufReader::new(r);
                 let mut l = Vec::new();
                 loop {

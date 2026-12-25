@@ -901,7 +901,7 @@ impl Registry {
             if !f.looking {
                 f.looking = true;
                 let r = self.clone();
-                std::thread::spawn(move || {
+                let looked = crate::threads::start("find-agents", move || {
                     let paths = Arc::new(r.look_all());
                     {
                         let mut f = lock(&r.0.found);
@@ -916,6 +916,11 @@ impl Registry {
                     f.looking = false;
                     r.0.landed.notify_all();
                 });
+                if looked.is_err() {
+                    // Looked for again at the next reading.
+                    f.looking = false;
+                    self.0.landed.notify_all();
+                }
             }
             // None reads as nothing installed, for a moment.
             return f.paths.clone().unwrap_or_default();

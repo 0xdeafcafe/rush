@@ -117,6 +117,37 @@ fn refreshes_a_subagents_cache() {
 /// requests through.
 #[test]
 fn control() {
+    controls(false);
+}
+
+/// The same while the system refuses the reader every thread: a tool's
+/// answer comes later, and isn't lost.
+#[test]
+fn control_while_threads_are_refused() {
+    threads::fallback(
+        |_, job| {
+            std::thread::spawn(job);
+        },
+        |_, _, _| {},
+    );
+    controls(true);
+}
+
+/// Tagged, whose reader thread is refused every thread from its first
+/// event on when refused.
+struct Refusing(Tagged<u8>, bool);
+
+impl Sink for Refusing {
+    fn event(&self, ev: Event) {
+        threads::refuse_here(self.1);
+        self.0.event(ev);
+    }
+    fn ended(&self, err: Option<adapter::Error>) {
+        self.0.ended(err);
+    }
+}
+
+fn controls(refused: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (bin, log) = fake_claude(dir.path(), CONTROL);
     let log = log.display().to_string();
@@ -154,7 +185,7 @@ fn control() {
     };
     let (tx, rx) = channel();
     let conn = Claude::new()
-        .start(o, Arc::new(Tagged { key: 1u8, tx }))
+        .start(o, Arc::new(Refusing(Tagged { key: 1u8, tx }, refused)))
         .unwrap();
     // Go's KeepsQuota (conn.go:341): its readings are kept by the adapter.
     assert!(conn.keeps_quota());

@@ -160,10 +160,10 @@ impl Gh {
 
     /// ask asks GitHub in the background. Called with branches held.
     fn ask(&self, root: &str, r: &mut BranchRepo) {
-        r.asking = true;
         let gh = self.clone();
         let root = root.to_string();
-        std::thread::spawn(move || {
+        // Refused a thread, it's asked at the next look.
+        let asked = rush_core::threads::start("gh-branches", move || {
             // A runner that panics still lets go of asking, or root would
             // never be asked again (Go's goroutine would take the process
             // down instead).
@@ -182,6 +182,7 @@ impl Gh {
             .unwrap_or_else(|_| Err(Error::Gh("gh panicked".into())));
             gh.keep(&root, got);
         });
+        r.asking = asked.is_ok();
     }
 
     /// keep takes in GitHub's answer for root. One that failed keeps what it

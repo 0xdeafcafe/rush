@@ -629,9 +629,10 @@ impl Reader {
                 f(err);
             }
         };
-        if let Err(e) = std::thread::Builder::new().name(name).spawn(run) {
-            // No thread to read with: the session can't be followed. The
-            // Reader, dropped, ends it, and ended hears so.
+        // Refused a thread, it starts later: what Claude Code says until
+        // then waits in its pipe. Where it can't, the Reader, dropped, ends
+        // the session, and ended hears so.
+        if let Err(e) = rush_core::threads::lasting(&name, run) {
             let mut f = rush_events::Fields::new();
             f.insert("error".into(), e.to_string().into());
             rush_events::log("claude-reader", f);
@@ -712,7 +713,8 @@ impl Reader {
                 let _ = s.reply(&id, Value::Null, "not supported by rush");
                 continue;
             }
-            on(ev);
+            // One event that can't be taken in isn't the session's end.
+            rush_core::threads::piece("claude-reader", || on(ev));
         }
         // Its stderr is read on until it closes, as the output was.
         let (_, src) = r.into_inner().into_inner();

@@ -370,7 +370,7 @@ impl Inner {
             return false;
         };
         let id = keep(id);
-        std::thread::spawn(move || {
+        rush_core::threads::soon("codex-delegate", move || {
             let (text, ok) = match call.and_then(|c| others.delegate.run(c)) {
                 Ok(t) => (t, true),
                 Err(e) => (e, false),
@@ -1370,9 +1370,7 @@ impl Conn {
         }
         self.inner.emit(vec![Event::Init(Box::new(init))]);
         let (rpc, inner) = (self.rpc.clone(), self.inner.clone());
-        std::thread::Builder::new()
-            .name("codex-quota".into())
-            .spawn(move || read_quota_once(&rpc, &inner))?;
+        rush_core::threads::soon("codex-quota", move || read_quota_once(&rpc, &inner));
         Ok(())
     }
 
@@ -1457,7 +1455,7 @@ pub fn start(mut o: StartOptions, sink: Arc<dyn Sink>) -> adapter::Result<Conn> 
     // for one session.
     if crate::hooks::command().is_some() {
         let home = std::path::PathBuf::from(codex_home(&o.profile.dir));
-        std::thread::spawn(move || crate::hooks::refresh(&home));
+        rush_core::threads::soon("codex-hooks", move || crate::hooks::refresh(&home));
     }
     let inner = new_inner(sink, starting());
     let rpc = spawn(

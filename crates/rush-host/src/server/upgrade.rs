@@ -270,6 +270,7 @@ pub fn adopt_with(reg: Registry, hooks: Hooks, id: &str, state: &Path) -> Result
     rush_events::set_cause("");
     let (h, rx) = build(reg, hooks, cfg);
     let sh = h.0.clone();
+    sh.threads_later();
     {
         let mut st = sh.lock();
         let mut info = k.info.clone();

@@ -53,7 +53,7 @@ impl Inner {
                 let Some(me) = self.me.upgrade() else {
                     return;
                 };
-                std::thread::spawn(move || {
+                rush_core::threads::soon("acp-file", move || {
                     let (res, err) = match fs_call(&method, &params) {
                         Ok(r) => (r, None),
                         Err(e) => (None, Some(e)),

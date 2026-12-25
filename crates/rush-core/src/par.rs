@@ -3,6 +3,8 @@
 //! side by side on a few threads that end with the call. Rust-only (Go
 //! reads them one after another).
 
+use std::sync::{Arc, Mutex};
+
 /// At most this many threads, the caller's included.
 const MAX_THREADS: usize = 8;
 /// Fewer items than this each aren't worth a thread.
@@ -34,6 +36,11 @@ where
     chunks.push(items);
     chunks.reverse();
     let (init, f) = (&init, &f);
+    let run = |c: Vec<T>| {
+        let mut s = init();
+        c.into_iter().map(|t| f(&mut s, t)).collect::<Vec<R>>()
+    };
+    let run = &run;
     std::thread::scope(|sc| {
         let mut first = chunks.drain(..1);
         let mine = first.next().unwrap_or_default();
@@ -41,22 +48,30 @@ where
         let others: Vec<_> = chunks
             .into_iter()
             .map(|c| {
-                sc.spawn(move || {
-                    let mut s = init();
-                    c.into_iter().map(|t| f(&mut s, t)).collect::<Vec<R>>()
-                })
+                let kept = Arc::new(Mutex::new(Some(c)));
+                let mine = kept.clone();
+                let h = std::thread::Builder::new()
+                    .spawn_scoped(sc, move || run(take(&mine)))
+                    .ok();
+                (h, kept)
             })
             .collect();
-        let mut s = init();
-        let mut out: Vec<R> = mine.into_iter().map(|t| f(&mut s, t)).collect();
-        for h in others {
-            match h.join() {
-                Ok(r) => out.extend(r),
-                Err(e) => std::panic::resume_unwind(e),
+        let mut out = run(mine);
+        for (h, kept) in others {
+            match h.map(|h| h.join()) {
+                Some(Ok(r)) => out.extend(r),
+                Some(Err(e)) => std::panic::resume_unwind(e),
+                // No thread to be had for it: done here.
+                None => out.extend(run(take(&kept))),
             }
         }
         out
     })
+}
+
+fn take<T>(kept: &Mutex<Option<Vec<T>>>) -> Vec<T> {
+    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+    kept.take().unwrap_or_default()
 }
 
 #[cfg(test)]

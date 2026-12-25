@@ -350,10 +350,12 @@ impl Client {
         });
         let c2 = c.clone();
         let unread = s.unread;
-        std::thread::Builder::new()
-            .name("codex-rpc".into())
-            .spawn(move || c2.read(r, unread, handle))
-            .expect("a thread");
+        let handle = Arc::new(handle);
+        let h = handle.clone();
+        if rush_core::threads::lasting("codex-rpc", move || c2.read(r, unread, &h)).is_err() {
+            // Nothing will read it: its callers are told it's closed.
+            c.read(std::io::empty(), Vec::new(), &handle);
+        }
         c
     }
 
@@ -362,7 +364,7 @@ impl Client {
         (self.pid > 0).then_some(self.pid)
     }
 
-    fn read(&self, r: impl Read, unread: Vec<u8>, handle: Option<Handler>) {
+    fn read(&self, r: impl Read, unread: Vec<u8>, handle: &Option<Handler>) {
         let mut r = BufReader::with_capacity(64 << 10, Cursor::new(unread).chain(r));
         let mut buf = Vec::new();
         loop {
@@ -383,7 +385,7 @@ impl Client {
             if buf.len() as u64 > MAX_LINE {
                 break; // as Go's scanner: a line too long ends the reading
             }
-            self.line(&buf, &handle);
+            rush_core::threads::piece("codex-rpc", || self.line(&buf, handle));
             buf.clear();
         }
         {
@@ -397,7 +399,7 @@ impl Client {
             h.ended = true;
             self.hsig.notify_all();
         }
-        if let Some(h) = &handle {
+        if let Some(h) = handle {
             h(self, Incoming::Closed);
         }
     }
@@ -683,7 +685,7 @@ impl Client {
         };
         let pid = self.pid;
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        rush_core::threads::soon("codex-wait", move || {
             child.wait();
             if let Some(g) = guard {
                 g.release();
@@ -698,7 +700,7 @@ impl Client {
         if rx.recv_timeout(Duration::from_secs(2)).is_err() {
             // as above.
             let _ = rush_sys::proc::kill_group(pid, libc::SIGKILL);
-            let _ = rx.recv();
+            let _ = rx.recv_timeout(Duration::from_secs(10));
         }
     }
 }

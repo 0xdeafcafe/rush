@@ -720,7 +720,7 @@ impl Server {
             return fail(400, &e);
         }
         let p = p.clone();
-        std::thread::spawn(move || {
+        rush_core::threads::soon("push-on", move || {
             p.send(&Notice {
                 title: "rush".into(),
                 body: "Notifications are on.".into(),

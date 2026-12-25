@@ -10,6 +10,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rush_core::threads::patiently;
+
 /// A program that ran: how it ended and what it wrote.
 pub struct Out {
     pub status: ExitStatus,
@@ -57,7 +59,7 @@ pub fn output_within(cmd: &mut Command, limit: Duration) -> Result<Out, Error> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().map_err(Error::Start)?;
+    let mut child = patiently(limit, || cmd.spawn()).map_err(Error::Start)?;
     let out = child.stdout.take().expect("stdout is piped");
     wait(child, Box::new(out), limit)
 }
@@ -69,7 +71,7 @@ pub fn combined_within(cmd: &mut Command, limit: Duration) -> Result<Out, Error>
     cmd.stdin(Stdio::null())
         .stdout(w.try_clone().map_err(Error::Start)?)
         .stderr(w);
-    let child = cmd.spawn();
+    let child = patiently(limit, || cmd.spawn());
     // cmd keeps the write ends it was given: swap them out so the read end
     // sees the end once the program exits.
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
@@ -83,7 +85,7 @@ fn wait(mut child: Child, mut out: Box<dyn Read + Send>, limit: Duration) -> Res
     let reaped = Arc::new(Mutex::new(false));
     let (tx, rx) = mpsc::channel();
     let r2 = reaped.clone();
-    std::thread::spawn(move || {
+    let started = rush_core::threads::start("cmd-wait", move || {
         let mut buf = Vec::new();
         let _ = out.read_to_end(&mut buf);
         wait_exit(pid);
@@ -95,6 +97,11 @@ fn wait(mut child: Child, mut out: Box<dyn Read + Send>, limit: Duration) -> Res
             let _ = tx.send(Out { status, out: buf });
         }
     });
+    if let Err(r) = started {
+        // Unwatched, it would have no limit: ended now, and reaped later.
+        let _ = crate::proc::kill(pid, libc::SIGKILL);
+        return Err(Error::Start(r.later()));
+    }
     match rx.recv_timeout(limit) {
         Ok(r) => Ok(r),
         Err(_) => {
