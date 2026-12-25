@@ -455,11 +455,9 @@ impl Watcher {
                     w.s.target.clone()
                 };
                 let (tx, dial_for) = (tx.clone(), self.timing.dial_for);
-                let _ = std::thread::Builder::new()
-                    .name("netwatch-dial".into())
-                    .spawn(move || {
-                        let _ = tx.send(Msg::Checked(dial(&addr, dial_for)));
-                    });
+                rush_core::threads::soon("netwatch-dial", move || {
+                    let _ = tx.send(Msg::Checked(dial(&addr, dial_for)));
+                });
             }
             let mut until = (!checking && needs).then_some(next);
             if !heard || self.rates.load(Ordering::SeqCst) > 0 {

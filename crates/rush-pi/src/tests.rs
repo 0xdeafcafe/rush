@@ -286,11 +286,13 @@ fn start() -> (Arc<PiConn>, Fake, Rx) {
     let sh = Shared::new(Arc::new(Tagged { key: 0u8, tx }));
     let rpc = Arc::new(Client::new(Box::new(cw)));
     let h = sh.clone();
-    rpc.clone().start(
-        cr,
-        Box::new(move |t, b| h.handle(t, b)),
-        PiConn::done_for(&sh),
-    );
+    rpc.clone()
+        .start(
+            cr,
+            Box::new(move |t, b| h.handle(t, b)),
+            PiConn::done_for(&sh),
+        )
+        .unwrap();
     let c = Arc::new(PiConn::on(sh, rpc));
     let c2 = c.clone();
     let begun = std::thread::spawn(move || {

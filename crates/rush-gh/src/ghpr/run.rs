@@ -94,13 +94,18 @@ fn run_program(
     };
     // Its output is read on threads of their own, so gh never stalls on
     // a full pipe while this one waits for it to end.
-    let stdout = std::thread::spawn(move || read_all(stdout));
-    let stderr = std::thread::spawn(move || read_all(stderr));
+    use rush_core::threads::spawn;
+    let readers = spawn("gh-out", 0, move || read_all(stdout))
+        .and_then(|o| Ok((o, spawn("gh-err", 0, move || read_all(stderr))?)));
+    let (stdout, stderr) = match readers {
+        Ok(r) => r,
+        Err(e) => return Err(no_thread(&mut child, &e)),
+    };
     // One thread waits out the timeout, blocked on a channel; it kills
     // gh only if gh hasn't ended by then.
     let pid = child.id() as libc::pid_t;
     let (done, wait) = mpsc::channel::<()>();
-    let killer = std::thread::spawn(move || {
+    let killer = rush_core::threads::spawn("gh-limit", 0, move || {
         if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(timeout) {
             // SAFETY: gh isn't reaped until this thread is joined below,
             // so pid is still gh's and can't be another process's.
@@ -109,6 +114,10 @@ fn run_program(
             }
         }
     });
+    let killer = match killer {
+        Ok(k) => k,
+        Err(e) => return Err(no_thread(&mut child, &e)),
+    };
     wait_exit(pid);
     let _ = done.send(());
     let _ = killer.join();
@@ -130,6 +139,13 @@ fn run_program(
         status,
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
+}
+
+/// Ends gh, which nothing would read or time: the error it's given.
+fn no_thread(child: &mut std::process::Child, e: &std::io::Error) -> RunError {
+    let _ = child.kill();
+    let _ = child.wait();
+    RunError::Other(format!("no thread to run gh with: {e}"))
 }
 
 fn read_all(mut r: impl Read) -> Vec<u8> {

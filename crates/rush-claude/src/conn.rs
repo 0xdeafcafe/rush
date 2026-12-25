@@ -21,6 +21,7 @@ use rush_core::adapter::{
 };
 use rush_core::agent::PreviewLine;
 use rush_core::event::{self, Event};
+use rush_core::threads;
 use rush_core::time::{Ms, format_rfc3339, now};
 use rush_core::usage;
 use rush_core::wire::RawJson;
@@ -742,7 +743,7 @@ impl Inner {
                     let s = self.s.clone();
                     let (id, msg) = (e.id.clone(), e.message.clone());
                     let on = Serving::new(self.clone());
-                    std::thread::spawn(move || {
+                    threads::soon("claude-tool", move || {
                         let _on = on;
                         let null = RawJson::new("null").expect("null is JSON");
                         let reply = h(&msg.unwrap_or(null).0);
@@ -804,7 +805,7 @@ impl Inner {
         if e.callback == crate::others::POST {
             let (s, id) = (self.s.clone(), e.id.clone());
             let on = Serving::new(self.clone());
-            std::thread::spawn(move || {
+            threads::soon("claude-hook", move || {
                 let _on = on;
                 let out = n.post(&input);
                 let _ = s.reply_hook(&id, out);
@@ -833,7 +834,7 @@ impl Inner {
         // Off the reading thread. Recorded only while the folder is still
         // signed in as it started: after a switch, the reading may be the
         // new login's.
-        std::thread::spawn(move || {
+        threads::soon("claude-usage", move || {
             let login = u.account_id.clone();
             let _ = crate::accounts::record_live_usage(&acct, &login, u);
         });
@@ -1110,7 +1111,7 @@ impl SubagentKeeper for ClaudeConn {
     fn refresh(&self, task: &str, before: Ms) -> adapter::Result<adapter::Refreshed> {
         let c = self.0.clone();
         let r = c.refresher.refresh(task, before);
-        std::thread::spawn(move || {
+        threads::soon("claude-tidy", move || {
             // Claude Code writes the last of a fork's transcript as it ends.
             std::thread::sleep(TIDY_AFTER);
             let sid = lock(&c.sid).clone();

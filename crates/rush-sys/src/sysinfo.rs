@@ -79,8 +79,8 @@ pub fn now() -> (Battery, Disk) {
     let mut c = CUR.lock().unwrap();
     if !c.reading && !PINNED.load(Ordering::Relaxed) && c.at.is_none_or(|at| at.elapsed() >= EVERY)
     {
-        c.reading = true;
-        std::thread::spawn(refresh);
+        // Refused a thread, it's read at the next asking.
+        c.reading = rush_core::threads::start("sysinfo", refresh).is_ok();
     }
     c.given = (c.bat, c.disk);
     (c.bat, c.disk)
@@ -103,8 +103,8 @@ pub fn asked() -> bool {
 pub fn read_again() {
     let mut c = CUR.lock().unwrap();
     if !c.reading && !PINNED.load(Ordering::Relaxed) {
-        c.reading = true;
-        std::thread::spawn(refresh);
+        // Refused a thread, it's read at the next asking.
+        c.reading = rush_core::threads::start("sysinfo", refresh).is_ok();
     }
 }
 

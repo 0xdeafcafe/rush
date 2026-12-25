@@ -848,7 +848,8 @@ fn merged(c: &mut Client) -> Receiver<Msg> {
             });
     }
     let lines = std::mem::replace(&mut c.lines, sync_channel(0).1);
-    let _ = std::thread::Builder::new()
+    let gone = tx.clone();
+    let reads = std::thread::Builder::new()
         .name("spawn-lines".into())
         .spawn(move || {
             for l in lines {
@@ -858,6 +859,10 @@ fn merged(c: &mut Client) -> Receiver<Msg> {
             }
             let _ = tx.send(Msg::Gone);
         });
+    if let Err(e) = reads {
+        eprintln!("rush: {e}");
+        let _ = gone.send(Msg::Gone);
+    }
     rx
 }
 

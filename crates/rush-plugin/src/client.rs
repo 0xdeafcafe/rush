@@ -106,7 +106,7 @@ pub fn ensure_broker() -> Result<(), String> {
             ),
         ]),
     );
-    std::thread::spawn(move || {
+    rush_sys::threads::soon("plugind-wait", move || {
         let _ = child.wait();
     });
     Ok(())

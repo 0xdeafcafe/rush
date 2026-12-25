@@ -225,10 +225,12 @@ pub(crate) fn start(
     });
     let (tx, rx) = mpsc::sync_channel(1);
     let r = inner.clone();
-    std::thread::spawn(move || {
+    // Refused a thread, it starts later: what agy says until then waits in
+    // its pipe.
+    rush_core::threads::lasting("agy-read", move || {
         read(&r, child, stdout, stderr);
         let _ = tx.send(());
-    });
+    })?;
     Ok(AgyConn {
         inner,
         done: Mutex::new(Some(rx)),
@@ -260,7 +262,7 @@ fn read(
 ) {
     // Keep diagnostics bounded while continuing to drain the pipe.
     let (dtx, diagnostics) = mpsc::sync_channel::<String>(1);
-    std::thread::spawn(move || {
+    let _ = rush_core::threads::lasting("agy-stderr", move || {
         let (mut b, mut buf) = (Vec::new(), [0u8; 4096]);
         while let Ok(n) = stderr.read(&mut buf) {
             if n == 0 {

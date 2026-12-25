@@ -169,12 +169,17 @@ pub fn run_git(dir: &Path, args: &[String]) -> (Vec<u8>, Option<String>) {
     };
     let pid = child.id() as i32;
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
+    let limit = rush_core::threads::spawn("git-limit", 0, move || {
         if rx.recv_timeout(Duration::from_secs(10)).is_err() {
             // SAFETY: kill only signals the git this started.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
     });
+    if let Err(e) = limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        return (Vec::new(), Some(e.to_string()));
+    }
     let mut out = Vec::new();
     if let Some(so) = child.stdout.take() {
         let mut buf = [0u8; 64 << 10];

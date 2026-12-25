@@ -352,7 +352,7 @@ impl PiConn {
         }
         self.sh.emit(evs);
         let (sh, rpc) = (self.sh.clone(), self.rpc.clone());
-        std::thread::spawn(move || read_commands(&sh, &rpc));
+        rush_core::threads::soon("pi-commands", move || read_commands(&sh, &rpc));
         Ok(())
     }
 }
@@ -502,7 +502,7 @@ impl Conn for PiConn {
         if let Some(rest) = compact_command(&input.text) {
             lock(&self.sh.st).compacts += 1;
             let (sh, rpc) = (self.sh.clone(), self.rpc.clone());
-            std::thread::spawn(move || compact(&sh, &rpc, &rest));
+            rush_core::threads::soon("pi-compact", move || compact(&sh, &rpc, &rest));
             return Ok(());
         }
         let mut c = cmd(json!({"type": "prompt", "message": input.text}));

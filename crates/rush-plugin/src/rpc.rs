@@ -592,11 +592,16 @@ impl Conn {
     ) -> Conn {
         let conn = Conn::build(writer, closer, h, None);
         let c = conn.clone();
-        rush_sys::threads::spawn_sized("plugin-rpc", rush_sys::threads::MEDIUM, move || {
-            rush_state::set_thread_dirs(c.0.dirs.clone());
-            c.read_loop(&mut *reader)
-        })
-        .expect("starting a thread");
+        let started =
+            rush_sys::threads::spawn_sized("plugin-rpc", rush_sys::threads::MEDIUM, move || {
+                rush_state::set_thread_dirs(c.0.dirs.clone());
+                c.read_loop(&mut *reader)
+            });
+        if let Err(e) = started {
+            // Nothing would read it: closed, and its callers dial again.
+            conn.close();
+            conn.finish(e.to_string());
+        }
         conn
     }
 
