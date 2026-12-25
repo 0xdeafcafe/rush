@@ -491,6 +491,61 @@ fn a_run_of_pr_news_is_one_card() {
     );
 }
 
+/// Results its agents hand back, several in a row, are one line saying how
+/// many and whose; opened, a row each. What comes between ends the run.
+#[test]
+fn a_run_of_results_is_one_line() {
+    let result = |n: usize| Exchange {
+        id: format!("x{n}"),
+        direction: "received".into(),
+        phase: "result".into(),
+        text: format!("Finding number {n}."),
+        sender: peer(&format!("s{}", n % 4), "codex", &format!("scout {}", n % 4)),
+        ..Exchange::default()
+    };
+    let feed = |s: &mut Session, e: Exchange, at: i64| {
+        s.apply(&Event::Exchange(Box::new(e)), at);
+    };
+    let o = Options {
+        width: 100,
+        now: 9000,
+        ..Options::default()
+    };
+    let mut s = Session::new();
+    feed(&mut s, result(0), 1000);
+    let out = render(&s, &o);
+    assert!(out.contains("Finding number 0"), "one alone: {out}");
+    for n in 1..24 {
+        feed(&mut s, result(n), 1000 + n as i64);
+    }
+    let out = render(&s, &o);
+    assert!(out.contains("24 results from 4 agents"), "{out}");
+    assert!(out.contains("scout 0, scout 1, scout 2, scout 3"), "{out}");
+    assert!(!out.contains("Finding number"), "{out}");
+
+    let mut open = Options {
+        width: 100,
+        now: 9000,
+        ..Options::default()
+    };
+    let r = s.turns[0].n;
+    open.open.insert(format!("t{r}:results:0"), true);
+    assert_eq!(render(&s, &open).matches("Finding number").count(), 24);
+
+    // Another message between two runs is seen, and parts them.
+    let mut word = result(24);
+    word.phase = "message".into();
+    word.text = "A word with you.".into();
+    feed(&mut s, word, 2000);
+    for n in [25, 29] {
+        feed(&mut s, result(n), 2000 + n as i64);
+    }
+    let out = render(&s, &o);
+    assert!(out.contains("24 results from 4 agents"), "{out}");
+    assert!(out.contains("A word with you."), "{out}");
+    assert!(out.contains("2 results from scout 1"), "{out}");
+}
+
 // exchange_test.go: TestFoldedResultReadsAsMarkdown, as deecb643 has it.
 #[test]
 fn folded_result_reads_as_markdown() {

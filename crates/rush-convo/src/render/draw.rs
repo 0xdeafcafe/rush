@@ -1326,6 +1326,22 @@ impl<'a> Drawer<'a> {
                 // rush's news of pull requests, two or more in a row: one
                 // card, drawn at the first (Rust-only).
                 let items = &self.t.items;
+                if agent_result(&items[i]) {
+                    if i > 0 && agent_result(&items[i - 1]) {
+                        return; // the run's line, drawn at its first, has it
+                    }
+                    let run: Vec<&Exchange> = items[i..]
+                        .iter()
+                        .map_while(|it| match it {
+                            Item::Exchange(y) if agent_result(it) => Some(&y.exchange),
+                            _ => None,
+                        })
+                        .collect();
+                    if run.len() < 2 {
+                        return self.exchange(&x.exchange);
+                    }
+                    return self.results_run(i, &run);
+                }
                 if !pr_news(&items[i]) {
                     return self.exchange(&x.exchange);
                 }
@@ -1343,6 +1359,53 @@ impl<'a> Drawer<'a> {
                     return self.exchange(&x.exchange);
                 }
                 self.news_run(i, &run);
+            }
+        }
+    }
+
+    /// Results its agents handed back, two or more in a row, as one line:
+    /// how many, and whose; opened, each its own row again (Rust-only).
+    fn results_run(&mut self, i: usize, run: &[&Exchange]) {
+        let r = format!("{}:results:{i}", self.r);
+        let picked = self.o.selected == r;
+        let mut names: Vec<&str> = Vec::new();
+        let mut from: Vec<&str> = Vec::new();
+        for e in run {
+            let name = first_non_empty(&[&e.sender.name, &e.sender.kind, "agent"]);
+            let id = first_non_empty(&[&e.sender.session_id, name]);
+            if !from.contains(&id) {
+                from.push(id);
+                names.push(name);
+            }
+        }
+        let whose = if from.len() == 1 {
+            one_line(names[0])
+        } else {
+            format!("{} agents", from.len())
+        };
+        let open = self.o.open.get(&r).copied().unwrap_or(self.o.verbose);
+        let hint = match (picked, open) {
+            (true, true) => key_hint("space", "folds"),
+            (true, false) => key_hint("space", "shows each"),
+            (false, true) => faint("▾"),
+            (false, false) => faint("▸"),
+        };
+        let head = self
+            .sp(GUTTER)
+            .and(paint(C_BLUE, "← "))
+            .and(paint(C_TEXT, &format!("{} results", run.len())))
+            .and(dim(&format!(" from {whose}")));
+        let mut line = head;
+        // Whose they were, as far as there's room.
+        let room = self.cw.saturating_sub(line.width() + hint.width() + 3);
+        if !open && from.len() > 1 && room > 12 {
+            let all: Vec<String> = names.iter().map(|n| one_line(n)).collect();
+            line = line.and(faint(&format!("  {}", all.join(", "))).truncate(room, &faint("…")));
+        }
+        self.add(&r, Color::Default, line, hint);
+        if open {
+            for e in run {
+                self.exchange(e);
             }
         }
     }
@@ -5330,6 +5393,18 @@ fn exchange_body(e: &Exchange, text: &str) -> String {
         }
         _ => text.to_owned(),
     }
+}
+
+/// Whether it's a result an agent handed back to this one.
+pub(crate) fn agent_result(it: &Item) -> bool {
+    matches!(it, Item::Exchange(x) if x.exchange.direction != "sent"
+        && x.exchange.phase == "result"
+        && pr_news_parts(&x.exchange.text).is_none())
+}
+
+/// Whether two items are drawn as one, at the first of their run.
+pub(crate) fn one_run(a: &Item, b: &Item) -> bool {
+    (pr_news(a) && pr_news(b)) || (agent_result(a) && agent_result(b))
 }
 
 /// Whether an item is rush's news of a pull request (rush pr follow).
