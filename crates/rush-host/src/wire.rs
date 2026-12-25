@@ -28,9 +28,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Claude Code's sessions as rush's own events too, to a client that says
 /// it reads them, 7 steering with a queued message (queue_send's guide),
 /// 8 exchanges, 9 guarded compaction, 10 idle host sleep, 11 away, 12
-/// keeping the prompt cache warm (the keep_warm op, Info.cache_ttl). A
-/// client sends its build's in the hello.
-pub const PROTO: i64 = 12;
+/// keeping the prompt cache warm (the keep_warm op, Info.cache_ttl), 13
+/// answering each op (the hello's answer) and a send's key. A client sends
+/// its build's in the hello.
+pub const PROTO: i64 = 13;
+
+/// The first host protocol that answers each op, where the hello asks it.
+pub const ANSWERS_FROM: i64 = 13;
 
 /// How many left paths an agent remembers.
 pub const MAX_BRANCHES: usize = 30;

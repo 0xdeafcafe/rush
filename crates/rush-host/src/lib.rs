@@ -94,7 +94,8 @@ pub use op::Op;
 pub use paths::{dir, events_path, new_session_id, root, short_id, sock_path};
 pub use server::run;
 pub use wire::{
-    Away, BinStamp, Branch, Config, Held, Info, Left, Limit, PROTO, Retry, Task, Workspace,
+    ANSWERS_FROM, Away, BinStamp, Branch, Config, Held, Info, Left, Limit, PROTO, Retry, Task,
+    Workspace,
 };
 
 /// How long a sent message keeps an idle agent up (host.go:1145).
