@@ -86,8 +86,9 @@ pub fn wait(exe: &Path, settle: Duration) -> std::io::Result<()> {
     }
 }
 
-/// Whether the rush at exe starts: --version, in 3s.
-pub fn starts(exe: &Path) -> Result<(), String> {
+/// Whether the rush at exe starts: --version, within most. macOS scans a
+/// new program as it's first run, which can take several seconds.
+pub fn starts(exe: &Path, most: Duration) -> Result<(), String> {
     let mut child = std::process::Command::new(exe)
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -106,10 +107,10 @@ pub fn starts(exe: &Path) -> Result<(), String> {
                 }
                 return Err(format!("{s}: {}", err.trim()));
             }
-            Ok(None) if start.elapsed() > Duration::from_secs(3) => {
+            Ok(None) if start.elapsed() > most => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("--version didn't answer in 3s".into());
+                return Err(format!("--version didn't answer in {}s", most.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(e.to_string()),

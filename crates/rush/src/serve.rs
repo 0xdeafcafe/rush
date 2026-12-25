@@ -95,6 +95,9 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
 /// How often serve looks whether another rush was installed over its own.
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 
+/// How long another rush has to answer --version: nobody waits on it.
+const STARTS_WITHIN: Duration = Duration::from_secs(60);
+
 /// The rush serve runs as, as a file: once another is put there (an
 /// update, a build), serve moves onto it by itself, so the web app is never
 /// older than the rush installed. Rust-only: Go's serve ran on until it was
@@ -124,7 +127,7 @@ impl Installed {
             return None;
         }
         rush_sys::selfexe::wait(&self.exe, rush_sys::selfexe::SETTLE).ok()?;
-        match rush_sys::selfexe::starts(&self.exe) {
+        match rush_sys::selfexe::starts(&self.exe, STARTS_WITHIN) {
             Ok(()) => Some(self.exe.clone()),
             Err(e) => {
                 if self.bad != now {
