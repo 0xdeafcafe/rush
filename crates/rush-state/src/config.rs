@@ -325,7 +325,8 @@ pub struct Config {
     )]
     pub harnesses: BTreeMap<String, Vec<String>>,
     /// Models moved to another tier than their name puts them in, by model
-    /// id: "glm-5.3": "top". Settings › Config's t moves one (Rust-only;
+    /// id: "glm-5.3": "top"; "by-name" for one agents start only when the
+    /// user asks for it. Settings › Config's t moves one (Rust-only;
     /// docs/native-agents.md).
     #[serde(
         rename = "modelTiers",

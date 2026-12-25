@@ -40,26 +40,31 @@ impl Spawnable for Claude {
     }
 }
 
+/// What --model takes by name, and what each is for.
+pub(crate) fn models() -> Vec<Choice> {
+    vec![
+        choice(
+            "opus",
+            "the most capable Opus, for hard, long-running work.",
+        ),
+        choice(
+            "opus[1m]",
+            "Opus with the 1M-token context window, for very large tasks.",
+        ),
+        choice("sonnet", "faster and cheaper, good for routine work."),
+        choice("haiku", "fastest and cheapest, for small tasks."),
+        choice(
+            "fable",
+            "Anthropic's most capable model, at a higher price.",
+        ),
+    ]
+}
+
 impl Chooser for Claude {
     /// Claude Code's --model, --effort and --permission-mode.
     fn choices(&self) -> Choices {
         Choices {
-            models: vec![
-                choice(
-                    "opus",
-                    "the most capable Opus, for hard, long-running work.",
-                ),
-                choice(
-                    "opus[1m]",
-                    "Opus with the 1M-token context window, for very large tasks.",
-                ),
-                choice("sonnet", "faster and cheaper, good for routine work."),
-                choice("haiku", "fastest and cheapest, for small tasks."),
-                choice(
-                    "fable",
-                    "Anthropic's most capable model, at a higher price.",
-                ),
-            ],
+            models: models(),
             efforts: vec![
                 choice(
                     "low",

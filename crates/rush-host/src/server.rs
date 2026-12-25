@@ -690,6 +690,9 @@ pub fn run_with(reg: Registry, hooks: Hooks, id: &str) -> Result<(), String> {
         if !c.resume && !c.fork && !c.name.is_empty() && c.name == name_from(&c.prompt) {
             h.retitle(&mut st, &c.name, &c.prompt);
         }
+        if crate::byname::users_prompt(&c) {
+            h.note_asked(&mut st, &c.prompt);
+        }
         (c.prompt, c.images, c.prompt_exchange)
     };
     let ex_posted = if prompt.is_empty() && images.is_empty() {
@@ -3146,6 +3149,9 @@ impl Host {
             return r;
         }
         if o.op == "send" {
+            if o.exchange.is_none() {
+                self.note_asked(&mut self.lock(), &o.text);
+            }
             let r = if o.guide {
                 self.guide_exchange(&o.text, &o.images, o.exchange.clone(), &o.cause)
             } else {
@@ -3305,6 +3311,13 @@ impl Host {
                     return Err(format!("no pending request {}", o.id));
                 };
                 let call = st.calls.remove(&o.id);
+                // What you typed or picked, never what was asked.
+                self.note_asked(&mut st, &o.message);
+                if req.question {
+                    for a in answers_in(o).values() {
+                        self.note_asked(&mut st, a);
+                    }
+                }
                 self.answered(&mut st, &o.id);
                 self.publish(&mut st);
                 let opts = st.options.remove(&o.id).unwrap_or_default();
@@ -3476,6 +3489,9 @@ impl Host {
             "tell" => {
                 let inbox = st.info.inbox;
                 let id = st.cfg.id.clone();
+                if o.exchange.is_none() {
+                    self.note_asked(&mut st, &o.text);
+                }
                 drop(st);
                 if !inbox {
                     return Err(
@@ -3502,7 +3518,9 @@ impl Host {
                     return Err(format!("{} isn't something this agent can do", o.op));
                 }
                 let name = st.cfg.name.clone();
+                let asked = st.cfg.asked_models.clone();
                 self.rewind(&mut st, &o.text, false, o.branch.as_ref())?;
+                st.cfg.asked_models = asked;
                 st.cfg.name = name.clone();
                 st.cfg.name_first = false;
                 st.info.name = name;
@@ -3609,6 +3627,8 @@ impl Host {
                 q[i] = o.text.clone();
                 if let Some(e) = &mut qe[i] {
                     e.text = o.text.clone();
+                } else {
+                    self.note_asked(st, &o.text);
                 }
             }
             "queue_remove" => {
@@ -4731,6 +4751,25 @@ impl Host {
         });
     }
 
+    /// Keeps which models run only by name a message of yours names, so
+    /// agents may start them (byname.rs). Never given another agent's
+    /// words. Rust-only.
+    fn note_asked(&self, st: &mut State, text: &str) {
+        if text.is_empty() || crate::revive::is_rush_note(text) {
+            return;
+        }
+        let tiers = rush_state::Store::load().config.model_tiers;
+        let had = st.cfg.asked_models.len();
+        for n in adapter::others::names_said(&tiers, text) {
+            if !st.cfg.asked_models.contains(&n) {
+                st.cfg.asked_models.push(n);
+            }
+        }
+        if st.cfg.asked_models.len() > had {
+            self.save_config(st);
+        }
+    }
+
     /// Counts a message of yours toward naming the session again, and
     /// keeps it for that: after every RETITLE_EVERY, a model is asked
     /// whether its title still says what it's about (retitle_again). Not
@@ -5130,6 +5169,20 @@ fn same_conn(a: &Option<Arc<dyn Conn>>, b: &Option<Arc<dyn Conn>>) -> bool {
     }
 }
 
+/// The answers a question's reply carries, by the question's words.
+fn answers_in(o: &Op) -> HashMap<String, String> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct In {
+        answers: HashMap<String, String>,
+    }
+    o.input
+        .as_ref()
+        .and_then(|i| serde_json::from_str::<In>(i.get()).ok())
+        .unwrap_or_default()
+        .answers
+}
+
 /// Answers an approval or a question the agent asked, as a client answers
 /// Claude Code: allow, always or deny, with the call's input as changed
 /// (a question's answers in AskUserQuestion's input), and a refusal's
@@ -5153,18 +5206,7 @@ fn answer_agent(
         let Some(a) = conn.answerer() else {
             return Err("this agent can't take answers".into());
         };
-        #[derive(serde::Deserialize, Default)]
-        #[serde(default)]
-        struct In {
-            answers: HashMap<String, String>,
-        }
-        let input: In = o
-            .input
-            .as_ref()
-            .and_then(|i| serde_json::from_str(i.get()).ok())
-            .unwrap_or_default();
-        let answers: HashMap<String, Vec<String>> = input
-            .answers
+        let answers: HashMap<String, Vec<String>> = answers_in(o)
             .into_iter()
             .map(|(q, labels)| (q, labels.split(", ").map(str::to_string).collect()))
             .collect();

@@ -257,6 +257,86 @@ fn what_is_offered_ignores_sign_ins() {
     }
 }
 
+/// Fable, or any model Settings holds back, is in no tier, whatever the
+/// trait, and says only when it's used; moved to a tier it's as any other.
+#[test]
+fn a_model_run_by_name_is_in_no_tier() {
+    let ps = || {
+        picks_of(&[
+            r(
+                "claude",
+                &[("opus", "Deep"), ("fable", "The most capable")],
+                true,
+            ),
+            r("codex", &[("gpt-6-astra", "Frontier")], true),
+        ])
+    };
+    let mut cfg = Settings::default();
+    let reg = claude_reg();
+    let os = offers_of(&reg, &cfg, "codex", ps());
+    let cands = candidates(&reg, &cfg, &os, &BTreeMap::new());
+    let busy: BTreeMap<String, usize> = [("claude".into(), 0), ("codex".into(), 9)].into();
+    for traits in [vec![], vec![VISION], vec![LONG_CONTEXT], vec![CHEAP]] {
+        for tier in Tier::ALL {
+            let got = tier_pick(&cands, tier, &traits, &busy).map(|i| cands[i].name.as_str());
+            assert_ne!(got, Some("fable"), "{tier:?} {traits:?}");
+        }
+    }
+    let types = others_of(&os);
+    let fable = types.iter().find(|o| o.name == "fable").unwrap();
+    assert_eq!(
+        fable.description,
+        "Only when the user asks for it by name. Anthropic's."
+    );
+    let elsewhere: Vec<&OtherAgent> = types
+        .iter()
+        .filter(|o| o.name != "fable" && o.description.contains("fable"))
+        .collect();
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
+    assert!(!tiers_line(&os).contains("fable"));
+    // Its own model in Claude Code: not named among them.
+    let own = catalogue(&offers_of(&reg, &cfg, "claude", ps()));
+    assert!(
+        own.contains("Your own models (opus) aren't listed"),
+        "{own}"
+    );
+
+    cfg.model_tiers.insert("fable".into(), "top".into());
+    cfg.model_tiers
+        .insert("gpt-6-astra".into(), "by-name".into());
+    let os = offers_of(&reg, &cfg, "codex", ps());
+    assert!(
+        tiers_line(&os).contains("top (opus, fable)"),
+        "{}",
+        tiers_line(&os)
+    );
+}
+
+/// The session's Delegate answers for its own harness's models; a
+/// provider riding the harness runs its own under the same names.
+#[test]
+fn the_delegate_refuses_a_model_not_asked_for() {
+    let _home = crate::testing::Home::new();
+    let reg = claude_reg();
+    reg.register(rush_acp::glm::Glm::new());
+    rush_providers::register(&reg);
+    for (id, kind, asked, refused) in [
+        ("dele0001", "claude", "", true),
+        ("dele0002", "claude", r#","askedModels":["fable"]"#, false),
+        ("dele0003", "glm-claude", "", false),
+    ] {
+        std::fs::create_dir_all(crate::paths::dir(id)).unwrap();
+        std::fs::write(
+            crate::paths::dir(id).join("config.json"),
+            format!(r#"{{"id":"{id}","kind":"{kind}"{asked}}}"#),
+        )
+        .unwrap();
+        let d = SessionDelegate::new(reg.clone(), id);
+        assert_eq!(d.refuses("claude-fable-5-2").is_some(), refused, "{id}");
+        assert_eq!(d.refuses("opus"), None, "{id}");
+    }
+}
+
 /// Settings › Config moves a model to another tier.
 #[test]
 fn a_model_moved_in_settings_sits_there() {

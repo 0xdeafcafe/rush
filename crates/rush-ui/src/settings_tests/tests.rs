@@ -2130,6 +2130,39 @@ fn usage_gathers_the_rules() {
     assert!(rows(&m).iter().all(|(l, _)| l != "  or more than"));
 }
 
+/// t moves a model round the tiers and by-name, where agents start it only
+/// as you ask for it: Fable begins there. Back where its name puts it,
+/// nothing is kept.
+#[test]
+fn a_model_is_held_to_its_name_with_t() {
+    for (id, want) in [
+        ("fable", ["top", "workhorse", "quick", ""]),
+        ("sonnet", ["quick", "by-name", "top", ""]),
+    ] {
+        let (mut m, _dir) = model(120, 40);
+        set_settings_page(&mut m, PAGE_CONFIG);
+        crate::accounts::accounts(&mut m).read_only = true;
+        m.kept::<State>().listed.insert(
+            "sample".into(),
+            vec![rush_core::adapter::Choice {
+                id: id.into(),
+                ..Default::default()
+            }],
+        );
+        dialog_mut(&mut m).cell_pick = Some(configpage::CellPick {
+            kind: "sample".into(),
+            id: "sample".into(),
+            h: "native".into(),
+            cursor: 1,
+        });
+        for w in want {
+            dialog_key(&mut m, &Press::of("t").unwrap());
+            let got = config(&m).model_tiers.get(id).map_or("", String::as_str);
+            assert_eq!(got, w, "{id}");
+        }
+    }
+}
+
 #[test]
 fn edit_cancel_and_clear_model_guidance() {
     let (mut m, _dir) = model(120, 40);

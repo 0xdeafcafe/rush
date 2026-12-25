@@ -129,6 +129,15 @@ pub struct Config {
     /// How many messages of yours came since it was last named.
     #[serde(rename = "titleSince", skip_serializing_if = "zero")]
     pub title_since: u32,
+    /// The models run only by name that a message of yours named, as
+    /// others::by_name names them: agents may start them (byname.rs).
+    /// Rust-only.
+    #[serde(
+        rename = "askedModels",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "nullvec::deserialize"
+    )]
+    pub asked_models: Vec<String>,
     /// Files attached to the first message.
     #[serde(
         skip_serializing_if = "Vec::is_empty",
@@ -315,6 +324,7 @@ impl Config {
             // A conversation started afresh is named by its first message.
             self.name = crate::name::fresh_name(&self.cwd);
             self.name_first = true;
+            self.asked_models.clear();
         }
     }
 }

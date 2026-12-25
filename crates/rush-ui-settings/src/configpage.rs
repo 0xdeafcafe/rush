@@ -9,7 +9,7 @@
 //! :303, cellModels :385, cellPickLines :395, cellPickKey :434).
 
 use rush_core::adapter::Choice;
-use rush_core::adapter::others::Tier;
+use rush_core::adapter::others::{Tier, by_name, place};
 use rush_core::text::Line;
 use rush_state::setup::{AT_LIMIT_ACCOUNT, AT_LIMIT_NEXT, AT_LIMIT_WAIT};
 
@@ -708,22 +708,22 @@ fn cell_pick_key(m: &mut Model, s: &str) -> Out {
         }
         "t" => {
             // Its tier, for an agent that names one (top, workhorse,
-            // quick) rather than a model: round the three, back to where
-            // its name puts it (Rust-only, docs/native-agents.md).
+            // quick) rather than a model, or by-name, when agents start it
+            // only as you ask for it: round them all, back to where its
+            // name puts it (Rust-only, docs/native-agents.md).
             if p.cursor == 0 {
                 return Out::Draw;
             }
             let c = models[p.cursor - 1].clone();
             let named = named_tier(&p.kind, &c);
-            let next = match tier_of(config(m), &p.kind, &c) {
-                Tier::Top => Tier::Workhorse,
-                Tier::Workhorse => Tier::Quick,
-                Tier::Quick => Tier::Top,
-            };
+            let now = tier_of(config(m), &p.kind, &c);
+            let at = Tier::PLACES.iter().position(|t| *t == now).unwrap_or(0);
+            let next = Tier::PLACES[(at + 1) % Tier::PLACES.len()];
             let cfg = config_mut(m);
-            if next == named {
-                cfg.model_tiers.remove(&c.id);
-            } else {
+            cfg.model_tiers.remove(&c.id);
+            // Kept when its name alone, or its family's entry (opus for
+            // opus[1m]), would put it elsewhere.
+            if next != named || tier_of(cfg, &p.kind, &c) != next {
                 cfg.model_tiers.insert(c.id.clone(), next.as_str().into());
             }
             super::changed(m);
@@ -736,14 +736,23 @@ fn cell_pick_key(m: &mut Model, s: &str) -> Out {
 
 /// The tier model c of agent kind's name puts it in.
 fn named_tier(kind: &str, c: &Choice) -> Tier {
+    if by_name(&Default::default(), &c.id).is_some() {
+        return Tier::ByName;
+    }
     let local = reg().provider_of(kind) == "ollama";
-    rush_core::adapter::others::place(&c.id, c.context, local).tier
+    place(&c.id, c.context, local).tier
 }
 
 /// Model c's tier: where Settings moved it, else where its name puts it.
 fn tier_of(cfg: &rush_state::Config, kind: &str, c: &Choice) -> Tier {
+    if by_name(&cfg.model_tiers, &c.id).is_some() {
+        return Tier::ByName;
+    }
     cfg.model_tiers
         .get(&c.id)
         .and_then(|t| Tier::parse(t))
-        .unwrap_or_else(|| named_tier(kind, c))
+        .unwrap_or_else(|| {
+            let local = reg().provider_of(kind) == "ollama";
+            place(&c.id, c.context, local).tier
+        })
 }

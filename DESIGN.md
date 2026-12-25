@@ -2965,6 +2965,8 @@ and the keep-warm rules below still determine when rush intervenes.
 
 **Tiers.** `others::place` puts a model in a tier (top, workhorse, quick) with traits (long-context, vision, cheap) based on the words in its id. `Config.modelTiers` overrides that, and it's set in Settings › Config with `t`.
 
+**Models that run only by name.** `Tier::ByName` ("by-name" in `Config.modelTiers`) is in no tier: Fable by default (`others::by_name`), any other the user puts there. Every list an agent sees describes it as "Only when the user asks for it by name". The host keeps which of these the user's own messages and answers named (`Config.asked_models`, `Host::note_asked`), never another agent's message (it has an `Exchange`). Until one did, `byname::refusal` turns down `spawn_agent`, `start_agent`, `run_agent`, the shell stand-ins and, through `Delegate::refuses` in the PreToolUse callback, Claude Code's own Agent calls. That callback isn't the context guard's hook, so `agent-model` off doesn't matter. A call that names no model is left alone. It's a word match, so "no fable" counts as asking.
+
 **Picking a model for a tier.** A tier name, optionally followed by traits, is accepted wherever a model name is. `native::tier_pick` picks a ready model with quota, choosing the least-held provider, so parallel calls spread out. A process-wide hold list counts the calls that are running. The run's Meta gets `spawnLabel` = "top · astra", which the card, the Subagents panel and the board show.
 
 **GLM fix.** `agents::takes` used to refuse a provider that rides the leader's own harness whenever the leader's cell for it wasn't on (GLM, whose ★ is ZCode). Now it falls through to the general rule, and the `*-claude` pairs list their provider's own models.
