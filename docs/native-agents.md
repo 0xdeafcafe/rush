@@ -102,20 +102,25 @@ Agents don't choose some models on their own. They start one when the user asks 
 
 - **What agents see:** the type stays, so a request for it resolves, but its description is "Only when the user asks for it by name." Its strengths and the user's tags are left out. This applies to every list: Claude Code's types, `run_agent`, `spawn_agent`, `start_agent` and the shell list.
 - **Tiers:** no tier picks it, with any trait, and no tier's description names it (`Tier::ByName`).
-- **What is refused:** `byname::refusal` refuses it until the user has asked. It answers for `spawn_agent`, `start_agent`, Codex's `run_agent`, an agent program run from a session's shell (`claude -p --model fable`), and Claude Code's own `Agent` calls. For those, the PreToolUse callback rush registers at `initialize` checks the `model` parameter and a type that is one of Claude Code's model names. It works whatever the context guard's `agent-model` rule is set to. The refusal says to use opus or leave the model out, and what to do if the user did ask.
+- **What is refused:** `byname::refusal` refuses it unless the user's newest message asked. It answers for `spawn_agent`, `start_agent`, Codex's `run_agent`, an agent program run from a session's shell (`claude -p --model fable`), and Claude Code's own `Agent` calls. For those, the PreToolUse callback rush registers at `initialize` checks the `model` parameter and a type that is one of Claude Code's model names. It works whatever the context guard's `agent-model` rule is set to. The refusal says to use opus or leave the model out, and what to do if the user did ask.
 - **What is left alone:** a subagent that names no model and inherits its parent's, also when the parent runs on Fable. The user's own pickers still list the model as before.
 
 ### How rush knows the user asked
 
-The host looks for the model's word (`fable`) in what the user sends the session and keeps the match in the session's config (`askedModels`). These count: the first message, later messages, an edit to a queued message, a message told to a subagent, an answer to a question, and the words of a refusal. It lasts for the conversation, through compaction, restarts and an Emeritus handover. `/clear` ends it. A session rush started for another one also counts what the user asked in its parent.
+The host looks for the model's word (`fable`) in the user's newest message to the session and keeps the match in the session's config (`askedModels`). These are messages: the first one, later ones, a message told to a subagent, an answer to a question, and the words of a refusal.
 
-These never count: tool results, the agent's own text, rush's notes, a question's wording, and messages from other agents (they carry an `Exchange`).
+- **How long it lasts:** through that turn and the ones the agent takes up on its own after it (a background task or a subagent that ended), until the user's next message is given to the agent. If that one doesn't say the name, the ask is over. `/clear` ends it too. A compaction, a restart or an Emeritus handover doesn't.
+- **Several messages in one turn:** any of them counts, until one in a later turn takes their place (`askedTurn`).
+- **Queued messages:** a message counts when it is given to the agent, not while it waits in the queue.
+- **Sessions rush started for another:** the parent's newest message counts too, by the same rule.
+
+These never count, and never end an ask: tool results, the agent's own text, rush's notes, a question's wording, and messages from other agents (they carry an `Exchange`).
 
 A message that another program hands over with `rush session send` counts, if it runs outside any session or in the session's own shell. Text that a Claude Code hook or channel adds to the context doesn't go through the host, so it doesn't count. The refusal then tells the agent to ask the user to say the name in a message to the session or in answer to a question.
 
 Limits:
 
-- It is a word match. "no fable", or a pasted log with the word in it, also counts as asking.
+- It is a word match. "no fable", or a pasted log or recalled note with the word in it, also counts as asking, until the user's next message.
 - An agent that sends its own session a message from its shell passes for the user.
 - Sessions that were already open when rush was upgraded have no record of earlier messages. The user has to name the model once more.
 - A custom agent type whose definition says `model: fable` runs, as the user wrote that definition. So does a model named inside a Claude Code `Workflow` script, which makes no `Agent` call.
@@ -143,7 +148,7 @@ The test is `cross::tests::glm_in_claude_code_is_set_up_as_zai_says`. A side eff
   - a model moved in Settings stays in its new tier
   - quota is treated as room unless every reading is full
   - a model that runs only by name is in no tier and says so
-- By-name models: `rush-core` `others::tests` (ids and the user's words, tables), `rush-host` `byname::tests` and `server::tests::only_the_users_words_ask_for_a_model_by_name` (what counts as asking), `subtool::tests::a_model_run_by_name_is_chosen_once_asked_for`, `rush-claude` `others::tests::a_call_naming_a_model_held_back_is_refused`.
+- By-name models: `rush-core` `others::tests` (ids and the user's words, tables), `rush-host` `byname::tests`, `server::tests::only_the_users_words_ask_for_a_model_by_name` (what counts as asking) and `server::tests::an_ask_for_a_model_ends_with_the_next_message` (how long), `subtool::tests::a_model_run_by_name_is_chosen_once_asked_for`, `rush-claude` `others::tests::a_call_naming_a_model_held_back_is_refused`.
 - `rush-host` `agents::tests::glm_in_claude_code_is_offered_to_every_harness`.
 - `rush-claude`:
   - `others::tests`: stand-ins, PRE/POST hooks as a table, nothing done when there's no delegate

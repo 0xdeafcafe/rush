@@ -443,6 +443,9 @@ pub(crate) struct State {
     /// How many queued messages, from the front, you sent now: they go
     /// when the turn they stopped ends, whatever holds the queue.
     go_now: usize,
+    /// What rush, or another agent, last sent this one the way your
+    /// messages go: not your words (note_asked).
+    not_yours: String,
     /// Where each queued image is read from, by its path.
     pics: HashMap<String, String>,
     /// The session's slash command list, kept apart from the ring.
@@ -690,8 +693,8 @@ pub fn run_with(reg: Registry, hooks: Hooks, id: &str) -> Result<(), String> {
         if !c.resume && !c.fork && !c.name.is_empty() && c.name == name_from(&c.prompt) {
             h.retitle(&mut st, &c.name, &c.prompt);
         }
-        if crate::byname::users_prompt(&c) {
-            h.note_asked(&mut st, &c.prompt);
+        if !crate::byname::users_prompt(&c) {
+            st.not_yours = c.prompt.clone();
         }
         (c.prompt, c.images, c.prompt_exchange)
     };
@@ -863,6 +866,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         mem_answer: None,
         after_ask: false,
         go_now: 0,
+        not_yours: String::new(),
         pics: HashMap::new(),
         commands: None,
         ctx_out: false,
@@ -2743,7 +2747,8 @@ impl Host {
         for e in left {
             text.push_str(&format!("\n\n({e}, so it was left off this message.)"));
         }
-        self.deliver_inline(st, &text, &sent, &pics, exchange, "")?;
+        let yours = exchange.is_none();
+        self.deliver_inline(st, &text, &sent, &pics, exchange, "", yours)?;
         for p in images {
             st.pics.remove(p);
         }
@@ -2813,9 +2818,9 @@ impl Host {
     }
 
     /// Gives the agent a message now; mid-turn it is picked up at the next
-    /// step.
+    /// step. rush's own words, not yours.
     fn send_locked(&self, st: &mut State, text: &str) -> Result<(), String> {
-        self.deliver_inline(st, text, &[], &[], None, "")
+        self.deliver_inline(st, text, &[], &[], None, "", false)
     }
 
     /// deliver, with the guard owned: it may wait for a stopping agent.
@@ -2829,12 +2834,15 @@ impl Host {
         cause: &str,
     ) -> (G<'a>, Result<(), String>) {
         let mut st = self.wait_stopped(st);
-        let r = self.deliver_inline(&mut st, text, images, pics, exchange, cause);
+        let yours = exchange.is_none();
+        let r = self.deliver_inline(&mut st, text, images, pics, exchange, cause, yours);
         (st, r)
     }
 
     /// Delivers text to the agent, starting it if it isn't running: images
-    /// as you attached them, pics where they're read from.
+    /// as you attached them, pics where they're read from. yours: it came
+    /// the way your messages do.
+    #[allow(clippy::too_many_arguments)]
     fn deliver_inline(
         &self,
         st: &mut State,
@@ -2843,6 +2851,7 @@ impl Host {
         pics: &[String],
         exchange: Option<Box<Exchange>>,
         cause: &str,
+        yours: bool,
     ) -> Result<(), String> {
         if st.info.sleeping {
             return Err("session is sleeping; reconnect before sending".into());
@@ -2885,6 +2894,10 @@ impl Host {
             st.turn_began = Time::now();
             st.info.turn_began = st.turn_began;
             st.turn_changes.clear();
+        }
+        if yours {
+            // Before the agent has it: it may start one at once.
+            self.note_asked(st, text);
         }
         // The views rush greyed, named at the end of the message that
         // starts the agent's turn: never in the system prompt, which stays
@@ -3149,9 +3162,6 @@ impl Host {
             return r;
         }
         if o.op == "send" {
-            if o.exchange.is_none() {
-                self.note_asked(&mut self.lock(), &o.text);
-            }
             let r = if o.guide {
                 self.guide_exchange(&o.text, &o.images, o.exchange.clone(), &o.cause)
             } else {
@@ -3518,7 +3528,10 @@ impl Host {
                     return Err(format!("{} isn't something this agent can do", o.op));
                 }
                 let name = st.cfg.name.clone();
+                // Its summary isn't your message: what you last asked for
+                // goes on.
                 let asked = st.cfg.asked_models.clone();
+                st.not_yours = o.message.clone();
                 self.rewind(&mut st, &o.text, false, o.branch.as_ref())?;
                 st.cfg.asked_models = asked;
                 st.cfg.name = name.clone();
@@ -3627,8 +3640,6 @@ impl Host {
                 q[i] = o.text.clone();
                 if let Some(e) = &mut qe[i] {
                     e.text = o.text.clone();
-                } else {
-                    self.note_asked(st, &o.text);
                 }
             }
             "queue_remove" => {
@@ -4751,23 +4762,40 @@ impl Host {
         });
     }
 
-    /// Keeps which models run only by name a message of yours names, so
-    /// agents may start them (byname.rs). Never given another agent's
-    /// words. Rust-only.
+    /// Keeps which models run only by name your newest message names, so
+    /// agents may start them until your next one (byname.rs): as it's
+    /// given to the agent, in place of what the one before named, or added
+    /// to it in the same turn. What rush or another agent says changes
+    /// nothing. Rust-only.
     fn note_asked(&self, st: &mut State, text: &str) {
-        if text.is_empty() || crate::revive::is_rush_note(text) {
+        if text.is_empty()
+            || text == st.not_yours
+            || text == LIMIT_CONTINUE
+            || crate::revive::is_rush_note(text)
+        {
             return;
         }
+        let turn = st.info.turn_began.to_ms();
+        let same = st.info.state != "idle" && st.cfg.asked_turn == turn;
+        let mut asked = if same {
+            st.cfg.asked_models.clone()
+        } else {
+            Vec::new()
+        };
         let tiers = rush_state::Store::load().config.model_tiers;
-        let had = st.cfg.asked_models.len();
         for n in adapter::others::names_said(&tiers, text) {
-            if !st.cfg.asked_models.contains(&n) {
-                st.cfg.asked_models.push(n);
+            if !asked.contains(&n) {
+                asked.push(n);
             }
         }
-        if st.cfg.asked_models.len() > had {
-            self.save_config(st);
+        if asked.is_empty() && st.cfg.asked_models.is_empty()
+            || asked == st.cfg.asked_models && st.cfg.asked_turn == turn
+        {
+            return;
         }
+        st.cfg.asked_models = asked;
+        st.cfg.asked_turn = turn;
+        self.save_config(st);
     }
 
     /// Counts a message of yours toward naming the session again, and

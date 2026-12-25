@@ -1159,7 +1159,8 @@ impl Host {
     /// wait on the very turn it asks about (longtask.go:103).
     pub(super) fn check_in(&self, note: &str) -> (bool, Result<(), String>) {
         let cut = {
-            let st = self.lock();
+            let mut st = self.lock();
+            st.not_yours = note.to_string();
             self.cuts_in(&st) && !crate::inbox::takes_mid_turn(&self.reg, &st.cfg.kind)
         };
         if cut {

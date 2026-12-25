@@ -1,8 +1,9 @@
 //! Models that run only when the user asks for them by name (Tier::ByName:
 //! Fable, and those Settings › Config puts there). A host keeps which of
-//! them its user's messages named (Config.asked_models), and every way an
-//! agent starts another on a model it names is refused until one did:
-//! rush's spawn_agent and start_agent, Codex's run_agent, Claude Code's
+//! them its user's newest message named (Config.asked_models), and every
+//! way an agent starts another on a model it names is refused unless that
+//! one did. An ask lasts through its turn and the ones the agent takes up
+//! on its own after it, to the user's next message. The ways: rush's spawn_agent and start_agent, Codex's run_agent, Claude Code's
 //! Agent tool, and the shell stand-ins. See docs/native-agents.md.
 //!
 //! Rust-only.
@@ -32,7 +33,7 @@ fn parent(c: &Config) -> Option<&str> {
         .filter(|p| !p.is_empty() && *p != "shell")
 }
 
-/// Whether a message of the user's named the model held back as name, in
+/// Whether the user's newest message named the model held back as name, in
 /// session id or in one it works for.
 fn asked(id: &str, name: &str) -> bool {
     let mut id = id.to_string();
@@ -69,7 +70,7 @@ pub fn refusal(id: &str, model: &str) -> Option<String> {
         "Use opus"
     };
     Some(format!(
-        "Not started: {model} runs only when the user asks for it by name, and no message of theirs to this session says \"{say}\". {other}, or leave the model out to run on your own. If they did ask, somewhere rush can't tell it was them (a hook, a channel, another agent's message), ask them to say \"{say}\" in a message to this session or in answer to a question of yours, then try again. They can also give it a tier in Settings › Config."
+        "Not started: {model} runs only when the user asks for it by name, and their latest message to this session doesn't say \"{say}\". An earlier ask doesn't count. {other}, or leave the model out to run on your own. If they do want it, or asked somewhere rush can't tell it was them (a hook, a channel, another agent's message), ask them to say \"{say}\" in a message to this session or in answer to a question of yours, then try again. They can also give it a tier in Settings › Config."
     ))
 }
 
@@ -112,7 +113,8 @@ mod tests {
         }
         let why = refusal("plain001", "fable").unwrap();
         assert!(
-            why.contains("Use opus") && why.contains(r#"says "fable""#),
+            why.contains("Use opus")
+                && why.contains(r#"latest message to this session doesn't say "fable""#),
             "{why}"
         );
         // Settings lets Fable go and holds another back.

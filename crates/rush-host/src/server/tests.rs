@@ -71,6 +71,145 @@ fn op(name: &str, f: impl FnOnce(&mut Op)) -> Op {
     o
 }
 
+/// Ends h's turn: what's queued starts the next.
+fn turn_ends(h: &Host) {
+    let mut st = h.lock();
+    st.pending.clear();
+    st.info.state = "idle".into();
+    h.send_queue(&mut st);
+}
+
+/// An ask for a model by name lasts through its turn and what the agent
+/// takes up on its own after it, to the user's next message.
+#[test]
+fn an_ask_for_a_model_ends_with_the_next_message() {
+    let _home = Home::new();
+    let send = |text: &str, guide: bool| {
+        op("send", |o| {
+            o.text = text.into();
+            o.guide = guide;
+        })
+    };
+    let from = |kind: &str| {
+        op("send", |o| {
+            o.text = "the review is done".into();
+            o.exchange = Some(Box::new(Exchange {
+                id: "x1".into(),
+                text: o.text.clone(),
+                sender: Peer {
+                    kind: kind.into(),
+                    ..Peer::default()
+                },
+                ..Exchange::default()
+            }));
+        })
+    };
+    let answer = |a: &str| {
+        op("allow", |o| {
+            o.id = "q1".into();
+            o.input = RawJson::new(&json!({"answers": {"Which?": a}}).to_string()).ok();
+        })
+    };
+    let host_for = |id: &str| {
+        let h = host(Config {
+            id: id.into(),
+            kind: "claude".into(),
+            ..Config::default()
+        });
+        with_conn(&h, Arc::new(Kept::default()));
+        h.lock().info.state = "idle".into();
+        h
+    };
+    let allowed = |id: &str| crate::byname::refusal(id, "claude-fable-5-2").is_none();
+    // The agent takes something up on its own: a background task ended.
+    let wakes = |h: &Host| {
+        std::thread::sleep(Duration::from_millis(3)); // a turn is known by when it began
+        let mut st = h.lock();
+        let m = event::Message {
+            role: "assistant".into(),
+            ..event::Message::default()
+        };
+        h.on_message(&mut st, &m);
+        assert_eq!(st.info.state, "working");
+    };
+
+    let h = host_for("asks0001");
+    h.do_op(send("have Fable review it", false)).unwrap();
+    assert!(allowed("asks0001"));
+    // The rest of its turn, whatever else you say in it.
+    h.do_op(send("and the tests", true)).unwrap();
+    assert!(allowed("asks0001"), "another message in the turn");
+    // One that waits for the turn's end changes nothing yet.
+    h.do_op(send("then the docs", false)).unwrap();
+    assert_eq!(h.lock().info.queue, ["then the docs"]);
+    assert!(allowed("asks0001"), "a message still queued");
+    turn_ends(&h);
+    assert!(!allowed("asks0001"), "a later message without the name");
+
+    // Turns that aren't yours leave it be.
+    let h = host_for("asks0002");
+    h.do_op(send("use fable", false)).unwrap();
+    turn_ends(&h);
+    wakes(&h);
+    assert!(allowed("asks0002"), "a wake-up");
+    turn_ends(&h);
+    for (what, o) in [
+        ("an agent's answer", from("claude")),
+        ("rush's news", from("rush")),
+        ("rush's restart", send(crate::revive::REVIVE_NOTE, false)),
+        ("rush's new account", send(LIMIT_CONTINUE, false)),
+    ] {
+        h.do_op(o).unwrap();
+        assert!(allowed("asks0002"), "{what}");
+        turn_ends(&h);
+    }
+    let _ = h.check_in("these have gone quiet");
+    assert!(allowed("asks0002"), "rush's check-in");
+    turn_ends(&h);
+    let summary = op("compacted", |o| {
+        o.text = "s2".into();
+        o.message = "What was done so far".into();
+    });
+    h.do_op(summary).unwrap();
+    assert!(allowed("asks0002"), "a compaction");
+    with_conn(&h, Arc::new(Kept::default()));
+    turn_ends(&h);
+    // An answer is a message too: one in a later turn takes its place.
+    wakes(&h);
+    let ask = |h: &Host| {
+        h.lock()
+            .pending
+            .insert("q1".into(), Asked { question: true })
+    };
+    ask(&h);
+    let _ = h.do_op(answer("Opus"));
+    assert!(!allowed("asks0002"), "a later answer without the name");
+    ask(&h);
+    let _ = h.do_op(answer("Fable"));
+    assert!(allowed("asks0002"), "an answer with it, the same turn");
+
+    // Queued, it counts once it's given; of several given at once, any.
+    let h = host_for("asks0003");
+    h.do_op(send("start", false)).unwrap();
+    h.do_op(send("use fable", false)).unwrap();
+    h.do_op(send("then the docs", false)).unwrap();
+    assert!(!allowed("asks0003"), "an ask still queued");
+    turn_ends(&h);
+    assert!(allowed("asks0003"), "given with another");
+    // A session it started goes by its newest message too.
+    let mut child = Config {
+        id: "asks0004".into(),
+        ..Config::default()
+    };
+    child.meta.insert("spawnedBy".into(), "asks0003".into());
+    let _child = host(child.clone());
+    crate::emeritus::write_config(&child).unwrap();
+    assert!(allowed("asks0004"), "asked in its parent");
+    turn_ends(&h);
+    h.do_op(send("thanks", false)).unwrap();
+    assert!(!allowed("asks0004"), "its parent's next message");
+}
+
 /// Only the user's own words let agents start a model that runs by name:
 /// a message, one edited in the queue, one told a subagent, an answer to a
 /// question. Never another agent's message, a result it sends back, rush's
@@ -177,6 +316,8 @@ fn only_the_users_words_ask_for_a_model_by_name() {
         for o in &ops {
             let _ = h.do_op(o.clone());
         }
+        // What waits goes at the turn's end.
+        turn_ends(&h);
         assert_eq!(h.lock().cfg.asked_models == ["fable"], want, "{what}");
         // Kept in its config, which the refusal reads.
         let refused = crate::byname::refusal(&id, "claude-fable-5-2").is_some();
@@ -1645,7 +1786,15 @@ fn exchange_guide_and_rejected_delivery() {
     });
     with_conn(&h, Arc::new(Refuses));
     let mut st = h.lock();
-    let r = h.deliver_inline(&mut st, &e.text, &[], &[], Some(Box::new(e.clone())), "");
+    let r = h.deliver_inline(
+        &mut st,
+        &e.text,
+        &[],
+        &[],
+        Some(Box::new(e.clone())),
+        "",
+        false,
+    );
     assert!(r.is_err(), "accepted a refused delivery");
     assert!(
         st.ring.is_empty(),
