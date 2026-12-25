@@ -79,6 +79,9 @@ fn by_branch_with_a_fake_gh() {
     let bad = Arc::new(Mutex::new(Vec::new()));
     let (c, b) = (calls.clone(), bad.clone());
     let gh = Gh::new(move |dir: &str, args: &[&str]| {
+        if args[0] == "repo" {
+            return Ok(b"o/r ADMIN\n".to_vec());
+        }
         c.fetch_add(1, Ordering::SeqCst);
         if dir != "/repo" || !args.join(" ").contains("pr list --state all --limit 100") {
             b.lock().unwrap().push(format!("asked {dir} {args:?}"));
@@ -108,7 +111,7 @@ fn by_branch_with_a_fake_gh() {
             && merged.head_oid == "bbb",
         "rush/abc: {merged:?} (the merged one beats the closed one)"
     );
-    let draft = gh.for_branch("/repo", "rush/def").unwrap();
+    let draft = gh.for_branch("/repo", "rush/def", true).unwrap();
     assert!(
         draft.state == "draft"
             && draft.checks == "fail"
@@ -118,7 +121,7 @@ fn by_branch_with_a_fake_gh() {
         "rush/def: {draft:?}"
     );
     assert!(
-        gh.for_branch("/repo", "nope").is_none(),
+        gh.for_branch("/repo", "nope", true).is_none(),
         "a branch with no pull request has one"
     );
     assert_eq!(
@@ -134,8 +137,10 @@ fn by_branch_with_a_fake_gh() {
 fn refresh_asks_again() {
     let calls = Arc::new(AtomicUsize::new(0));
     let c = calls.clone();
-    let gh = Gh::new(move |_: &str, _: &[&str]| {
-        c.fetch_add(1, Ordering::SeqCst);
+    let gh = Gh::new(move |_: &str, args: &[&str]| {
+        if args[0] == "pr" {
+            c.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(b"[]".to_vec())
     });
     let (tx, rx) = mpsc::channel();
@@ -148,6 +153,69 @@ fn refresh_asks_again() {
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(gh.by_branch("/repo").1);
+}
+
+// A repository is asked about again after a minute only for a session at
+// work there, where you can push or have a pull request open; else after ten.
+#[test]
+fn quiet_repositories_are_asked_less() {
+    const MIN: Duration = Duration::from_secs(60);
+    for (what, name, list, branch, active, after_minute) in [
+        ("yours", "o/r WRITE", FAKE_LIST, "nope", true, true),
+        (
+            "a quiet session",
+            "o/r WRITE",
+            FAKE_LIST,
+            "nope",
+            false,
+            false,
+        ),
+        ("no push access", "o/r READ", FAKE_LIST, "nope", true, false),
+        ("your fork's", "o/r READ", FAKE_LIST, "rush/def", true, true),
+        (
+            "your merged",
+            "o/r READ",
+            FAKE_LIST,
+            "rush/abc",
+            true,
+            false,
+        ),
+        ("not said", "o/r", FAKE_LIST, "nope", true, true),
+        ("not on GitHub", "", "", "nope", true, false),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let gh = Gh::new(move |_: &str, args: &[&str]| {
+            if args[0] == "repo" {
+                return Ok(name.as_bytes().to_vec());
+            }
+            c.fetch_add(1, Ordering::SeqCst);
+            if list.is_empty() {
+                return Err(RunError::Other("no git remotes found".into()));
+            }
+            Ok(list.as_bytes().to_vec())
+        });
+        let (tx, rx) = mpsc::channel();
+        gh.on_change(move |_| {
+            let _ = tx.send(());
+        });
+        // Asked by the first read, then by one that's due.
+        let asked = |older: Duration| {
+            gh.make_older("/repo", older);
+            let was = calls.load(Ordering::SeqCst);
+            gh.for_branch("/repo", branch, active);
+            let due = gh.asking("/repo") || calls.load(Ordering::SeqCst) > was;
+            if due {
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            assert_eq!(calls.load(Ordering::SeqCst) - was, usize::from(due));
+            due
+        };
+        assert!(asked(Duration::ZERO), "{what}: never asked");
+        assert!(!asked(MIN / 2), "{what}: asked within a minute");
+        assert_eq!(asked(MIN / 2), after_minute, "{what}: a minute on");
+        assert!(asked(10 * MIN), "{what}: not asked ten minutes on");
+    }
 }
 
 // gh missing says so, and isn't taken for "no pull requests".
@@ -259,8 +327,8 @@ fn merge_says_why_it_was_refused() {
 fn a_panicking_ask_is_asked_again() {
     let calls = Arc::new(AtomicUsize::new(0));
     let c = calls.clone();
-    let gh = Gh::new(move |_: &str, _: &[&str]| {
-        if c.fetch_add(1, Ordering::SeqCst) == 0 {
+    let gh = Gh::new(move |_: &str, args: &[&str]| {
+        if args[0] == "pr" && c.fetch_add(1, Ordering::SeqCst) == 0 {
             panic!("gh blew up");
         }
         Ok(b"[]".to_vec())

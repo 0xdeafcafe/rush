@@ -6257,6 +6257,14 @@ What changed, each with its number:
   (rush-remote `watch.rs`): every session's info, read every 4 seconds,
   was held through the sleep: 1,244 sessions, 2,378,662 B
   (`tests/listing.rs`).
+- **Pull requests are asked about where they matter** (rush-gh
+  `for_branch`, rush-fleet `find_pr`, Rust-only): each repository on the
+  list is a `gh pr list` of its own. One with a session at work, or
+  changed within the hour, is asked again each minute, any other each ten:
+  one gh can't answer for, one whose sessions are quiet, and one you can't
+  push to, unless the session's pull request is open there (from a fork). A
+  view of one session (`rush open <id>`, `Loader::alone`) asks about that
+  session's only until ctrl+6 lists every agent, and the feed asks nothing.
 - **The feed leaves past conversations out** (rush-menubar
   `FleetSource::from_state`, the loader's skip_past), decided
   2026-11-02: a headless run linked to a closed conversation is a working

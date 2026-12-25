@@ -1107,6 +1107,59 @@ fn skip_past_leaves_past_sessions_out() {
     assert_eq!(count(&mut l), (1, 1));
 }
 
+// A view of one session asks GitHub about that session's repository only,
+// until it lists every agent.
+#[test]
+fn a_view_of_one_session_asks_about_its_repository() {
+    let d = tempfile::tempdir().unwrap();
+    let hosts: Vec<HostInfo> = ["a", "b", "c"]
+        .iter()
+        .map(|id| {
+            let repo = d.path().join(id);
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            HostInfo {
+                workspace: Some(rush_core::agent::Workspace {
+                    branch: "work".into(),
+                    ..Default::default()
+                }),
+                ..info(id, "working", &s(&repo), now())
+            }
+        })
+        .collect();
+    let asked = Arc::new(Mutex::new(HashSet::new()));
+    let (seen, (tx, rx)) = (asked.clone(), std::sync::mpsc::channel());
+    let gh = Gh::new(move |dir: &str, args: &[&str]| {
+        if args[0] == "pr" {
+            let name = Path::new(dir).file_name().unwrap();
+            seen.lock()
+                .unwrap()
+                .insert(name.to_string_lossy().into_owned());
+        }
+        Ok(b"[]".to_vec())
+    });
+    gh.on_change(move |_| {
+        let _ = tx.send(());
+    });
+    let mut l = loader();
+    l.set_hosts(Box::new(FakeHosts(Arc::new(Mutex::new(hosts)))));
+    l.set_gh(Some(gh));
+    let load = |l: &mut Loader, answers: usize| {
+        assert_eq!(l.load(now()).agents.len(), 3);
+        for _ in 0..answers {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        let mut got: Vec<String> = asked.lock().unwrap().iter().cloned().collect();
+        got.sort();
+        got
+    };
+    l.alone("b");
+    assert_eq!(load(&mut l, 1), ["b"]);
+    l.handle().skip_past(false);
+    assert_eq!(load(&mut l, 2), ["a", "b", "c"]);
+}
+
 // An agent hidden in the overlay is in no reading, however it's found.
 #[test]
 fn hidden_agents_are_in_no_reading() {

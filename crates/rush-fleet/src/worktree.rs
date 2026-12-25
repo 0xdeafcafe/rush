@@ -459,7 +459,7 @@ pub fn find_worktrees(agents: &[Agent], gh: Option<&Gh>) -> Vec<Worktree> {
                 x.made = made_by(&x.path, &x.branch);
                 x.own = x.made == MADE_BY_RUSH;
                 if let Some(g) = gh {
-                    x.pr = g.for_branch(repo, &x.branch).map(from_status);
+                    x.pr = g.for_branch(repo, &x.branch, true).map(from_status);
                 }
             } else if l == "locked" || l.starts_with("locked ") {
                 x.locked = true;

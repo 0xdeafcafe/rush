@@ -339,6 +339,8 @@ pub struct Loader {
     hosts: Box<dyn Hosts>,
     procs: Box<dyn ProcSource>,
     gh: Option<Gh>,
+    /// The rush session a view shows alone (`alone`).
+    alone: Option<String>,
     handle: Handle,
     /// The login new sessions run as, by the logins agent's own word.
     using_login: Option<UsingLogin>,
@@ -439,6 +441,7 @@ impl Loader {
             hosts: Box::new(NoHosts),
             procs: Box::new(System),
             gh: None,
+            alone: None,
             handle: Handle {
                 inbox: Arc::default(),
                 skip_past: Arc::default(),
@@ -533,6 +536,14 @@ impl Loader {
     /// Asks GitHub about rows' pull requests through gh.
     pub fn set_gh(&mut self, gh: Option<Gh>) {
         self.gh = gh;
+    }
+
+    /// The view shows rush session id alone: past conversations are left
+    /// out, and GitHub is asked about its pull request only, until
+    /// `Handle::skip_past` is turned off to list every agent.
+    pub fn alone(&mut self, id: &str) {
+        self.alone = Some(id.to_string());
+        self.handle.skip_past(true);
     }
 
     /// Says the login new sessions run as (the logins agent's UsingLogin).
@@ -1231,6 +1242,8 @@ impl Loader {
         self.temp.save();
         self.save_links();
         let gh = self.gh.clone();
+        let skip_past = self.handle.skip_past.load(Ordering::Relaxed);
+        let alone = self.alone.clone().filter(|_| skip_past);
         for a in &mut snap.agents {
             a.temp = self.temp.bytes(&a.key);
             if a.temp > 0 {
@@ -1240,7 +1253,8 @@ impl Loader {
                 let m = main_checkout_in(&a.repo, &mut self.roots);
                 a.root = if m.is_empty() { a.repo.clone() } else { m };
             }
-            crate::pr::find_pr(a, gh.as_ref());
+            let shown = alone.as_ref().is_none_or(|id| a.rush && a.job.id == *id);
+            crate::pr::find_pr(a, gh.as_ref().filter(|_| shown), now);
         }
         self.compactions(&mut snap.agents, &hosted, now);
         self.subs.retain(|k, _| listed.contains(k)); // a row no longer listed: its runs' reader goes

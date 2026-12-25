@@ -200,7 +200,7 @@ pub fn start(
             }
         })));
     });
-    worker::spawn_discovery_with(lp.sender(), is_hosted, Some(give));
+    worker::spawn_discovery_with(lp.sender(), hosted.map(String::from), Some(give));
     // The battery and disk, read again while shown, drawn when they show
     // differently (screens/bars/top.rs).
     let tx = lp.sender().lane(1);
