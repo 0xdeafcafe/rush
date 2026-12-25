@@ -1013,8 +1013,22 @@ fn the_sessions_stream_starts_with_the_list() {
         "",
         &[("Authorization", &bearer(TOKEN))],
     );
-    let got = stream(r, 1);
-    assert!(got.starts_with("data: {\"rows\":["), "{got}");
+    let got = stream(r, 2);
+    // First which web app serve has, as the page it serves says its own.
+    let page = call(&s, "GET", "/", "", &[]);
+    let crate::http::Body::Bytes(page) = page.body else {
+        panic!("not bytes");
+    };
+    let page = String::from_utf8(page).unwrap();
+    let app = page.split("data-app=").nth(1).unwrap();
+    let app = &app[..app.find('>').unwrap()];
+    assert_ne!(app, "dev");
+    assert!(
+        got.starts_with(&format!(
+            "data: {{\"app\":\"{app}\"}}\n\ndata: {{\"rows\":["
+        )),
+        "{got}"
+    );
     assert!(got.contains("\"name\":\"first\""), "{got}");
     assert!(!got.contains("a run long over"), "{got}");
 }

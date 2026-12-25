@@ -111,6 +111,20 @@ server in front of those hosts. This is the simpler plan that replaced
   in rush's folder), reached over Tailscale and letting in the web app and
   SSH unless remote.json already says otherwise. Off stops it and takes its tailnet mappings down. macOS
   only; elsewhere run `rush serve` as a service of your own.
+- **Serve moves onto a newer rush by itself** (`crates/rush/src/serve.rs`,
+  Rust-only). Every 30 seconds it looks at its own binary; once another is
+  there (an update, a build), whole, and answers `--version`, it stops
+  taking requests, lets each write under way be answered (5 s at most) and
+  runs the installed one in the same process. One that doesn't start leaves
+  it as it was, saying so in the log. It waits while a device is using rush
+  over its SSH. Installing the update is still yours: the terminal's update
+  key, or `rush update` on a machine with no terminal open.
+  Open pages follow: the page (`data-app` in index.html) and the list
+  stream's first line, `{"app":ID}`, each name the app by a hash of its
+  files, and a page that hears another from the machine it came from loads
+  itself again, once. Never with pictures added, a message in the outbox, a
+  request under way or a sheet open; with words in a box only as you come
+  back to the page, where the draft is kept.
 - **Pairing a device.** Settings › Remote › *Pair a device* asks serve
   (`POST /api/pair`, with the token) for a one-time code: 8 characters
   (`K7QM-3XHP`, no letters that read as others), working once, for 10

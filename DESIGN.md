@@ -93,7 +93,8 @@ speed or memory claim has a number behind it.
 
 The [web app](docs/remote.md) is sent slim rows and then only what changed
 (`rows.rs`), from each machine at once. It keeps unchanged rows, and paints
-streamed Markdown once per animation frame, a block at a time. It reads the
+streamed Markdown once per animation frame, a block at a time. `rush serve`
+moves onto a rush installed over it, and open pages load the new app. It reads the
 selected machine's installed agents through `rush_host::kind::installed` and asks only the selected adapter
 for choices. The picker uses its `Chooser`, then a `ModelLister` on its first
 profile for account-specific models. Codex offers the configured model even

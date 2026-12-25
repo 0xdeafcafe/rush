@@ -103,6 +103,35 @@ const checks = {
     assert((await names(page)).includes('Nightly build'));
     return x;
   },
+  // serve moved onto a newer rush: the page loads the new app, but never
+  // over what you're writing, and only once
+  async update(b) {
+    const x = await open(b, WIDE, FIRST), {page} = x;
+    await x.start(says('hello'));
+    let loads = 0;
+    page.on('load', () => loads++);
+    const news = v => page.evaluate(v => rowsOf(false).emit({app: v}), v);
+    await news('dev');
+    await page.fill('#txt', 'half a thought');
+    await news('newer');
+    await page.waitForTimeout(9000);
+    assert.equal(loads, 0, 'not while the box has words');
+    assert.equal(await page.inputValue('#txt'), 'half a thought');
+    await page.fill('#txt', '');
+    await page.waitForEvent('load', {timeout: 12000});
+    await page.waitForFunction(() => window.streams?.some(s => s.url.includes('rows=1')));
+    await news('newer');
+    await page.waitForTimeout(7000);
+    assert.equal(loads, 1, 'once');
+    // back from another tab: at once, the draft kept
+    const y = await open(b, WIDE, FIRST), p2 = y.page;
+    await y.start(says('hello'));
+    await p2.fill('#txt', 'kept words');
+    await p2.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); rowsOf(false).emit({app: 'newer'}); }).catch(() => {});
+    await p2.waitForEvent('load', {timeout: 3000}).catch(() => {});
+    await p2.waitForFunction(() => sessionStorage.getItem('rush.app') === 'newer' && document.querySelector('#txt')?.value === 'kept words');
+    return x;
+  },
   async sidebar(b) {
     const x = await open(b, WIDE, FIRST), {page} = x;
     for (let i = 0; i < 3; i++) { await page.evaluate(() => { location.hash = '#/'; }); await page.waitForSelector('#list .row'); await page.evaluate(h => { location.hash = h; }, FIRST); await page.waitForSelector('#sidelist .row-cur'); }

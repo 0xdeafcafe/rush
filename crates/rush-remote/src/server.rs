@@ -138,6 +138,12 @@ impl Server {
         }
     }
 
+    /// Whether a device is using rush over serve's SSH: ending serve would
+    /// cut it off.
+    pub fn ssh_in_use(&self) -> bool {
+        self.tuis.shown()
+    }
+
     /// Serve's whole HTTP surface, as one handler.
     pub fn handler(self: &Arc<Self>) -> http::Handler {
         let s = self.clone();

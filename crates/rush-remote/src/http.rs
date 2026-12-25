@@ -7,7 +7,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::ctx::Ctx;
@@ -240,11 +240,13 @@ pub fn serve(ctx: &Ctx, ln: TcpListener, h: Handler) -> std::io::Result<()> {
                 let _ = TcpStream::connect(addr);
             })?;
     }
+    let writes = Writes::default();
     loop {
         let (conn, _) = match ln.accept() {
             Ok(c) => c,
             Err(e) => {
                 if ctx.done() {
+                    writes.finish();
                     return Ok(());
                 }
                 if e.kind() == std::io::ErrorKind::Interrupted {
@@ -254,17 +256,47 @@ pub fn serve(ctx: &Ctx, ln: TcpListener, h: Handler) -> std::io::Result<()> {
             }
         };
         if ctx.done() {
+            writes.finish();
             return Ok(());
         }
-        let (h, ctx) = (h.clone(), ctx.clone());
+        let (h, ctx, writes) = (h.clone(), ctx.clone(), writes.clone());
         let _ = std::thread::Builder::new()
             .name("serve-conn".into())
-            .spawn(move || connection(conn, &h, &ctx));
+            .spawn(move || connection(conn, &h, &ctx, &writes));
+    }
+}
+
+/// The requests under way that change something: serve ending (it moves
+/// onto a newer rush by itself) lets each be answered, so a message sent
+/// just then isn't left unconfirmed. Rust-only.
+#[derive(Clone, Default)]
+struct Writes(Arc<(Mutex<usize>, Condvar)>);
+
+struct Write1(Writes);
+
+impl Writes {
+    const MOST: Duration = Duration::from_secs(5);
+
+    fn begin(&self) -> Write1 {
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Write1(self.clone())
+    }
+
+    fn finish(&self) {
+        let n = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = self.0.1.wait_timeout_while(n, Self::MOST, |n| *n > 0);
+    }
+}
+
+impl Drop for Write1 {
+    fn drop(&mut self) {
+        *self.0.0.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.0.1.notify_all();
     }
 }
 
 /// Serves one connection's requests until it closes or a stream ends it.
-fn connection(conn: TcpStream, h: &Handler, ctx: &Ctx) {
+fn connection(conn: TcpStream, h: &Handler, ctx: &Ctx, writes: &Writes) {
     let Ok(w) = conn.try_clone() else {
         return;
     };
@@ -279,6 +311,7 @@ fn connection(conn: TcpStream, h: &Handler, ctx: &Ctx) {
         if ctx.done() {
             return;
         }
+        let write = (req.method != "GET" && req.method != "HEAD").then(|| writes.begin());
         req.ctx = ctx.child();
         let close = req.header("connection").eq_ignore_ascii_case("close");
         let resp = if req.too_big {
@@ -287,6 +320,7 @@ fn connection(conn: TcpStream, h: &Handler, ctx: &Ctx) {
             h(&req)
         };
         let keep = write_response(&mut w, &req, resp) && !close;
+        drop(write);
         req.ctx.cancel();
         if !keep {
             let _ = w.shutdown(Shutdown::Both);
@@ -476,6 +510,45 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(19_723), (2024, 1, 1));
         assert!(http_date().ends_with(" GMT"));
+    }
+
+    /// Serve ending answers what's being changed first.
+    #[test]
+    fn a_write_under_way_is_answered_as_serve_ends() {
+        use std::sync::mpsc::channel;
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = ln.local_addr().unwrap();
+        let ctx = Ctx::new();
+        let (began, begun) = channel::<()>();
+        let (go, gone) = channel::<()>();
+        let gone = Mutex::new(gone);
+        let h: Handler = Arc::new(move |_: &Request| {
+            began.send(()).unwrap();
+            gone.lock().unwrap().recv().unwrap();
+            Response::new(200, "sent")
+        });
+        let c = ctx.clone();
+        let (over, ended) = channel::<()>();
+        std::thread::spawn(move || {
+            serve(&c, ln, h).unwrap();
+            over.send(()).unwrap();
+        });
+        let mut conn = TcpStream::connect(addr).unwrap();
+        conn.write_all(
+            b"POST /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )
+        .unwrap();
+        begun.recv().unwrap();
+        ctx.cancel();
+        assert!(
+            ended.recv_timeout(Duration::from_millis(100)).is_err(),
+            "it waits for the answer"
+        );
+        go.send(()).unwrap();
+        ended.recv_timeout(Duration::from_secs(4)).unwrap();
+        let mut got = String::new();
+        conn.read_to_string(&mut got).unwrap();
+        assert!(got.ends_with("sent"), "{got}");
     }
 
     /// A stream that never looks at its request's end is closed by it all
