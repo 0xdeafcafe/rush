@@ -1842,3 +1842,83 @@ fn what_agents_tell_each_other_is_replayed_where_it_came() {
     assert_eq!(events.len(), 21, "{older}");
     assert_eq!(events[10]["e"]["Text"], "result 10");
 }
+
+/// A host sends its whole journal once its replay is over: each goes in by
+/// its time, and one from before the page waits for its own.
+#[test]
+fn a_hosts_journal_goes_in_by_time() {
+    let _h = home();
+    let s = server(vec![]);
+    let mut replay = Vec::new();
+    let mut line = |l: Vec<u8>| {
+        replay.extend(l);
+        replay.push(b'\n');
+    };
+    let t0 = 1_790_000_000_000i64;
+    for n in 0..100i64 {
+        line(rush_host::lines::time_line(t0 + n * 1000));
+        line(
+            rush_host::lines::event_line(&line_message(format!("line {n:03}").as_bytes())).unwrap(),
+        );
+    }
+    for n in [-500i64, 3, 40, 90, 200] {
+        let e = Event::Exchange(Box::new(rush_core::event::Exchange {
+            archived: true,
+            at: t0 + n * 1000 + 500,
+            id: format!("x{n}"),
+            direction: "received".into(),
+            phase: "result".into(),
+            text: format!("result {n}."),
+            ..Default::default()
+        }));
+        line(rush_host::lines::event_line(&e).unwrap());
+    }
+    let _host = fake_host_with_replay("aa11aa17", "live", "", replay);
+    let got = stream(
+        call(
+            &s,
+            "GET",
+            "/api/sessions/aa11aa17/events?resume=1&tail=1",
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        ),
+        86,
+    );
+    let at = |t: &str| got.find(t).unwrap_or_else(|| panic!("no {t} in {got}"));
+    for (after, what, before) in [
+        ("line 040", "result 40.", "line 041"),
+        ("line 090", "result 90.", "line 091"),
+    ] {
+        assert!(at(after) < at(what) && at(what) < at(before), "{what}");
+    }
+    assert!(at("line 099") < at("result 200."));
+    assert!(
+        !got.contains("result 3.") && !got.contains("result -500."),
+        "not this page's"
+    );
+}
+
+#[test]
+fn what_you_said_is_yours_when_a_transcript_is_read_back() {
+    let user = |text: &str| {
+        Event::Message(
+            serde_json::from_value(
+                serde_json::json!({"Role":"user","Injected":true,"Parts":[{"Kind":0,"Text":text}]}),
+            )
+            .unwrap(),
+        )
+    };
+    for (text, yours) in [
+        ("fix the paging", true),
+        ("is 1 < 2?", true),
+        ("[Request interrupted by user]", false),
+        (
+            "<task-notification><status>done</status></task-notification>",
+            false,
+        ),
+        ("<agent-message>x</agent-message>", false),
+    ] {
+        let v: Value = serde_json::from_str(&crate::server::as_told(&user(text)).unwrap()).unwrap();
+        assert_eq!(v["e"]["Injected"] == true, !yours, "{text}");
+    }
+}
