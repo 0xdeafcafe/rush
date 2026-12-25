@@ -65,6 +65,7 @@ pub mod settings;
 mod spawn;
 pub mod spend;
 pub mod stats;
+mod submod;
 pub mod subruns;
 pub mod summary;
 pub mod timeline;
@@ -78,6 +79,7 @@ mod json;
 pub use account::Account;
 pub use adapter::Claude;
 pub use neutral::messages;
+pub use submod::MARK as CACHE_REFRESH;
 
 // Every test runs in a throwaway home (rush-testenv).
 #[cfg(test)]

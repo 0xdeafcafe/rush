@@ -237,6 +237,8 @@ impl Host {
         st.conn = Some(conn.clone());
         st.conn_key = key;
         st.options.clear();
+        let keep = rush_state::Store::load().config.cache_keep;
+        self.set_sub_keep(st, &keep, a.kind().as_str());
         st.info.claude_pid = conn.pid().unwrap_or(pid) as i64;
         Ok(())
     }

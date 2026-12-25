@@ -374,6 +374,16 @@ pub fn consume(t: &mut Totals, b: &[u8]) {
     }
     let m = &l.message;
     if contains(b, TOOL_USE) {
+        if crate::submod::begins(b) {
+            // A cache refresh's transcript: what came before is a copy of
+            // its subagent's, whose own counts it.
+            *t = Totals {
+                offset: t.offset,
+                size: t.size,
+                ..Totals::default()
+            };
+            return;
+        }
         let (d, wrote) = worked_in(m.content);
         if !d.is_empty() && (wrote || !t.wrote) {
             t.wrote = wrote;
@@ -801,22 +811,30 @@ pub fn read_subagent_stats(main: &Path, now: Ms) -> SubagentStats {
         let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".meta.json")) else {
             continue;
         };
-        st.spawned += 1;
         let jsonl = e.path().with_file_name(format!("{stem}.jsonl"));
         match crate::jobs::mtime(&jsonl) {
             Some(m) if now - m <= 90_000 => {}
-            _ => continue,
+            _ => {
+                st.spawned += 1;
+                continue;
+            }
         }
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct M {
             #[serde(rename = "spawnDepth", deserialize_with = "nd")]
             depth: i64,
+            #[serde(deserialize_with = "nd")]
+            description: String,
         }
         let m: M = std::fs::read(e.path())
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        if m.description == crate::submod::MARK {
+            continue; // a cache refresh is no run of the session's
+        }
+        st.spawned += 1;
         if m.depth <= 1 {
             st.direct += 1;
         } else {

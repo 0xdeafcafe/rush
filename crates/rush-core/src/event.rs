@@ -455,6 +455,14 @@ pub struct TaskStarted {
     /// subagent just started, and where the agent doesn't say.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub subagent: String,
+    /// The task of the subagent that started it, where the agent says;
+    /// empty for the main conversation's (Rust-only).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parent: String,
+    /// A subagent of a type that answers once: its parent isn't told how to
+    /// send it another message (Rust-only).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
 }
 
 /// What changed about a task. status is set when it ends (completed,

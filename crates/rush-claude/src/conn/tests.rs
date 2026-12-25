@@ -48,6 +48,70 @@ fn want_in(path: &str, wants: &[&str]) {
     }
 }
 
+/// Loads rush's module as Claude Code would, waits for its first ask and
+/// makes the refresh it asks for, with a word of the session's own after.
+const REFRESHES: &str = r#"read -r init
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"rush-1","response":{"commands":[]}}}'
+echo '{"type":"system","subtype":"ui_log","plugin":"rush-subagents","text":"ready"}'
+echo '{"type":"system","subtype":"init","session_id":"s-1","model":"m"}'
+while [ ! -s "$RUSH_SUBAGENT_KEEP" ]; do sleep 0.02; done
+cat "$RUSH_SUBAGENT_KEEP" > "$LOG"
+echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"id":"f1","description":"rush cache refresh"}]}'
+echo '{"type":"system","subtype":"task_started","task_id":"f1","tool_use_id":"toolu_plugin_1","parent_task_id":"a1","description":"rush cache refresh","subagent_type":"fork"}'
+echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[],"usage":{"cache_read_input_tokens":31558,"cache_creation_input_tokens":501,"output_tokens":4}},"parent_tool_use_id":"toolu_plugin_1"}'
+echo '{"type":"system","subtype":"task_updated","task_id":"f1","patch":{"status":"completed"}}'
+echo '{"type":"system","subtype":"task_notification","task_id":"f1","status":"completed"}'
+echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+echo '{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"tu-1","description":"make","task_type":"local_bash"}'
+while read -r line; do :; done
+"#;
+
+/// A session that keeps its subagents' caches has the module, and a
+/// refresh is seen by who asked for it only.
+#[test]
+fn refreshes_a_subagents_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = fake_claude(dir.path(), REFRESHES);
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let start = |keep: bool| {
+        let o = StartOptions {
+            dir: dir.path().display().to_string(),
+            profile: crate::adapter::profile(&Account::at("x", dir.path().join("cfg"))),
+            binary: bin.display().to_string(),
+            temp_dir: tmp.display().to_string(),
+            subagent_keep: keep,
+            ..StartOptions::default()
+        };
+        let (tx, rx) = channel();
+        let c = Claude::new()
+            .start(o, Arc::new(Tagged { key: 1u8, tx }))
+            .unwrap();
+        (c, rx)
+    };
+    let args = format!("{}.args", log.display());
+    let (c, rx) = start(true);
+    while !matches!(next(&rx), Event::Init(_)) {}
+    let root = rush_state::dir().join("claude-module");
+    want_in(&args, &["--plugin-dir", &root.display().to_string()]);
+    let k = c.subagent_keeper().unwrap();
+    k.refresher().unwrap();
+    let r = k.refresh("a1", true).unwrap();
+    assert_eq!((r.read, r.wrote, r.output), (31_558, 501, 4));
+    want_in(&log.display().to_string(), &[r#""agent":"a1""#]);
+    let Event::TaskStarted(t) = next(&rx) else {
+        panic!("a refresh's line went on")
+    };
+    assert_eq!(t.id, "b1");
+    c.close().unwrap();
+
+    let (c, _rx) = start(false);
+    assert!(c.subagent_keeper().unwrap().refresher().is_err());
+    c.close().unwrap();
+    let b = std::fs::read_to_string(&args).unwrap();
+    assert!(!b.contains("--plugin-dir"), "{b}");
+}
+
 /// The conn answers rush's own tools itself, keeps their traffic off the
 /// tap, gives the session's commands as an event, and passes control
 /// requests through.

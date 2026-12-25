@@ -338,6 +338,9 @@ impl SubagentRuns {
                     }
                 }
             }
+            if m.description == crate::submod::MARK {
+                continue; // a cache refresh is no run of the session's
+            }
             out.push(SubagentRun {
                 id: m.id.clone(),
                 tool_use_id: m.tool_use.clone(),
@@ -1041,6 +1044,13 @@ mod tests {
         run("bg2", "t3", 1, min(5), &[]);
         run("deep", "t4", 2, min(5), &[]);
         run("old", "t9", 1, min(60), &[]);
+        // A cache refresh, which none of these count.
+        run("refresh", "toolu_plugin_1", 2, min(0), &[]);
+        fs::write(
+            subs.join("agent-refresh.meta.json"),
+            r#"{"agentType":"fork","description":"rush cache refresh","spawnDepth":2}"#,
+        )
+        .unwrap();
         append(
             &main,
             &[

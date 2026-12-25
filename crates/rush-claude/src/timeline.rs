@@ -78,6 +78,8 @@ pub struct Timeline {
     runs: HashMap<String, Run>,
     /// Meta files read, by path: their mtime.
     metas: HashMap<PathBuf, Ms>,
+    /// The metas of cache refreshes, which are no runs of the session's.
+    refreshes: HashSet<PathBuf>,
     /// Agent calls' descriptions, by tool_use id.
     calls: HashMap<String, String>,
     notified: HashSet<String>,
@@ -123,6 +125,9 @@ impl Timeline {
         }
         let dir = crate::transcript::subagents_dir(Path::new(path));
         for p in meta_files(&dir) {
+            if self.refreshes.contains(&p) {
+                continue;
+            }
             let id = meta_id(&p);
             let Some(run_mod) = mtime(&dir.join(format!("agent-{id}.jsonl"))) else {
                 continue;
@@ -155,6 +160,11 @@ impl Timeline {
                     .ok()
                     .and_then(|b| serde_json::from_slice::<M>(&b).ok())
                 {
+                    if m.description == crate::submod::MARK {
+                        self.runs.remove(&id);
+                        self.refreshes.insert(p);
+                        continue;
+                    }
                     (r.name, r.kind, r.tool_use_id) = (m.description, m.kind, m.tool_use);
                     r.depth = m.depth.max(1);
                 }
@@ -905,8 +915,16 @@ mod tests {
             ),
         ];
         fs::write(sub.join("agent-x1.jsonl"), run.join("\n") + "\n").unwrap();
+        // A cache refresh is no run of the session's.
+        fs::write(sub.join("agent-x2.jsonl"), run.join("\n") + "\n").unwrap();
+        fs::write(
+            sub.join("agent-x2.meta.json"),
+            r#"{"agentType":"fork","description":"rush cache refresh"}"#,
+        )
+        .unwrap();
 
         let mut tl = Timeline::new();
+        tl.update(&path.to_string_lossy(), n - 61 * 60_000);
         tl.update(&path.to_string_lossy(), n - 61 * 60_000);
         let v = tl.view(n - 120 * 60_000);
         let mut ends = Vec::new();

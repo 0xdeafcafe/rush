@@ -1610,6 +1610,16 @@ impl Host {
         (st, r)
     }
 
+    /// Its subagents' caches are kept while they wait on long calls, and
+    /// for a while after they end, as Settings › Usage › Prompt cache says,
+    /// where its agent can.
+    fn set_sub_keep(&self, st: &mut State, keep: &rush_state::config::CacheKeep, kind: &str) {
+        st.sk.on =
+            keep.subagents_on_for(kind) && self.reg.supports(kind, Feature::SubagentKeepWarm);
+        st.sk.settings = keep.settings();
+        st.sk.project = st.cfg.cwd.clone();
+    }
+
     /// Waits, the lock let go meanwhile, for an agent being stopped to
     /// have gone, so two never run the same conversation.
     fn wait_stopped<'a>(&'a self, mut st: G<'a>) -> G<'a> {
@@ -1714,15 +1724,9 @@ impl Host {
         // The same command answers for the context guard, which reads its
         // switches as each hook runs.
         o.tool_hook = o.bash_hook.clone();
-        // Its subagents' caches kept while they wait on long calls, as
-        // Settings › Usage › Prompt cache says, where its agent can.
-        let keep = &settings.cache_keep;
-        st.sk.on = keep.subagents_on_for(a.kind().as_str())
-            && self
-                .reg
-                .supports(a.kind().as_str(), Feature::SubagentKeepWarm);
-        st.sk.settings = keep.settings();
-        st.sk.project = c.cwd.clone();
+        self.set_sub_keep(st, &settings.cache_keep, a.kind().as_str());
+        // An hour's cache is never refreshed.
+        o.subagent_keep = st.sk.on && o.subagent_cache != "1h";
         // The hook reads its commands' past times by the same folder.
         o.env
             .push(format!("{}={}", rush_gate::cli::PROJECT_ENV, c.cwd));
@@ -3871,6 +3875,7 @@ impl Host {
                 if !e.session_id.is_empty() && e.session_id != st.cfg.session_id {
                     // The agent names its own sessions, and a fork's copy has
                     // an id of its own: later starts resume this one.
+                    st.sk.forget_ended();
                     st.cfg.session_id = e.session_id.clone();
                     st.cfg.fork = false;
                     self.save_config(st);

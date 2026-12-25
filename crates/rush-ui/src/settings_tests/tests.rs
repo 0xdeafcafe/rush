@@ -2040,7 +2040,7 @@ fn usage_gathers_the_rules() {
         ("Keep idle conversations warm", "on"),
         ("  for", "15 minutes"),
         ("  compact long waits", "off"),
-        ("Keep waiting subagents' cache", "on"),
+        ("Keep subagents' cache warm", "on"),
         ("  slow commands in background", "on"),
         ("Smallest worth keeping", "20k tokens"),
         ("Most refreshes per wait", "auto"),
@@ -2085,7 +2085,7 @@ fn usage_gathers_the_rules() {
         (i, all[i].clone())
     };
     // space switches the subagents' cache off, and the row under it goes.
-    let (i, _) = at(&m, "Keep waiting subagents' cache");
+    let (i, _) = at(&m, "Keep subagents' cache warm");
     dialog_mut(&mut m).cursor = i;
     let secs = usage::sections(&m);
     form_key(&mut m, &secs, "space");

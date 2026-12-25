@@ -2699,7 +2699,7 @@ today's rule (`CacheKeep::settings` gives `cachekeep::Settings::default`):
 | Keep idle conversations warm | on, off | on | `on` (written only as false) | the guard's look |
 | ‧ for | 5, 15, 30, 60, 120 minutes | 15 | `minutes` | the guard's look |
 | ‧ compact long waits | off, after 1 hour, after 2 hours | off | `compactAfter` | the guard's look |
-| Keep waiting subagents' cache | on, off | on | `subagents` (written only as false) | the host, as a session starts |
+| Keep subagents' cache warm | on, off | on | `subagents` (written only as false) | the host, as a session starts |
 | ‧ slow commands in background | on, off | on | `ahead` (written only as false) | the gate, every command |
 | Claude Code subagents' cache | automatic, 5 minutes, 1 hour | automatic | `subagentCache` (by harness) | the host, as a session starts |
 | Smallest worth keeping | 10k, 20k, 50k, 100k tokens | 20k | `minTokens` | both |
@@ -2772,16 +2772,21 @@ A subagent waiting on a long command (a test run, a build) past its
 cache's life pays to write its whole context again when the command
 returns. Its next request is certain, so there's no bet on whether it
 comes back: the only question is whether stepping in costs less than the
-rewrite. rush steps in, with no request of its own and no LLM call.
+rewrite. Moving the command (b) needs no request of rush's own and no LLM
+call; where that can't be done, and after a subagent has ended its turn,
+Claude Code is asked for one small request against its cache (a).
 
-What Claude Code 2.1.316 lets an outside process do, read from its
-binary (the stream-json control protocol and the hooks):
+What Claude Code 2.1.328 lets an outside process do, read from its
+binary (the stream-json control protocol, the hooks and its plugin
+modules):
 
-- (a) A request against a subagent's own cache: none. `side_question`
-  (the main keep-warm's bump) answers from `getLastCacheSafeParams`, the
-  main conversation's last request, and takes no agent; nothing else
-  reads a subagent's context from outside its turn. `send_task_message`
-  is refused in print mode (only a remote host has it).
+- (a) A request against a subagent's own cache: through a plugin module
+  only, whose `$.agent.spawn` may fork a subagent
+  ("Refreshing a subagent's cache" below). No control request does it:
+  `side_question` (the main keep-warm's bump) answers from
+  `getLastCacheSafeParams`, the main conversation's last request, and
+  takes no agent. `send_task_message` is refused in print mode (only a
+  remote host has it).
 - (b) Moving its running call to the background: yes. The
   `background_tasks` control request with a `tool_use_id` (ctrl+b's)
   looks through every foreground task, a subagent's included (a Bash or
@@ -2804,9 +2809,8 @@ count over) stay under half a rewrite (5 for a 5-minute cache, 9 for an
 hour's): the same two numbers as the idle sessions' (Usage › Prompt cache's smallest worth keeping
 and most refreshes per wait; `decide` takes `cachekeep::Settings`) and under the rewrite counting each
 one's ~1,000 tokens beside its read (the call's new result, and the few
-words the subagent says before it checks back). A cache already lapsed,
-a subagent making its own request, one finished, or one idle (nothing
-can refresh it) is let be. For 150k tokens on a 5-minute cache: a
+words the subagent says before it checks back). A cache already lapsed
+or a subagent making its own request is let be. For 150k tokens on a 5-minute cache: a
 step-in costs 0.1 C + 1k ≈ 16k tokens' worth, a lapse 1.15 C ≈ 172k;
 at Opus's $5/M input, $0.08 against $0.86.
 
@@ -2855,7 +2859,7 @@ A timer goes a minute before the soonest cache of a subagent waiting on a
 call lapses, and again as it lapses where nothing could be done; the look
 runs on a thread of its own, and the moves go through the Conn's `SubagentKeeper` (`Feature::SubagentKeepWarm`, Claude
 Code's "by moving its long shell call to the background") off the
-host's lock. Each move is a `subagent-cache-kept` event (agent, calls,
+host's lock. Each move is a `subagent-cache-kept` event (how: "moved", agent, calls,
 command, context, ttl, sinceRequest, steps, costUsd the extra request,
 savesUsd the lapse), a move that found nothing `subagent-cache-keep-
 failed` (not tried again), and a cache that did lapse with the subagent
@@ -2863,8 +2867,8 @@ still waiting `subagent-cache-let` with why, once a request. A call back
 in time is no lapse: Code Mode's Poll returns by itself at about 4m30s.
 Its row in the dock says `‹ moved to background to
 keep its cache` (the host's `subKept`, by the subagent's call, until it
-ends). It's on with Usage › Prompt cache's "Keep waiting subagents'
-cache", its own switch apart from the idle sessions' (`cacheKeep.subagents`,
+ends). It's on with Usage › Prompt cache's "Keep subagents' cache
+warm", its own switch apart from the idle sessions' (`cacheKeep.subagents`,
 `CacheKeep::subagents_on_for`: off where the harness's own "Keep its cache
 warm" is off), read as the agent starts.
 
@@ -2884,6 +2888,74 @@ Usage › Prompt cache's "slow commands in background"
 (`cacheKeep.ahead`, `ahead_for`: only while the subagents' cache is kept),
 read at every command; the threshold stays the cache's life less a
 minute.
+
+#### Refreshing a subagent's cache (Rust-only)
+
+A subagent that has ended can be sent another message (SendMessage), and
+pays for its whole context again if that comes past its cache's life. One
+that waits on a call that can't be moved (an MCP tool, a call beside one)
+pays the same as the call returns. For both, Claude Code can be asked for a
+request that reads the subagent's cache and changes nothing else.
+
+**The module** (rush-claude `submod.rs`, `submod/register.ts`). rush writes
+a plugin with one module to `claude-module/<hash of its files>/` in its
+folder and passes it with `--plugin-dir`, beside your own plugins, where
+the session keeps subagents' caches (`StartOptions.subagent_keep`) and the
+cache isn't an hour's. The module reads its asks every 5 seconds from the
+file `RUSH_SUBAGENT_KEEP` names (`.rush-subagents.json` in the session's
+temp folder), from a subagent's first sign of life to 40 minutes after its
+last. For each it checks the subagent stands as rush thinks (completed, or
+at a call), then `$.agent.spawn`s with `subagentType: "fork"` and
+`parentAgentId`: a copy with the subagent's conversation, prompt, tools and
+model that answers "ok". Its request reads the whole cached context, which
+starts its 5 minutes over, and writes about 500 tokens. Neither the
+subagent's conversation nor its parent's gains a line. A fork's tool calls
+are denied, a fork is never forked, and your SubagentStart and
+SubagentStop hooks hear nothing of one (but where a managed plugin takes
+those events first, as Claude Code's own `cc-plugin-sec-default` does). Where it can't it says why in a `ui_log` line.
+
+**When** (`subkeep::decide`, `Step::Refresh`). A minute before the cache
+lapses, then 30 seconds before (`REFRESH_LEAD`: a refresh's start is known
+to the second), where nothing can be moved, only for a 5-minute cache of
+the smallest context worth it or more, and while refreshes since its last
+request cost under half a rewrite (5, about 27 minutes) and it ended under 30
+minutes ago (`REST`). An ended subagent is followed on only if it can be
+sent a message: it completed (one stopped or failed isn't kept), the main
+conversation started it, and it isn't an Explore or Plan (they answer
+once). Its next request starts all of it over. Claude Code sends no
+message for the last words of a subagent its parent waits on, so its last
+request is taken to have gone as its last call returned; one that never
+called a tool and was waited on isn't followed, as nothing says how long
+its cache lives. None is made while the
+queue is held or the account is at a limit, nor beside Code Mode's Poll,
+which returns before the cache lapses. A sleeping session has no agent
+to ask. The subagents followed are forgotten as the agent's process ends,
+the session's id changes, or rush upgrades.
+
+**A miss** (the refresh wrote more than it read, and read under half the
+context: `subkeep::missed`) costs what the lapse would have. It ends
+refreshes for its subagent, and a second one, or three failures in a row,
+for the agent process: `subagent-cache-refresh-off` with why. The same
+event says, once, that this Claude Code didn't load the module. What makes a
+fork miss is a tool list unlike its subagent's: in Code Mode, Claude Code
+2.1.328 leaves `Poll` out of a fork of a subagent that was started with it.
+
+**Nothing shows it.** The fork's lines are taken out of the session's
+output before the tap and every event (`headless::Options.sift`,
+`Refresher::take`): its task's start, progress and end, its messages, and
+its entry in `background_tasks_changed`, which isn't passed on at all when
+nothing else in it changed. So it's in no list or count, the session stays
+idle, and it holds up neither sleep nor a move to a new build. On disk its
+transcript begins with a copy of its subagent's: 3 seconds after it ends
+`tidy` cuts that down to the fork's own request and removes its meta file,
+so its cost is in what the session spent and it's no run of the session's.
+Until then every reader of the runs passes over its description (`MARK`),
+and `transcript::consume` starts its count over where the fork begins.
+
+**Events.** `subagent-cache-kept` and `subagent-cache-keep-failed` with
+`how: "fork"`: agent, ended, context, ttl, sinceRequest, refreshes, read,
+written, costUsd (from what it read and wrote) and savesUsd or err.
+`subagent-cache-let` says `refreshes` and `ended` too.
 
 ### Cheaper model for routine subagents (Rust-only)
 
