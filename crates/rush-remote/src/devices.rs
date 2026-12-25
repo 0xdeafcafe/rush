@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rush_state::Time;
 use serde::{Deserialize, Serialize};
@@ -209,20 +209,24 @@ pub fn device_name(ua: &str) -> String {
 /// ended by its ctx: revoking a device ends them at once.
 #[derive(Default)]
 pub struct LiveConns {
-    by: Mutex<HashMap<String, HashMap<u64, Ctx>>>,
+    by: Arc<LiveBy>,
     next: AtomicU64,
 }
 
-/// Counts one open thing until it's dropped.
-pub struct LiveGuard<'a> {
-    l: &'a LiveConns,
+/// What's open, by device and then by a number of its own.
+type LiveBy = Mutex<HashMap<String, HashMap<u64, Ctx>>>;
+
+/// Counts one open thing until it's dropped. It owns its share of the
+/// count, so a streamed response keeps it for as long as it's written.
+pub struct LiveGuard {
+    by: Arc<LiveBy>,
     id: String,
     k: u64,
 }
 
-impl Drop for LiveGuard<'_> {
+impl Drop for LiveGuard {
     fn drop(&mut self) {
-        let mut by = self.l.by.lock().unwrap_or_else(|e| e.into_inner());
+        let mut by = self.by.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(m) = by.get_mut(&self.id) {
             m.remove(&self.k);
         }
@@ -231,7 +235,7 @@ impl Drop for LiveGuard<'_> {
 
 impl LiveConns {
     /// Counts one open thing of device id's, ended by ctx's cancel.
-    pub fn add(&self, id: &str, ctx: Ctx) -> LiveGuard<'_> {
+    pub fn add(&self, id: &str, ctx: Ctx) -> LiveGuard {
         let k = self.next.fetch_add(1, Ordering::Relaxed);
         self.by
             .lock()
@@ -240,7 +244,7 @@ impl LiveConns {
             .or_default()
             .insert(k, ctx);
         LiveGuard {
-            l: self,
+            by: self.by.clone(),
             id: id.to_string(),
             k,
         }

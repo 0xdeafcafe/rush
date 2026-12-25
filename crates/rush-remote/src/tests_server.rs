@@ -133,7 +133,8 @@ fn start_choices_are_private_and_loaded_per_agent() {
     assert_eq!(
         page_json(get("/api/agents/picker/choices")),
         json!({
-            "models":[{"id":"provider/model","note":"Fast","context":8192}], "efforts":["high"]
+            "models":[{"id":"provider/model","name":"provider/model","note":"Fast","context":8192}],
+            "efforts":["high"], "modes":[], "defaults":{"model":"","effort":"","mode":""}
         })
     );
     assert_eq!(get("/api/agents/paged/choices").status, 404);
@@ -775,6 +776,17 @@ fn devices_sign_in_and_revoke() {
         .unwrap()
         .id
         .clone();
+    // The phone's list stream, open as it's unpaired, ends with it.
+    let open = req(
+        "GET",
+        "/api/sessions/stream",
+        "",
+        &[("Cookie", &cookie(&phone))],
+    );
+    let stream = s.handler()(&open);
+    assert!(matches!(stream.body, Body::Stream(_)));
+    assert_eq!(s.live.count(&id), 1);
+    assert!(!open.ctx.done());
     let r = call(
         &s,
         "POST",
@@ -783,6 +795,9 @@ fn devices_sign_in_and_revoke() {
         &[("Authorization", &b), ("Content-Type", "application/json")],
     );
     assert_eq!(r.status, 200);
+    assert!(open.ctx.done(), "an unpaired device kept its stream");
+    drop(stream);
+    assert_eq!(s.live.count(&id), 0);
     assert_eq!(
         call(
             &s,
@@ -980,6 +995,28 @@ fn the_sessions_stream_starts_with_the_list() {
     assert!(got.starts_with("data: {\"sessions\":["), "{got}");
     assert!(got.contains("\"name\":\"first\""), "{got}");
     assert!(got.contains("\"alive\":false"), "{got}");
+    // The web app's: rows, and no session it leaves out.
+    let run = Info {
+        id: "d4d4d4d4".into(),
+        name: "a run long over".into(),
+        updated_at: Time::from_ms(1),
+        meta: [("spawnedBy".to_string(), "c3c3c3c3".to_string())].into(),
+        ..info
+    };
+    let dir = rush_host::dir("d4d4d4d4");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("info.json"), serde_json::to_vec(&run).unwrap()).unwrap();
+    let r = call(
+        &s,
+        "GET",
+        "/api/sessions/stream?rows=1",
+        "",
+        &[("Authorization", &bearer(TOKEN))],
+    );
+    let got = stream(r, 1);
+    assert!(got.starts_with("data: {\"rows\":["), "{got}");
+    assert!(got.contains("\"name\":\"first\""), "{got}");
+    assert!(!got.contains("a run long over"), "{got}");
 }
 
 #[test]

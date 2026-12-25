@@ -149,6 +149,8 @@ pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Body,
+    /// Kept until the response is written whole, or its stream has ended.
+    pub hold: Option<Box<dyn std::any::Any + Send>>,
 }
 
 impl Response {
@@ -157,6 +159,7 @@ impl Response {
             status,
             headers: Vec::new(),
             body: Body::Bytes(body.into()),
+            hold: None,
         }
     }
 
@@ -166,6 +169,7 @@ impl Response {
             status,
             headers: Vec::new(),
             body: Body::Stream(f),
+            hold: None,
         }
     }
 
@@ -339,7 +343,8 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
 }
 
 /// Writes resp; whether the connection may carry another request.
-fn write_response(w: &mut TcpStream, req: &Request, resp: Response) -> bool {
+fn write_response(w: &mut TcpStream, req: &Request, mut resp: Response) -> bool {
+    let _hold = resp.hold.take();
     let mut head = format!("HTTP/1.1 {} {}\r\n", resp.status, status_text(resp.status));
     let has = |n: &str| resp.headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(n));
     // In order of name, as Go writes them.
@@ -373,6 +378,18 @@ fn write_response(w: &mut TcpStream, req: &Request, resp: Response) -> bool {
                 return false;
             }
             let _ = w.flush();
+            // The request's end closes the socket under the stream, which
+            // may be waiting on something else (a peer's answer) and not
+            // look for a while: a device unpaired hears no more at once.
+            if let Ok(s) = w.try_clone() {
+                let ctx = req.ctx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("serve-end".into())
+                    .spawn(move || {
+                        ctx.wait();
+                        let _ = s.shutdown(Shutdown::Both);
+                    });
+            }
             let mut fw = Flushing(w);
             f(&mut fw);
             false
@@ -451,6 +468,54 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(19_723), (2024, 1, 1));
         assert!(http_date().ends_with(" GMT"));
+    }
+
+    /// A stream that never looks at its request's end is closed by it all
+    /// the same, and what the response held is let go once it's over.
+    #[test]
+    fn a_requests_end_closes_its_stream() {
+        use std::sync::mpsc::channel;
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = ln.local_addr().unwrap();
+        let ctx = Ctx::new();
+        let (ctxs, got) = channel::<Ctx>();
+        let (held, gone) = channel::<()>();
+        let (go, wait) = channel::<()>();
+        let wait = Arc::new(std::sync::Mutex::new(Some(wait)));
+        let held = std::sync::Mutex::new(Some(held));
+        let c = ctx.clone();
+        let t = std::thread::spawn(move || {
+            let h = move |r: &Request| {
+                ctxs.send(r.ctx.clone()).unwrap();
+                let wait = wait.lock().unwrap().take().unwrap();
+                let mut x = Response::stream(
+                    200,
+                    Box::new(move |w: &mut dyn Write| {
+                        w.write_all(b"one").unwrap();
+                        let _ = wait.recv();
+                    }),
+                );
+                x.hold = held
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .map(|s| Box::new(s) as Box<dyn std::any::Any + Send>);
+                x
+            };
+            serve(&c, ln, Arc::new(h))
+        });
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(b"GET /x HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
+        let end = got.recv().unwrap();
+        assert!(gone.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty));
+        end.cancel();
+        // Read to its close while the handler still waits.
+        let _ = s.read_to_end(&mut Vec::new());
+        assert!(gone.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty));
+        go.send(()).unwrap();
+        assert!(gone.recv().is_err(), "held past the stream's end");
+        ctx.cancel();
+        t.join().unwrap().unwrap();
     }
 
     #[test]

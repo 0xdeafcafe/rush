@@ -43,8 +43,13 @@ pub const STAND_IN_PROMPT: &str = "End your run at once: call SubagentHandback w
 pub const STAND_IN_TASK: &str =
     "Call SubagentHandback with the message \"ok\" (or, without it, reply: ok).";
 
-/// The only tool the stand-in may call.
+/// The tool the stand-in is to call.
 pub const HANDBACK: &str = "SubagentHandback";
+
+/// What the stand-in may call. Read is never asked for: Claude Code
+/// (2.1.357) doesn't count SubagentHandback when it resolves a
+/// definition's tools, and refuses to start a subagent left with none.
+pub const STAND_IN_TOOLS: [&str; 2] = [HANDBACK, "Read"];
 
 /// The stand-in's turns: one to hand back, one more should Claude Code
 /// ask again for the report.
@@ -61,7 +66,7 @@ pub fn stand_ins(others: &[OtherAgent], agents: &mut BTreeMap<String, RawJson>) 
             "description": o.description,
             "model": STAND_IN_MODEL,
             "prompt": STAND_IN_PROMPT,
-            "tools": [HANDBACK],
+            "tools": STAND_IN_TOOLS,
             "maxTurns": STAND_IN_TURNS,
         });
         if let Ok(b) = RawJson::new(&v.to_string()) {
@@ -255,7 +260,7 @@ mod tests {
         assert_eq!(k["description"], "Moonshot's.");
         assert_eq!(k["model"], STAND_IN_MODEL);
         assert_eq!(k["maxTurns"], STAND_IN_TURNS);
-        assert_eq!(k["tools"], json!([HANDBACK]));
+        assert_eq!(k["tools"], json!(["SubagentHandback", "Read"]));
     }
 
     /// A call for one of rush's types: before it, the stand-in's input;
