@@ -144,12 +144,14 @@ pub struct PermissionDenied {
 }
 
 /// What set a compaction off (manual or auto) and the context before and
-/// after.
+/// after, when Claude Code counted it. What it counts after is the messages
+/// it kept: the system prompt and the tools come on top with the next
+/// request.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compact {
     pub trigger: String,
     pub pre_tokens: i64,
-    pub post_tokens: i64,
+    pub post_tokens: Option<i64>,
 }
 
 /// How a turn ended (Go's Result).
@@ -535,12 +537,13 @@ fn decode_system(subtype: &str, line: &str, other: Other) -> Result<Event, Decod
                 trigger: String,
                 #[serde(deserialize_with = "nd")]
                 pre_tokens: i64,
+                post_tokens: Option<i64>,
             }
             let r: R = serde_json::from_str(line).unwrap_or_default();
             Event::Compact(Compact {
                 trigger: r.compact_metadata.trigger,
                 pre_tokens: r.compact_metadata.pre_tokens,
-                post_tokens: 0,
+                post_tokens: r.compact_metadata.post_tokens.filter(|&n| n > 0),
             })
         }
         "permission_denied" => {
