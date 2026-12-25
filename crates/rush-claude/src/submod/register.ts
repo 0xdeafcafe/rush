@@ -9,8 +9,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 const MARK = 'rush cache refresh'
 const PROMPT = 'Cache refresh. Use no tools. Reply with the single word ok.'
-// How often the asks are read, and how long after a subagent last did
-// something: rush refreshes for up to 30 minutes.
+// How often the asks are read, and how long after the session began or a
+// subagent last did something: rush refreshes for up to 30 minutes.
 const EVERY_MS = 5_000
 const LISTEN_MS = 40 * 60_000
 
@@ -82,7 +82,11 @@ async function listen($: EngineInterface) {
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
-    if (await $.env.get('RUSH_SUBAGENT_KEEP')) $.ui.log('ready')
+    if (await $.env.get('RUSH_SUBAGENT_KEEP')) {
+      // One resumed may be asked for a subagent that ended before.
+      await listen($)
+      $.ui.log('ready')
+    }
     return r
   })
 

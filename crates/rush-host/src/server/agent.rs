@@ -185,7 +185,10 @@ impl Host {
         if st.w.idle_gen != generation || st.info.sleeping || st.info.state != "idle" {
             return;
         }
-        if !self.runtime_idle_safe(&st) {
+        // Only its agent's process can keep the cache of a subagent that
+        // ended, for half an hour at most (server/subkeep.rs).
+        let keeps = st.conn.is_some() && st.sk.keeps(rush_core::time::now());
+        if keeps || !self.runtime_idle_safe(&st) {
             self.arm_idle(&mut st);
             return;
         }
