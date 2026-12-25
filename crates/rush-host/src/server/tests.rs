@@ -2161,10 +2161,89 @@ fn a_failed_write_keeps_unread_ops() {
     let ws = host_end.try_clone().unwrap();
     let info = br#"{"type":"agtop_info","info":{}}"#.repeat(4096);
     let queued = std::sync::atomic::AtomicUsize::new(0);
-    write_client(ws, None, Vec::new(), Vec::new(), info, rx, &queued);
+    write_client(
+        WriterEnd(ws),
+        None,
+        Vec::new(),
+        Vec::new(),
+        info,
+        rx,
+        &queued,
+    );
     let mut got = String::new();
     (&host_end).read_to_string(&mut got).unwrap();
     assert_eq!(got, "{\"op\":\"effort\",\"effort\":\"high\"}\n");
+}
+
+// A writer that ends any other way, by a panic or a thread that never
+// started, tells its client too: the client reads the end, not a silence.
+#[test]
+fn a_writer_gone_ends_its_client() {
+    use std::io::Read;
+    for started in [true, false] {
+        let (host_end, mut client) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (tx, rx) = channel::<Arc<[u8]>>();
+        let conn = ClientConn {
+            tx,
+            queued: Arc::default(),
+            stream: host_end.try_clone().unwrap(),
+        };
+        let ws = WriterEnd(host_end.try_clone().unwrap());
+        let writer = move || {
+            let _ws = ws;
+            let _ = rx.recv();
+            std::panic::resume_unwind(Box::new("a line it can't take"));
+        };
+        if started {
+            let t = std::thread::spawn(writer);
+            assert!(conn.push(&Arc::from(b"{}".as_slice())));
+            assert!(t.join().is_err());
+        } else {
+            drop(writer);
+        }
+        assert!(!conn.push(&Arc::from(b"{}".as_slice())));
+        // host_end is still open, as the client's reader holds it.
+        assert_eq!(client.read(&mut [0; 8]).unwrap(), 0, "started: {started}");
+        drop(host_end);
+    }
+}
+
+// Accepting that fails, as with no descriptors left, goes on: a client
+// that dials later is served, not left waiting on a host that never takes
+// it.
+#[test]
+fn accepting_goes_on_after_an_error() {
+    use std::io::{BufRead, BufReader};
+    let home = Home::new();
+    let h = host(Config {
+        id: "again1".into(),
+        kind: "fake".into(),
+        ..Config::default()
+    });
+    let sock = home.path().join("s");
+    let ln = UnixListener::bind(&sock).unwrap();
+    // Each accept fails for now, there being no client.
+    ln.set_nonblocking(true).unwrap();
+    let same = ln.try_clone().unwrap();
+    let h2 = h.clone();
+    let hp = home.path();
+    let t = std::thread::spawn(move || {
+        Home::enter(&hp);
+        h2.accept(ln);
+    });
+    std::thread::sleep(ACCEPT_AGAIN * 2);
+    same.set_nonblocking(false).unwrap();
+    let c = UnixStream::connect(&sock).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut l = String::new();
+    BufReader::new(&c).read_line(&mut l).unwrap();
+    assert!(l.contains("agtop_info"), "{l:?}");
+    h.lock().quit = true;
+    let _ = UnixStream::connect(&sock); // wakes the accept to see it
+    t.join().unwrap();
 }
 
 // A client that dials, says hello, sends an op and closes at once has its

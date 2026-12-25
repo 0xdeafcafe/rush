@@ -888,6 +888,47 @@ fn events_of_a_stopped_session() {
     assert!(got.contains("\"name\":\"past\""), "{got}");
 }
 
+/// A running host that never takes the client, or whose socket is gone,
+/// ends the stream, so the client reconnects; keepalives alone would read
+/// as a session with nothing to say.
+#[test]
+fn events_end_when_the_host_never_answers() {
+    let _h = home();
+    let s = server(vec![]);
+    for (id, listens) in [("ab11ab11", true), ("ab11ab12", false)] {
+        let dir = rush_host::dir(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let info = Info {
+            id: id.into(),
+            state: "working".into(),
+            host_pid: std::process::id() as i64,
+            updated_at: Time::now(),
+            ..Info::default()
+        };
+        std::fs::write(dir.join("info.json"), serde_json::to_vec(&info).unwrap()).unwrap();
+        // It takes the dial into its queue and never accepts it.
+        let ln = listens.then(|| UnixListener::bind(rush_host::sock_path(id)).unwrap());
+        let r = call(
+            &s,
+            "GET",
+            &format!("/api/sessions/{id}/events"),
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        );
+        let (tx, rx) = channel();
+        let home = rush_state::dir();
+        std::thread::spawn(move || {
+            rush_state::set_thread_dir(Some(home));
+            tx.send(stream(r, usize::MAX))
+        });
+        let got = rx
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("listens: {listens}: the stream never ended"));
+        assert!(!got.contains("\"error\""), "{got}");
+        drop(ln);
+    }
+}
+
 #[test]
 fn browser_resumes_a_live_ring_at_the_host_info_boundary() {
     let _h = home();

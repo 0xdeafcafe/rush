@@ -398,8 +398,8 @@ impl ClientConn {
             self.close();
             return false;
         }
-        // An error: its writer has stopped on a failed write and said so
-        // to the client; what the client sent is still read to its end.
+        // An error: its writer has stopped, which told the client
+        // (WriterEnd); what the client sent is still read to its end.
         self.tx.send(line.clone()).is_ok()
     }
 
@@ -407,6 +407,31 @@ impl ClientConn {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
+
+/// The connection as its client's writer has it. However the writer ends
+/// (a write failed, it panicked, its thread never started), the client is
+/// told no more lines come, and reconnects for a replay: left open, the
+/// connection would read as a session with nothing to say. Only the write
+/// side closes, as ops the client sent before are still read to their end.
+struct WriterEnd(UnixStream);
+
+impl Write for WriterEnd {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for WriterEnd {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+/// How long the accepting of clients rests after it failed.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 
 /// The session's running state: Go's server fields under mu.
 pub(crate) struct State {
@@ -1449,7 +1474,12 @@ impl Host {
             if self.lock().quit {
                 return;
             }
-            let Ok(c) = c else { return };
+            let Ok(c) = c else {
+                // Out of descriptors, say: a host that stopped accepting
+                // would leave every later client dialled and never served.
+                std::thread::sleep(ACCEPT_AGAIN);
+                continue;
+            };
             let h = self.clone();
             self.go("client", move |_| h.serve(c));
         }
@@ -5065,6 +5095,7 @@ impl Host {
             (cid, replay, info)
         };
         let writer = {
+            let ws = WriterEnd(ws);
             let enc = (proto >= EVENTS_FROM).then(Encoder::default);
             std::thread::Builder::new()
                 .name("host-writer".into())
@@ -5115,7 +5146,7 @@ impl Host {
 /// then every line as it comes, a batch at a time; queued counts down
 /// what it takes off rx (ClientConn::push counts it up).
 fn write_client(
-    ws: UnixStream,
+    ws: WriterEnd,
     mut enc: Option<Encoder>,
     replay: Vec<Arc<[u8]>>,
     archived: Vec<Exchange>,
@@ -5127,12 +5158,9 @@ fn write_client(
     // it went, not read yet, are still read and done (a client that
     // dials, sends and closes at once has gone before its replay is
     // written). The reader lets the connection go at their end.
-    let close = |w: &BufWriter<UnixStream>| {
-        let _ = w.get_ref().shutdown(std::net::Shutdown::Write);
-    };
     let mut w = BufWriter::with_capacity(WRITE_BUF, ws);
     let took = |l: &[u8]| queued.fetch_sub(l.len() + LINE_COST, Ordering::Relaxed);
-    let write = |w: &mut BufWriter<UnixStream>, enc: &mut Option<Encoder>, l: &[u8]| -> bool {
+    let write = |w: &mut BufWriter<WriterEnd>, enc: &mut Option<Encoder>, l: &[u8]| -> bool {
         match enc {
             Some(e) => e.encode(w, l).is_ok(),
             None => w.write_all(l).and_then(|_| w.write_all(b"\n")).is_ok(),
@@ -5149,7 +5177,6 @@ fn write_client(
             }
         };
         if !ok {
-            close(&w);
             return;
         }
     }
@@ -5158,20 +5185,17 @@ fn write_client(
         if let Ok(b) = lines::event_line(&Event::Exchange(Box::new(e)))
             && !write(&mut w, &mut enc, &b)
         {
-            close(&w);
             return;
         }
     }
     write(&mut w, &mut enc, &info);
     loop {
         if w.flush().is_err() {
-            close(&w);
             return;
         }
         let Ok(l) = rx.recv() else { return };
         took(&l);
         if !write(&mut w, &mut enc, &l) {
-            close(&w);
             return;
         }
         loop {

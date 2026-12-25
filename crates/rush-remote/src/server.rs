@@ -759,6 +759,7 @@ impl Server {
                 // The info the transcript was shown with.
                 let mut shown: Option<Time> = None;
                 let mut n = 0u64;
+                let mut refused = 0;
                 loop {
                     let info = match rush_host::read_info(&id) {
                         Ok(i) => i,
@@ -769,6 +770,7 @@ impl Server {
                     };
                     if rush_host::alive(info.host_pid) {
                         if let Ok(c) = rush_host::Client::dial(&id) {
+                            refused = 0;
                             let mut replay = Replay::begin(w, resume, &after, tail);
                             if !info.replay_from.is_zero() {
                                 history_events(&reg, &info, info.replay_from, full, &mut |t, b| {
@@ -782,6 +784,13 @@ impl Server {
                                 return;
                             }
                             shown = None;
+                        } else {
+                            // Starting, or never to answer again: the
+                            // client is told by the end of its stream.
+                            refused += 1;
+                            if refused >= HOST_ANSWERS.as_secs() {
+                                return;
+                            }
                         }
                     } else if shown.is_none_or(|s| s != info.updated_at) {
                         // Polls the info file each second while the host is down.
@@ -1906,12 +1915,19 @@ impl Replay {
     }
 }
 
+/// How long a running host may take to take a client, or to say the next
+/// line of its replay, before the stream ends: with nothing else said, a
+/// host that never will looks like a session with nothing to say.
+const HOST_ANSWERS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
 /// Passes a host's lines on as events until the host or the client goes;
-/// false is the client gone.
+/// false is the client gone, or a host that doesn't answer.
 fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay) -> bool {
     use std::sync::mpsc::RecvTimeoutError;
     let keep = Duration::from_secs(15);
     let mut last = std::time::Instant::now();
+    // When the host last said something of its replay, which its info ends.
+    let mut replaying = Some(last);
     loop {
         if ctx.done() {
             return false;
@@ -1919,7 +1935,13 @@ fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay
         // Waits a second at a time, to see the end.
         match c.lines.recv_timeout(Duration::from_secs(1)) {
             Ok(l) => {
+                if let Some(at) = &mut replaying {
+                    *at = std::time::Instant::now();
+                }
                 if let Some((t, b)) = wire_event(&l) {
+                    if t == "info" {
+                        replaying = None;
+                    }
                     // write_client ends the initial replay with its info.
                     if t == "info" && !replay.finish(w) {
                         return false;
@@ -1930,7 +1952,11 @@ fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return true,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if replaying.is_some_and(|at| at.elapsed() >= HOST_ANSWERS) {
+                    return false;
+                }
+            }
         }
         if last.elapsed() >= keep {
             last = std::time::Instant::now();
