@@ -243,7 +243,7 @@ pub struct Reload {
 /// Whether the installed rush starts: --version, in 3s (installedRuns).
 pub fn installed_runs() -> Result<(), String> {
     let exe = rush_sys::selfexe::path().map_err(|e| e.to_string())?;
-    rush_sys::selfexe::starts(&exe)
+    rush_sys::selfexe::starts(&exe, Duration::from_secs(3))
 }
 
 /// Model's side of this module: Model is rush-ui-base's, so its
