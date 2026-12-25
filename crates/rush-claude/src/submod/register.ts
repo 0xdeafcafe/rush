@@ -17,8 +17,6 @@ const LISTEN_MS = 40 * 60_000
 type Ask = { n: number; agent: string; waiting: boolean; before: number }
 
 const forks = new Set<string>()
-// Each subagent's calls under way: with none, it is making a request.
-const calls = new Map<string, number>()
 const taken = new Set<number>()
 let starting = 0
 let reading = false
@@ -30,7 +28,8 @@ async function refresh($: EngineInterface, a: Ask): Promise<string | undefined> 
   const it = (await $.agent.list()).find((x: any) => x.id === a.agent)
   if (forks.has(a.agent) || it?.description === MARK) return 'it is a refresh itself'
   if (a.waiting) {
-    if (it?.taskStatus !== 'running' || !calls.get(a.agent)) return 'it waits on no call'
+    // Which call it waits on is rush's to know: Poll's is no tool.call here.
+    if (it?.taskStatus !== 'running') return 'it is ' + (it?.taskStatus ?? 'gone')
   } else if (it !== undefined && it.taskStatus !== 'completed') {
     return 'it is ' + it.taskStatus
   }
@@ -100,15 +99,8 @@ export const register: Register = (on) => {
     const id = e.agentId
     if (id === undefined) return next(e)
     if (forks.has(id)) return { deny: 'A cache refresh uses no tools. Reply with the single word ok.' }
-    if (timer === undefined) await listen($)
-    calls.set(id, (calls.get(id) ?? 0) + 1)
-    try {
-      return await next(e)
-    } finally {
-      const n = (calls.get(id) ?? 1) - 1
-      if (n > 0) calls.set(id, n)
-      else calls.delete(id)
-    }
+    await listen($)
+    return next(e)
   })
 
   // Your own SubagentStart and SubagentStop hooks hear nothing of a refresh.
