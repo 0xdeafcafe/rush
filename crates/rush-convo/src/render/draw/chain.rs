@@ -9,6 +9,21 @@ use super::*;
 use crate::model::PartMark;
 use crate::render::shell::Segment;
 
+/// The most steps of a running chain listed at once.
+const STEPS_SHOWN: usize = 6;
+
+/// The span of n rows to draw, `most` of them, with row at in it and two
+/// before it. A row alone is never left out: the word for it takes as much.
+fn around(n: usize, at: usize, most: usize) -> (usize, usize) {
+    if n <= most + 1 {
+        return (0, n);
+    }
+    let from = at.saturating_sub(2).min(n - most);
+    let from = if from == 1 { 0 } else { from };
+    let to = from + most;
+    (from, if to + 1 == n { n } else { to })
+}
+
 /// A command of a chain in a few words, for its row of the list: the
 /// command its pipeline starts with, the filters after it left out, and a
 /// heredoc fed to it as how many lines it has: python3 (59-line script).
@@ -146,11 +161,22 @@ impl Drawer<'_> {
         let running = |m: &PartMark| matches!(m, PartMark::Running { .. } | PartMark::Paused);
         let last_running = marks.iter().rposition(running);
         let pad = self.sp(indent - 1);
-        for (k, sg) in segs.iter().enumerate() {
-            // A comment, a loop's head: it runs nothing.
-            if super::super::shell::run_text(&sg.text).is_none() {
-                continue;
-            }
+        // A comment, a loop's head runs nothing. Of a long chain, the few
+        // round the one running (Rust-only).
+        let rows: Vec<usize> = (0..segs.len())
+            .filter(|&k| super::super::shell::run_text(&segs[k].text).is_some())
+            .collect();
+        let at = rows
+            .iter()
+            .position(|&k| Some(k) == last_running)
+            .unwrap_or(0);
+        let (from, to) = around(rows.len(), at, STEPS_SHOWN);
+        if from > 0 {
+            let l = pad.clone().and(faint(&format!("⋯ {from} before")));
+            self.add(r, Color::Default, l, Txt::new());
+        }
+        for &k in &rows[from..to] {
+            let sg = &segs[k];
             let m = marks.get(k).copied().unwrap_or(PartMark::Unknown);
             let round = |runs: usize| {
                 if runs > 1 {
@@ -224,6 +250,12 @@ impl Drawer<'_> {
                     self.add(r, Color::Default, row, Txt::new());
                 }
             }
+        }
+        if to < rows.len() {
+            let l = pad
+                .clone()
+                .and(faint(&format!("⋯ {} to go", rows.len() - to)));
+            self.add(r, Color::Default, l, Txt::new());
         }
         // One row of keys; ▸ says the row can open (enter). k and p are in
         // the hints at the foot of the screen.

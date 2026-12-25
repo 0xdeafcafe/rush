@@ -170,11 +170,15 @@ server in front of those hosts. This is the simpler plan that replaced
   answers are dropped. A request always names its machine, and a machine
   that isn't there any more is said to be gone, never swapped for another.
   - **Home is every machine's sessions in one list**: what needs you,
-    what's working, recent (a day), and earlier, folded. Buttons narrow it
-    to one machine. A run is under the session that started it, three at
-    most, and one that waits on you is with what needs you, saying whose it
-    is. While you point at, press or scroll the list nothing in it moves.
-    `/` finds by name, folder, machine, agent or model.
+    what's working, recent (a day), and earlier, folded, by project once
+    there are more than a dozen (a worktree counts as its repository). Under a
+    session are the runs of its that are at work, three at most: an idle one
+    is in its Agents. One that waits on you is with what needs you, saying
+    whose it is. Buttons narrow the list to one machine. While you point at,
+    press or scroll it nothing in it moves. The box above it finds by name,
+    folder, machine, agent or model (`/`, or ⌘K from anywhere; Enter opens the
+    first). On a wide screen the list stays at the side of every screen, and
+    home is what starts a session.
   - The list comes from `GET /api/sessions/stream?rows=1`, a stream a
     machine: slim rows (`rows.rs`), then only what changed. It leaves out
     what the terminal does: sessions you hid with all below them, and runs
@@ -190,22 +194,51 @@ server in front of those hosts. This is the simpler plan that replaced
     last clicked. A draft is kept per machine and session. What you send is
     shown as sending, queued, or not confirmed; only one that was refused
     goes back in the box, as another may have arrived.
-  - The conversation folds calls in a row into a line ("3 reads, 1 search")
-    and results agents hand back into another. Edits, agents and anything
-    that failed are always shown. It opens at its end, keeps to it until you
-    scroll up, pages back above, and keeps only a window in the DOM.
-  - What it asks you is above the box on every tab. *Always allow* and a
+  - **A conversation says who said what.** An agent is told everything as a
+    message of yours, so the app sorts them: your words are a bubble, several
+    queued at once are one each, an agent's task or result is a line to open,
+    and so are notes and the summary a compacted session carries on from. One
+    told twice is drawn once, and a long one is cut till you ask for it all.
+    Calls in a row fold into a line ("3 reads, 1 search"), and results agents
+    hand back into another. Edits, agents and anything that failed are always
+    shown. It opens at its end, keeps to it until you scroll up, pages back
+    before you reach the top, and keeps only a window in the DOM.
+  - **It's quick over a slow connection.** The app asks for events with
+    `slim=1`, without what it doesn't draw (`slim.rs`: agents' raw records and
+    the data of pictures); answers are gzipped for whoever reads it, and a
+    stream for one that asks with `zip=1`. Its files are named for the build
+    (`?v=`) and kept by the browser. The last eight sessions you had open are
+    shown as you left them and ask only for what's new, and the newest 60 rows
+    a machine are kept for the next visit. Measured on real sessions
+    (2026-12-25): opening one went from 282 and 273 KB to 18 and 45 KB, an
+    older page from 2.8 and 5.3 MB (300 events) to 71 and 114 KB (120).
+  - What it asks you is above the box on every page. *Always allow* and a
     mode that never asks both want a second yes.
-  - **Now** is a line above the box, or a column on a wide screen: what the
-    session is doing, its plan, its agents, its shells, what it's changed,
-    and who else needs you. Rush works it out; no agent writes it. It has no
-    pull request or checks yet, as serve doesn't know them.
-  - A phone has three tabs, Chat, Changes and More (agents, shells, overview,
-    settings); a wide screen has them all. Settings change a session's
-    model, effort and permissions.
+  - **Now** is a line above the box of what can't be seen elsewhere on the
+    screen: that it's thinking, its plan, on a phone its agents and shells, and
+    who else needs you. Rush works it out; no agent writes it. It has no pull
+    request or checks yet, as serve doesn't know them.
+  - A phone's header has what the session changed, and More (agents, shells,
+    overview, settings); a wider screen has them all there. The one button by
+    the box sends, or stops the turn when there's nothing to send.
+  - Yellow is for what needs you and orange for what's under way and the button
+    that goes on. The rest is words.
   - The page's Content-Security-Policy allows no inline styles: what's sized
     at run time (the box's height, the dock over a keyboard) is set through
     the CSSOM, and the rest are classes in `app.css`.
+- **The iPhone and iPad app** (`ios/`, SwiftUI, iOS 26.1+) is a native
+  client of the same API, with no inference of its own. It pairs from the
+  same QR code (or `rush://pair?url=…&code=…`), trading the code at
+  `/api/login` for a device token it sends as the `rush_token` cookie, so
+  serve treats it as a web device (listed as `iPhone · Rush app` from its
+  `RushApp/<version> (iPhone)` user agent; unpaired like any other).
+  Its requests carry no `Origin`, which the origin check lets through as
+  same-origin. Paired machines live in the Keychain as synchronizable
+  items, so iCloud Keychain carries them to the user's other Apple
+  devices. Its streams split SSE lines on bytes themselves: Foundation's
+  `AsyncBytes.lines` drops the empty line that ends an event. serve sends
+  only Web Push, so the app's alerts are local notices from background
+  refreshes that read each machine's list (see `ios/README.md`).
 - **Native terminal, two ways.** `rush session --on <name> list|start|send|interrupt|stop|info|watch`
   goes over HTTP; `<name>` is a peer in `remote.json` (`rush remote add`), or `self`.
   `list --others` lists sessions Rush didn't start there, and `start --resume SESSION`

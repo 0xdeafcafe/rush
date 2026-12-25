@@ -6,6 +6,8 @@
 const groupNames = [['blocked', 'Needs you'], ['working', 'Working'], ['idle', 'Recent'], ['past', 'Earlier']];
 // how many runs are listed under a session, as the terminal lists them
 const RUNS_SHOWN = 3, PAST_SHOWN = 40;
+// more than this many that are over are listed by project
+const PAST_FLAT = 12;
 // one attached from a machine whose own list has it is that machine's
 const own = all => { const has = new Set(all.map(r => r.key)); return all.filter(r => !(r.remote && lists.get(r.remote)?.at && (has.has(r.remote + '/' + r.id) || [...lists.get(r.remote).rows.values()].some(x => x.sessionId && x.sessionId === r.sessionId)))); };
 const byNewest = (a, b) => b.since - a.since || (a.key < b.key ? -1 : 1);
@@ -27,8 +29,10 @@ function arrange(all, {words = [], mach = '', folded = new Set(), more = {}} = {
     else if (p) { const k = root(r).key; if (!runs.has(k)) runs.set(k, []); runs.get(k).push(r); }
   }
   if (!words.length) for (const r of all) if (!over(r)) {
-    const mine = runs.get(r.key) || [], busy = mine.filter(x => x.group === 'working').length;
-    into.get(busy && r.group !== 'blocked' ? 'working' : r.group).push({r, mine, busy});
+    // a run that has nothing to do has nothing to say here: its session's
+    // Agents has it
+    const mine = (runs.get(r.key) || []).filter(x => x.group === 'working');
+    into.get(mine.length && r.group !== 'blocked' ? 'working' : r.group).push({r, mine});
   }
   for (const [g, name] of groupNames) {
     const in_ = into.get(g).sort((a, b) => byNewest(a.r, b.r));
@@ -37,14 +41,25 @@ function arrange(all, {words = [], mach = '', folded = new Set(), more = {}} = {
     const closed = !words.length && g !== 'blocked' && folded.has(g);
     out.push({k: 'h:' + g, hdr: g, name, n: in_.length, closed});
     if (closed) continue;
-    const most = more[g] || PAST_SHOWN;
-    for (const x of in_.slice(0, most)) {
-      out.push({k: x.r.key, r: x.r, under: x.under, busy: x.busy});
-      const mine = (x.mine || []).sort((a, b) => (b.group === 'working') - (a.group === 'working') || byNewest(a, b));
-      mine.slice(0, RUNS_SHOWN).forEach(r => out.push({k: r.key, r, run: true}));
-      if (mine.length > RUNS_SHOWN) out.push({k: x.r.key + ':more', more: mine.length - RUNS_SHOWN, of: x.r});
+    const rows = (l, g) => {
+      const most = more[g] || PAST_SHOWN;
+      for (const x of l.slice(0, most)) {
+        out.push({k: x.r.key, r: x.r, under: x.under});
+        const mine = (x.mine || []).sort(byNewest);
+        mine.slice(0, RUNS_SHOWN).forEach(r => out.push({k: r.key, r, run: true}));
+        if (mine.length > RUNS_SHOWN) out.push({k: x.r.key + ':more', more: mine.length - RUNS_SHOWN, of: x.r});
+      }
+      if (l.length > most) out.push({k: 'more:' + g, rest: l.length - most, g});
+    };
+    // what's long over is by project, each opened on its own
+    const of = new Map();
+    if (g === 'past' && !words.length && in_.length > PAST_FLAT) for (const x of in_) { const p = project(x.r.cwd) || 'elsewhere'; of.has(p) ? of.get(p).push(x) : of.set(p, [x]); }
+    if (of.size < 2) { rows(in_, g); continue; }
+    for (const [p, l] of of) {
+      const key = 'past/' + p, open = folded.has(key);
+      out.push({k: 'h:' + key, hdr: key, name: p, n: l.length, closed: !open, inner: true});
+      if (open) rows(l, key);
     }
-    if (in_.length > most) out.push({k: 'more:' + g, rest: in_.length - most, g});
   }
   return out;
 }
@@ -56,7 +71,8 @@ const itemEl = x => x.hdr ? el(`<button class=rule data-group="${x.hdr}"><b></b>
 const itemSet = (e, x) => {
   if (x.hdr) {
     e.ariaExpanded = String(!x.closed);
-    set(e, 'b', (x.closed ? '▸ ' : '▾ ') + x.name); set(e, 'span', String(x.n));
+    e.classList.toggle('rule-in', !!x.inner);
+    set(e, 'b', x.name); set(e, 'span', String(x.n));
     return;
   }
   if (x.more) { e.href = linkOf(x.of, 'agents'); set(e, '', `⇉ ${plural(x.more, 'more agent')}`); return; }
@@ -65,28 +81,25 @@ const itemSet = (e, x) => {
   if (e.getAttribute('href') !== href) e.setAttribute('href', href);
   if (e.dataset.state !== r.st) e.dataset.state = r.st;
   e.classList.toggle('row-run', !!x.run);
-  set(e, '.mark', marks[r.st] || '·');
+  // only what's under way, or wants you, has a mark
+  set(e, '.mark', r.failed && r.st !== 'blocked' && !atWork(r.st) ? '✗' : r.st === 'blocked' || atWork(r.st) ? marks[r.st] : '');
+  e.classList.toggle('row-failed', !!r.failed);
   set(e, 'b', r.name || r.id);
   set(e, '.mach', machines.length > 1 && !x.run ? r.mach : '');
-  const t = $('time', e);
-  if (t.dataset.t !== (r.updatedAt || '')) { t.dataset.t = r.updatedAt || ''; }
-  t.textContent = ago(r.updatedAt);
-  const dir = home(r.cwd).split('/').pop();
-  const bits = [];
+  const t = $('time', e), when = atWork(r.st) ? '' : r.updatedAt || '';
+  if (t.dataset.t !== when) t.dataset.t = when;
+  t.textContent = ago(when);
+  const bits = [], of = !x.run && project(r.cwd);
   if (r.st === 'blocked') bits.push(`<span class=text-yellow>${esc(stateWords(r.st, r.needs))}</span>`);
-  else if (r.failed) bits.push(`<span class=text-red>${esc(r.detail || 'stopped with an error')}</span>`);
-  else if (atWork(r.st)) bits.push(`<span class=text-orange>${esc(r.detail || 'working…')}</span>`);
-  if (x.under) bits.push(`in ${esc(x.under.name || x.under.id)}`);
-  if (x.busy) bits.push(`<span class=text-queue>⇉ ${plural(x.busy, 'agent')} working</span>`);
-  if (!x.run && !x.under && dir) bits.push(`<span class=text-blue>${esc(dir)}</span>`);
-  if (!bits.length || (!x.run && !atWork(r.st) && r.st !== 'blocked')) bits.push(esc([agentName(r.kind), modelName(r.model)].filter(Boolean).join(' · ')));
+  if (x.under) bits.push(`for ${esc(x.under.name || x.under.id)}`); else if (of) bits.push(`<span class=proj>${esc(of)}</span>`);
+  if (r.st !== 'blocked') bits.push(atWork(r.st) ? esc(r.detail || 'working') : r.failed ? `<span class=text-red>${esc(r.detail || 'stopped with an error')}</span>` : esc(modelName(r.model) || agentName(r.kind)));
   set(e, '.why', bits.join(' <span class=dot>·</span> '), true);
 };
-// what's at work and waiting among the rows the list shows
+// how many of the rows the list shows wait on you
 const tally = (all, mach) => {
   all = own(all).filter(r => !mach || r.mach === mach);
-  const n = all.filter(r => r.group === 'blocked').length, w = all.filter(r => r.group === 'working').length;
-  return [n && `<span class=text-yellow>● ${n} need${n > 1 ? '' : 's'} you</span>`, w && `<span class=text-orange>✻ ${w} working</span>`].filter(Boolean).join(' ');
+  const n = all.filter(r => r.group === 'blocked').length;
+  return n ? `<span class=text-yellow>● ${n} need${n > 1 ? '' : 's'} you</span>` : '';
 };
 
 // listView keeps box the list. While a pointer or the keyboard is on it,
@@ -111,7 +124,7 @@ function listView(sc, box, {find = () => [], mach = () => '', cur = () => '', dr
   hear(sc, box, 'pointerdown', e => { down = e.target.closest('[data-key]'); touching = true; clearTimeout(still); });
   hear(sc, window, 'pointerup', () => { if (touching) later(700); });
   hear(sc, window, 'pointercancel', () => { if (touching) later(1500); });
-  hear(sc, window, 'scroll', () => { if (touching) later(700); }, {passive: true});
+  hear(sc, window, 'scroll', () => { if (touching) later(700); }, {passive: true, capture: true});
   hear(sc, box, 'focusout', () => setTimeout(() => { if (sc.live && !held()) draw(); }));
   hear(sc, box, 'click', e => {
     const row = e.target.closest('[data-key]');
@@ -136,25 +149,42 @@ const troubles = () => [...lists.values()].filter(l => l.status === 'off' || l.s
   ? `<p class=trouble><span>can't reach <b>${esc(l.m.name)}</b>${l.at ? ` · as it was ${ago(new Date(l.at).toISOString()) === 'now' ? 'just now' : ago(new Date(l.at).toISOString()) + ' ago'}` : ''}</span> <button class=key data-again="${esc(l.m.name)}">try again</button></p>`
   : `<p class=trouble>${l.at ? 'reconnecting' : 'connecting'} to <b>${esc(l.m.name)}</b>…</p>`).join('');
 
+// the rest of the app, a press away
+const moreMenu = () => menuSheet('more', [
+  ['The feed', "what your agents tell each other", () => go('#/feed')],
+  ['Devices', 'the phones and browsers paired with ' + hub().name, () => go('#/devices')],
+  ...('PushManager' in window ? [['Notify me here', 'when a session needs you or finishes, on any machine', subscribe]] : []),
+]);
 function homeScreen() {
   const sc = newScope();
-  const more = () => menuSheet('more', [
-    ['The feed', "what your agents tell each other", () => go('#/feed')],
-    ['Devices', 'the phones and browsers paired with ' + hub().name, () => go('#/devices')],
-    ...('PushManager' in window ? [['Notify me here', 'when a session needs you or finishes, on any machine', subscribe]] : []),
-  ]);
-  bar({actions: [action('find', '⌕', () => openFind(), 'Find'), action('new', '+ new', () => go('#/new')), action('more', '⋯', more, 'More')]});
-  $('#main').innerHTML = `<div class="find hidden" role=search><input type=search class=field aria-label="Find sessions" placeholder="find a session, folder or model" autocomplete=off autocapitalize=off spellcheck=false></div>
+  bar({actions: [action('new', icon('plus') + 'new', () => go('#/new')), action('more', icon('more'), moreMenu, 'More')]});
+  listPane(sc, $('#main'), {drawn: () => set($('#sub'), '', tally(allRows(), pickedMach()), true)});
+}
+
+// listPane is the list with what narrows it: a phone's home, and the side of
+// a wide screen, whatever is beside it.
+let findSoon = null;
+function listPane(sc, root, {cur, drawn = () => {}} = {}) {
+  root.innerHTML = `<div class=find role=search><input type=search class=field aria-label="Find sessions" placeholder="${touchQ.matches ? 'Find a session' : `Find a session  ${/Mac/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}`}" autocomplete=off autocapitalize=off spellcheck=false></div>
     <nav class=machs aria-label=Machines></nav>
     <div id=trouble></div><div id=list></div><div id=blank></div><div id=oth></div>`;
-  const search = $('.find input');
+  const search = $('.find input', root);
   let words = [];
-  const openFind = () => { $('.find').classList.remove('hidden'); search.focus(); search.select(); };
-  const closeFind = () => { search.value = ''; words = []; $('.find').classList.add('hidden'); view.draw(); others(); };
+  const openFind = findSoon = () => { search.focus(); search.select(); };
+  sc.on(() => { if (findSoon === openFind) findSoon = null; });
+  const closeFind = () => { search.value = ''; words = []; view.draw(); others(); };
   search.oninput = () => { words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean); view.draw(); others(); };
-  search.onkeydown = e => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); closeFind(); } };
+  search.onkeydown = e => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeFind(); search.blur(); }
+    // Enter goes to the first it found
+    if (e.key === 'Enter' && words.length) { const a = $('#list a.row', root); if (a) { e.preventDefault(); closeFind(); search.blur(); location.hash = a.getAttribute('href'); } }
+  };
   hear(sc, document, 'keydown', e => {
-    if (e.key !== '/' || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('input,textarea,select') || $('dialog[open]')) return;
+    if (e.isComposing || e.altKey || e.shiftKey || $('dialog[open]')) return;
+    const k = e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey);
+    // in a session / begins a command
+    if (!k && (e.key !== '/' || e.metaKey || e.ctrlKey || curTab?.live || e.target.closest?.('input,textarea,select'))) return;
     e.preventDefault(); openFind();
   });
   // a machine that comes or goes has its button do so; one narrowed away
@@ -169,15 +199,15 @@ function homeScreen() {
       set(e, 'small', k ? ' ● ' + k : '');
     });
   };
-  const view = listView(sc, $('#list'), {find: () => words, mach: pickedMach, drawn: items => {
+  const view = listView(sc, $('#list'), {cur, find: () => words, mach: pickedMach, drawn: items => {
     const l = [...lists.values()].filter(l => !pickedMach() || l.m.name === pickedMach()), waiting = l.some(l => l.status === 'loading'), off = l.length && l.every(l => l.status === 'off' && !l.at);
     drawMachs();
-    set($('#sub'), '', tally(allRows(), pickedMach()), true);
+    drawn();
     set($('#trouble'), '', troubles(), true);
     set($('#blank'), '', items.length ? '' : words.length ? '<div class=empty role=status>nothing by that name</div>'
       : waiting ? `<div role=status aria-label=Loading>${'<div class=row><div class="skeleton h-4 w-2/3 my-0.5"></div><div class="skeleton h-3 w-1/3 ml-[2ch] mt-1.5"></div></div>'.repeat(3)}</div>`
       : off ? '' : `<div class=empty><div class="flex justify-center">${bottle('h-12 w-[29px] opacity-60')}</div><p>no sessions yet</p><p><a class="key key-on" href="#/new">start one</a></p></div>`, true);
-    $('#find').classList.toggle('hidden', !items.length && !words.length);
+    $('.find', root).classList.toggle('hidden', !items.length && !words.length);
   }});
   $('#trouble').onclick = e => { const n = e.target.closest('[data-again]')?.dataset.again; if (n && lists.has(n)) listen(lists.get(n)); };
   $('.machs').onclick = e => {
@@ -205,17 +235,17 @@ function homeScreen() {
     const l = (found || []).filter(o => (!pickedMach() || o.m.name === pickedMach()) && words.every(w => [o.name, o.sessionId, o.cwd, o.agent, o.account].join(' ').toLowerCase().includes(w)));
     box.classList.toggle('hidden', words.length > 0 && !l.length);
     $('#othrule').ariaExpanded = String(show);
-    set($('#othrule'), 'b', (show ? '▾ ' : '▸ ') + 'Not started by Rush'); set($('#othrule'), 'span', !show ? '' : [String(l.length), asking ? 'still asking…' : '', missed.length ? `couldn't ask ${missed.join(', ')}` : ''].filter(Boolean).join(' · '));
+    set($('#othrule'), 'b', 'Not started by Rush'); set($('#othrule'), 'span', !show ? '' : [String(l.length), asking ? 'still asking…' : '', missed.length ? `couldn't ask ${missed.join(', ')}` : ''].filter(Boolean).join(' · '));
     const items = show ? l.slice(0, shown).map(o => ({...o, k: o.m.name + '/' + o.sessionId})) : [];
     if (show && l.length > shown) items.push({k: 'more', n: l.length - shown});
     keyed($('#othlist'), items, o => o.k,
-      o => o.n ? el('<button class="row row-more" data-rest></button>') : el('<button class=row data-state=stopped><div class=row-top><span class=mark>·</span><b></b><span class=mach></span><time></time></div><div class=row-sub><span class=why></span></div></button>'),
+      o => o.n ? el('<button class="row row-more" data-rest></button>') : el('<button class=row data-state=stopped><div class=row-top><span class=mark></span><b></b><span class=mach></span><time></time></div><div class=row-sub><span class=why></span></div></button>'),
       (e, o) => {
         if (o.n) return set(e, '', `↓ ${o.n} more`);
         e._o = o;
         set(e, 'b', o.name || o.sessionId); set(e, '.mach', machines.length > 1 ? o.m.name : '');
         const t = $('time', e); t.dataset.t = o.updatedAt || ''; t.textContent = ago(o.updatedAt);
-        set(e, '.why', `<span class=text-blue>${esc(home(o.cwd))}</span> · ${esc([agentName(o.agent), o.account].filter(Boolean).join(' · '))}${o.live ? ' · in a terminal' : ''}`, true);
+        set(e, '.why', `<span class=proj>${esc(project(o.cwd))}</span> · ${esc([agentName(o.agent), o.account].filter(Boolean).join(' · '))}${o.live ? ' · in a terminal' : ''}`, true);
       });
   };
   $('#oth').onclick = async e => {
@@ -229,35 +259,37 @@ function homeScreen() {
     catch (err) { failed(err); }
   };
   view.draw(); drawOthers();
+  return view;
 }
 
-// ── the sidebar: on a wide screen a session keeps the list beside it ──
+// ── the sidebar: a wide screen has the list beside whatever is open ──
 const side = {sc: null, cur: ''};
-function sideFor(m, id) {
-  side.cur = m.name + '/' + id;
+function sideShow(cur = '') {
+  side.cur = cur;
   document.body.classList.toggle('with-side', wideQ.matches);
   if (!wideQ.matches) return sideEnd();
-  if (!side.sc) {
-    const ends = [];
-    side.sc = {live: true, on: f => ends.push(f), end() { this.live = false; ends.forEach(f => f()); }};
-    side.view = listView(side.sc, $('#sidelist'), {cur: () => side.cur, drawn: () => { set($('#sidesub'), '', tally(allRows()) + troubles(), true); }});
-  }
-  side.view.draw();
+  if (side.sc) return side.view.draw();
+  const ends = [];
+  side.sc = {live: true, on: f => ends.push(f), end() { this.live = false; ends.forEach(f => f()); }};
+  side.view = listPane(side.sc, $('#sidelist'), {cur: () => side.cur, drawn: () => set($('#sidesub'), '', tally(allRows(), pickedMach()), true)});
 }
 function sideEnd() { side.sc?.end(); side.sc = null; $('#sidelist').replaceChildren(); }
 function sideOff() { sideEnd(); side.cur = ''; document.body.classList.remove('with-side'); }
-$('#sidesub').onclick = e => { const n = e.target.closest('[data-again]')?.dataset.again; if (n && lists.has(n)) listen(lists.get(n)); };
+$('#sidemore').innerHTML = icon('more');
+$('#sidemore').onclick = moreMenu;
 
 // ── a new session ──
+const modeWords = {default: 'asks first', acceptEdits: 'edits without asking', plan: 'plans first', bypassPermissions: 'never asks'};
 function newScreen(on) {
   const sc = newScope();
   bar({title: 'New session', back: true});
   const draftOf = m => kept.get('new.' + m.name, {});
   let m = machines.find(x => x.name === on) || machines.find(x => x.name === (pickedMach() || kept.get('newon', ''))) || hub();
   $('#main').innerHTML = `<form id=mkform class="p-3 space-y-3">
-    ${machines.length > 1 ? `<label class=ask-for>machine<select id=mm class=field>${machines.map(x => `<option>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
-    <label class=ask-for>folder<input id=cwd class=field list=dirs required placeholder="~/src/project" autocapitalize=off autocorrect=off autocomplete=off spellcheck=false></label><datalist id=dirs></datalist>
-    <label class=ask-for>what should it do?<textarea id=pr class="field min-h-32" rows=5 aria-label="First message"></textarea></label>
+    <label class=ask-for>What should it do?<textarea id=pr class="field min-h-32" rows=5 aria-label="First message"></textarea></label>
+    <div class=opts><label class=ask-for>Folder<input id=cwd class=field list=dirs required placeholder="~/src/project" autocapitalize=off autocorrect=off autocomplete=off spellcheck=false></label><datalist id=dirs></datalist>
+    ${machines.length > 1 ? `<label class=ask-for>Machine<select id=mm class=field>${machines.map(x => `<option>${esc(x.name)}</option>`).join('')}</select></label>` : ''}</div>
+    <div id=recent class=machs aria-label="Recent folders"></div>
     <button type=button id=how class="row how" aria-expanded=false><b></b><small></small></button>
     <div id=opts class="opts hidden">
       <label class=ask-for>agent<select id=ag class=field></select></label>
@@ -266,7 +298,7 @@ function newScreen(on) {
       <label class=ask-for id=effortw>effort<select id=effort class=field></select></label>
       <label class=ask-for id=modew>permissions<select id=mode class=field></select><small id=modenote class=text-dim></small></label></div>
     <p id=mknote class=text-dim role=status></p>
-    <div class="flex justify-end"><button class="key key-on" id=mk>start</button></div></form>`;
+    <div class="flex justify-end"><button class="key key-on" id=mk>Start</button></div></form>`;
   const cwd = $('#cwd'), pr = $('#pr'), agent = $('#ag'), custom = $('#customAgent'), effort = $('#effort'), mode = $('#mode'), start = $('#mk'), note = $('#mknote');
   let agents = [], v = null, model = '', rev = 0;
   const kind = () => agent.value === '*' ? custom.value.trim() : agent.value || agents.find(a => a.default)?.kind || '';
@@ -276,7 +308,7 @@ function newScreen(on) {
     const name = agents.find(a => a.kind === k)?.name || agentName(k);
     const mw = model || d.model ? modelWords(v, model || d.model) : 'its own model', ef = effort.value || d.effort, mo = mode.value || d.mode;
     set($('#how'), 'b', [k ? name : 'default agent', mw].join(' · '));
-    set($('#how'), 'small', [ef ? ef + ' effort' : '', mo ? mo + ' permissions' : ''].filter(Boolean).join(' · ') || 'change the agent, model or permissions');
+    set($('#how'), 'small', [ef ? ef + ' effort' : '', mo ? modeWords[mo] || mo + ' permissions' : ''].filter(Boolean).join(' · ') || 'change the agent, model or permissions');
     set($('#model'), '', model ? modelWords(v, model) : d.model ? `Default · ${modelWords(v, d.model)}` : 'Default');
     set($('#modenote'), '', (v?.modes || []).find(x => x.id === mo)?.note || '');
     $('#modenote').classList.toggle('text-red', /bypass|danger/i.test(mo || ''));
@@ -298,6 +330,15 @@ function newScreen(on) {
       sum();
     } catch (err) { if (sc.live && mine === rev) { if (err === 401) return signIn(); note.textContent = `couldn't ask what ${agentName(k)} offers: ${err}`; } }
   };
+  // the projects last worked in, the first of them till you say another
+  const folders = () => {
+    const dirs = [...new Set([...(lists.get(m.name)?.rows.values() || [])].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).map(r => repo(r.cwd)).filter(Boolean))].slice(0, 30);
+    $('#dirs').replaceChildren(...dirs.map(d => new Option('', d)));
+    if (!cwd.value && document.activeElement !== cwd) cwd.value = dirs[0] || '';
+    keyed($('#recent'), dirs.slice(0, 6), d => d, () => el('<button type=button></button>'), (e, d) => { e._d = d; e.ariaPressed = String(d === cwd.value.trim()); set(e, '', d === '~' ? 'home' : d.split('/').pop()); });
+  };
+  $('#recent').onclick = e => { const b = e.target.closest('button'); if (b) { cwd.value = b._d; save(); folders(); pr.focus(); } };
+  onLists(sc, folders);
   const pickMachine = async () => {
     const at = m, was = draftOf(m);
     kept.set('newon', m.name);
@@ -305,9 +346,7 @@ function newScreen(on) {
     rev++; v = null; model = ''; custom.value = ''; custom.classList.add('hidden'); custom.required = false;
     fill(effort, []); fill(mode, []); $('#effortw').classList.add('hidden'); $('#modew').classList.add('hidden'); note.textContent = '';
     pr.value = was.prompt || '';
-    const dirs = [...new Set([...(lists.get(m.name)?.rows.values() || [])].sort(byNewest).map(r => home(r.cwd)).filter(Boolean))].slice(0, 30);
-    $('#dirs').replaceChildren(...dirs.map(d => new Option('', d)));
-    cwd.value = was.cwd || dirs[0] || '';
+    cwd.value = was.cwd || ''; folders();
     agents = []; agent.replaceChildren(new Option('Default', ''), new Option('Another, by its id…', '*'));
     sum();
     try {
@@ -323,7 +362,7 @@ function newScreen(on) {
   $('#how').onclick = () => { const o = $('#opts').classList.toggle('hidden'); $('#how').ariaExpanded = String(!o); };
   agent.onchange = custom.onchange = pickAgent; effort.onchange = mode.onchange = sum;
   $('#model').onclick = async () => { const k = kind(); if (!k) return toast('pick an agent first'); const id = await pickModel(m, k, model); if (sc.live && id !== null) { model = id; v = offers.get(m.name + '/' + k)?.v || v; sum(); } };
-  cwd.oninput = pr.oninput = save;
+  pr.oninput = save; cwd.oninput = () => { save(); folders(); };
   const send = async () => {
     if (start.disabled || !$('#mkform').reportValidity()) return;
     start.disabled = true; note.textContent = `starting on ${m.name}…`;
@@ -341,7 +380,7 @@ function newScreen(on) {
   cwd.onkeydown = custom.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); pr.focus(); } };
   pr.onkeydown = e => enterSends(e, send);
   pickMachine().then(() => {});
-  if (!touchQ.matches) (cwd.value ? pr : cwd).focus();
+  if (!touchQ.matches) pr.focus();
 }
 // Enter in a message box sends it; with ⌘, ctrl or shift it's a new line.
 // Never the Enter that ends a composition (an input method, dictation), nor

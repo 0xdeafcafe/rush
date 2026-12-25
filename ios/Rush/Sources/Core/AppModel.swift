@@ -1,0 +1,274 @@
+import Foundation
+import Network
+import Observation
+
+/// The app's state: the machines it's paired with and their peers, each
+/// followed live, and what the sessions screen shows of them. The work is
+/// in MachineFeed and Board; this only holds what they give.
+@MainActor @Observable
+final class AppModel {
+    private(set) var accounts: [Account] = []
+    /// Every machine: the paired ones, then the peers they reach.
+    private(set) var machines: [Machine] = []
+    private(set) var board = Board()
+    private(set) var needsYou = 0
+    /// The machine the lists are narrowed to; nil is all of them.
+    var filter: String? {
+        didSet {
+            UserDefaults.standard.set(filter, forKey: "machine")
+            if filter != oldValue { rebuild(now: true) }
+        }
+    }
+    /// A pairing link opened from outside (the camera, a rush:// link).
+    var pendingPair: Pairing.Link?
+    /// A session to open, asked for from outside the list.
+    var openSession: Session?
+
+    @ObservationIgnored private var feeds: [String: (feed: MachineFeed, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var peerTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var conversations: [(key: String, model: ConversationModel)] = []
+    @ObservationIgnored private var building: Task<Void, Never>?
+    @ObservationIgnored private var again = false
+    @ObservationIgnored private var running = false
+    @ObservationIgnored private let paths = NWPathMonitor()
+
+    init() {
+        filter = UserDefaults.standard.string(forKey: "machine")
+        accounts = AccountStore.load()
+        for a in accounts { place(RushClient(account: a)) }
+        // What was there last time, in the first frame.
+        board = Board.build(shown.map(\.sessions))
+        needsYou = board.needs.count
+        paths.pathUpdateHandler = { [weak self] p in
+            guard p.status == .satisfied else { return }
+            Task { @MainActor in self?.retryLost() }
+        }
+        paths.start(queue: .global(qos: .utility))
+    }
+
+    // MARK: which machine
+
+    var shown: [Machine] { filter.map { f in machines.filter { $0.id == f } }.flatMap { $0.isEmpty ? nil : $0 } ?? machines }
+    /// The machine a new session, the feed and the devices are of.
+    var current: Machine? { machines.first { $0.id == filter } ?? machines.first }
+    var account: Account? { accounts.first { $0.id == current?.account } ?? accounts.first }
+    var client: RushClient? { current.flatMap(client(for:)) }
+    var machineName: String { current?.name ?? "" }
+
+    func client(for m: Machine) -> RushClient? {
+        accounts.first { $0.id == m.account }.map { RushClient(account: $0, peer: m.peer) }
+    }
+
+    /// The client for the machine a session is on, through the pairing it
+    /// was read from.
+    func client(for s: Session) -> RushClient? {
+        guard let a = accounts.first(where: { $0.id == s.account }) ?? account else { return nil }
+        return RushClient(account: a, peer: s.machine == a.name ? "" : s.machine)
+    }
+
+    func session(_ id: String, on machine: String? = nil) -> Session? {
+        for m in machines where machine == nil || m.name == machine {
+            if let s = m.sessions.first(where: { $0.id == id }) { return s }
+        }
+        return nil
+    }
+
+    // MARK: pairing
+
+    func add(_ a: Account) {
+        var a = a
+        // Pairing the same machine again replaces it.
+        if let old = accounts.first(where: { $0.base == a.base }) {
+            a.id = old.id
+            a.added = old.added
+            drop(old.id)
+        }
+        accounts.append(a)
+        AccountStore.save(a)
+        follow(a)
+        filter = nil
+    }
+
+    func remove(_ a: Account) {
+        AccountStore.delete(a.id)
+        accounts.removeAll { $0.id == a.id }
+        drop(a.id)
+        Saved.forget(a.id)
+        rebuild(now: true)
+    }
+
+    private func drop(_ account: UUID) {
+        accounts.removeAll { $0.id == account }
+        peerTasks.removeValue(forKey: account)?.cancel()
+        for m in machines where m.account == account { feeds.removeValue(forKey: m.id)?.task.cancel() }
+        machines.removeAll { $0.account == account }
+        conversations.removeAll { $0.key.hasPrefix(account.uuidString) }
+        if filter?.hasPrefix(account.uuidString) == true { filter = nil }
+    }
+
+    /// Picks up machines paired on another device, through iCloud Keychain.
+    private func reloadAccounts() {
+        let now = AccountStore.load()
+        for a in accounts where !now.contains(where: { $0.id == a.id }) { drop(a.id) }
+        for a in now {
+            if let i = accounts.firstIndex(where: { $0.id == a.id }) {
+                if accounts[i].token != a.token || accounts[i].base != a.base {
+                    drop(a.id)
+                    accounts.append(a)
+                }
+            } else {
+                accounts.append(a)
+            }
+        }
+    }
+
+    // MARK: following
+
+    func resume() {
+        running = true
+        reloadAccounts()
+        accounts.forEach(follow)
+    }
+
+    func stop() {
+        running = false
+        peerTasks.values.forEach { $0.cancel() }
+        peerTasks = [:]
+        for (f, t) in feeds.values {
+            t.cancel()
+            Task { await f.save() }
+        }
+        feeds = [:]
+    }
+
+    /// Tries again now, rather than when its wait is over.
+    func retry(_ m: Machine) {
+        guard let c = client(for: m) else { return }
+        feeds.removeValue(forKey: m.id)?.task.cancel()
+        change(m.id) { $0.link = .connecting }
+        follow(c)
+    }
+
+    private func retryLost() {
+        guard running else { return }
+        for m in machines { if case .lost = m.link { retry(m) } }
+    }
+
+    private func follow(_ a: Account) {
+        running = true
+        follow(RushClient(account: a))
+        guard peerTasks[a.id] == nil else { return }
+        peerTasks[a.id] = Task { [weak self] in
+            while !Task.isCancelled {
+                if let names = try? await RushClient(account: a).peers() {
+                    guard let self, !Task.isCancelled else { return }
+                    // One this phone is paired with itself is asked directly.
+                    let own = Set(self.accounts.map(\.name))
+                    for n in names where !own.contains(n) && !n.isEmpty { self.follow(RushClient(account: a, peer: n)) }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+    }
+
+    @discardableResult
+    private func place(_ c: RushClient) -> String {
+        var m = Machine(name: c.machineName, account: c.account.id, peer: c.peer)
+        guard !machines.contains(where: { $0.id == m.id }) else { return m.id }
+        if let old = MachineFeed.saved(c) {
+            m.sessions = old.sessions
+            m.heard = old.at
+        }
+        machines.append(m)
+        return m.id
+    }
+
+    private func follow(_ c: RushClient) {
+        let id = place(c)
+        guard feeds[id] == nil else { return }
+        let f = MachineFeed(client: c) { [weak self] n in self?.hear(n, id, c.account.id) }
+        feeds[id] = (f, Task.detached(priority: .userInitiated) { await f.run() })
+    }
+
+    private func hear(_ n: MachineFeed.News, _ id: String, _ account: UUID) {
+        guard feeds[id] != nil else { return }
+        switch n {
+        case .me(let d):
+            guard let i = accounts.firstIndex(where: { $0.id == account }), accounts[i].deviceID != d, id.hasSuffix("/") else { return }
+            accounts[i].deviceID = d
+            AccountStore.save(accounts[i])
+        case .list(let l):
+            change(id) {
+                $0.sessions = l
+                $0.link = .live
+                $0.heard = .now
+            }
+            rebuild()
+        case .link(let k):
+            change(id) {
+                // Keep when it was lost, not the last time it was tried.
+                if case .lost(let e, _) = k, case .lost(_, let since) = $0.link { $0.link = .lost(e, since: since) } else { $0.link = k }
+            }
+        }
+    }
+
+    private func change(_ id: String, _ f: (inout Machine) -> Void) {
+        guard let i = machines.firstIndex(where: { $0.id == id }) else { return }
+        var m = machines[i]
+        f(&m)
+        machines[i] = m
+    }
+
+    /// Works the board out again, at most every so often: what an agent is
+    /// doing changes many times a second.
+    private func rebuild(now: Bool = false) {
+        if now { building?.cancel(); building = nil }
+        guard building == nil else { again = true; return }
+        again = false
+        let lists = shown.map(\.sessions), old = board
+        building = Task { [weak self] in
+            let b = await Task.detached(priority: .userInitiated) { () -> Board? in
+                let b = Board.build(lists)
+                return b == old ? nil : b
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            if let b {
+                self.board = b
+                if self.needsYou != b.needs.count { self.needsYou = b.needs.count }
+            }
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            self.building = nil
+            if self.again { self.rebuild() }
+        }
+    }
+
+    /// Everything matching q, newest first: every machine's whole list is here.
+    func search(_ q: String) async -> [SessionRow] {
+        let l = shown.flatMap(\.sessions)
+        return await Task.detached(priority: .userInitiated) {
+            Board.search(l, q)
+                .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+                .map { SessionRow(session: $0) }
+        }.value
+    }
+
+    // MARK: conversations
+
+    /// A session's conversation. The last few stay in memory, so going
+    /// back to one is instant and only what's new is fetched.
+    func conversation(_ s: Session) -> ConversationModel? {
+        guard let c = client(for: s) else { return nil }
+        let k = c.account.id.uuidString + "/" + s.key
+        if let i = conversations.firstIndex(where: { $0.key == k }) {
+            let e = conversations.remove(at: i)
+            conversations.append(e)
+            return e.model
+        }
+        let m = ConversationModel(client: c, session: s)
+        conversations.append((k, m))
+        if conversations.count > 6 { conversations.removeFirst().model.stop() }
+        return m
+    }
+}

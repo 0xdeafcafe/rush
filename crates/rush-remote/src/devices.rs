@@ -197,6 +197,8 @@ pub fn device_name(ua: &str) -> String {
         ("Linux", "Linux"),
     ]);
     let app = pick(&[
+        // Rush's own iPhone and iPad app (ios/): RushApp/1.0 (iPhone).
+        ("RushApp/", "Rush app"),
         ("Edg/", "Edge"),
         ("Firefox/", "Firefox"),
         ("CriOS/", "Chrome"),
@@ -286,6 +288,8 @@ mod tests {
                 "Mac · Chrome",
             ),
             ("Mozilla/5.0 (Windows NT 10.0) Edg/120", "Windows · Edge"),
+            ("RushApp/1.0 (iPhone)", "iPhone · Rush app"),
+            ("RushApp/1.0 (iPad)", "iPad · Rush app"),
             ("curl/8", "a browser"),
             ("Firefox/1", "Firefox"),
         ] {
