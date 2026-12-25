@@ -54,6 +54,12 @@ impl Status {
 /// asked again while they're read.
 pub const BRANCH_EVERY: Duration = Duration::from_secs(60);
 
+/// QUIET_EVERY is how often they're asked again when nothing says they'd
+/// have changed: gh can't say (none installed, not on GitHub, signed out),
+/// the session that reads them is quiet, or you can't push there and have
+/// no pull request open.
+pub const QUIET_EVERY: Duration = Duration::from_secs(600);
+
 /// branch_fields are what gh is asked for of each pull request by branch.
 const BRANCH_FIELDS: &str = "number,title,state,headRefName,headRefOid,isDraft,statusCheckRollup,reviewDecision,mergedAt,url";
 
@@ -69,6 +75,8 @@ pub(crate) struct BranchRepo {
     /// why it couldn't say, last time: no gh, not GitHub, signed out
     err: String,
     asking: bool,
+    /// GitHub says you can't push to it.
+    read_only: bool,
 }
 
 impl Gh {
@@ -76,17 +84,29 @@ impl Gh {
     /// said them; it never waits on GitHub. ok is false until GitHub has
     /// answered once, and while gh can't (not installed, not on GitHub,
     /// signed out). An answer older than BRANCH_EVERY is asked for again in
-    /// the background.
+    /// the background, or one older than QUIET_EVERY where that will do.
     pub fn by_branch(&self, root: &str) -> (Option<ByBranch>, bool) {
+        self.read(root, "", true)
+    }
+
+    /// read is by_branch for a session on branch, which is active when it
+    /// works or did lately.
+    fn read(&self, root: &str, branch: &str, active: bool) -> (Option<ByBranch>, bool) {
         if root.is_empty() {
             return (None, false);
         }
         let mut repos = lock(&self.inner.branches);
         let r = repos.entry(root.to_string()).or_default();
-        let mut every = BRANCH_EVERY;
-        if !r.err.is_empty() {
-            every *= 10; // no gh, or not on GitHub: that changes seldom
-        }
+        // Yours may be open where you can't push: it came from a fork.
+        let open = || {
+            let by = r.by.as_ref();
+            by.and_then(|by| by.get(branch)).is_some_and(Status::open)
+        };
+        let every = if active && r.err.is_empty() && (!r.read_only || open()) {
+            BRANCH_EVERY
+        } else {
+            QUIET_EVERY
+        };
         if !r.asking && r.at.is_none_or(|at| at.elapsed() >= every) {
             self.ask(root, r);
         }
@@ -94,12 +114,13 @@ impl Gh {
     }
 
     /// for_branch is the pull request GitHub has for branch in root, as
-    /// last said.
-    pub fn for_branch(&self, root: &str, branch: &str) -> Option<Status> {
+    /// last said. active is whether what reads it works or did lately: it's
+    /// asked again each BRANCH_EVERY then, else each QUIET_EVERY.
+    pub fn for_branch(&self, root: &str, branch: &str, active: bool) -> Option<Status> {
         if branch.is_empty() {
             return None;
         }
-        let (by, _) = self.by_branch(root);
+        let (by, _) = self.read(root, branch, active);
         by?.get(branch).cloned()
     }
 
@@ -148,7 +169,15 @@ impl Gh {
             // down instead).
             let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _pass = gh.inner.gate.enter();
-                gh.list_branches(&root).map(Arc::new)
+                let got = gh.list_branches(&root).map(Arc::new);
+                if got.is_ok() {
+                    let read_only = !gh.named(&root).push;
+                    lock(&gh.inner.branches)
+                        .entry(root.clone())
+                        .or_default()
+                        .read_only = read_only;
+                }
+                got
             }))
             .unwrap_or_else(|_| Err(Error::Gh("gh panicked".into())));
             gh.keep(&root, got);
@@ -156,7 +185,7 @@ impl Gh {
     }
 
     /// keep takes in GitHub's answer for root. One that failed keeps what it
-    /// said before, and is asked again after BRANCH_EVERY like any other.
+    /// said before, and is asked again after QUIET_EVERY.
     fn keep(&self, root: &str, got: Result<ByBranch, Error>) {
         {
             let mut repos = lock(&self.inner.branches);
@@ -194,6 +223,23 @@ impl Gh {
             )
             .map_err(gh_err)?;
         parse_branches(&out)
+    }
+}
+
+#[cfg(test)]
+impl Gh {
+    /// Makes root's last answer older by d.
+    pub(crate) fn make_older(&self, root: &str, d: Duration) {
+        if let Some(r) = lock(&self.inner.branches).get_mut(root) {
+            r.at = r.at.and_then(|at| at.checked_sub(d));
+        }
+    }
+
+    /// Whether root is being asked about now.
+    pub(crate) fn asking(&self, root: &str) -> bool {
+        lock(&self.inner.branches)
+            .get(root)
+            .is_some_and(|r| r.asking)
     }
 }
 

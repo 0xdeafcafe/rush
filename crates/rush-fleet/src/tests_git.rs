@@ -648,7 +648,7 @@ fn pr_matched_by_branch() {
         prs: vec![linked(3, "OPEN", "")],
         ..Agent::default()
     };
-    find_pr(&mut a, Some(&gh));
+    find_pr(&mut a, Some(&gh), 0);
     let p = a.pr.as_ref().unwrap();
     assert!(p.number == 7 && p.review == "approved" && a.prs.len() == 1 && a.prs[0].number == 7);
     // No workspace, but in a linked worktree: its branch.
@@ -658,7 +658,7 @@ fn pr_matched_by_branch() {
         branch: "rush/abc".into(),
         ..Agent::default()
     };
-    find_pr(&mut b, Some(&gh));
+    find_pr(&mut b, Some(&gh), 0);
     assert_eq!(b.pr.as_ref().map(|p| p.number), Some(7));
     // In the main checkout its branch is everyone's: its agent's link
     // stands.
@@ -669,7 +669,7 @@ fn pr_matched_by_branch() {
         prs: vec![linked(3, "MERGED", "APPROVED")],
         ..Agent::default()
     };
-    find_pr(&mut c, Some(&gh));
+    find_pr(&mut c, Some(&gh), 0);
     let p = c.pr.as_ref().unwrap();
     assert!(
         p.number == 3 && p.state == "merged" && p.review == "approved",
