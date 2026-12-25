@@ -287,8 +287,8 @@ impl Model {
     pub fn set_fleet(&mut self, f: Fleet) {
         self.now = self.clock.unwrap_or_else(now);
         self.agents = f.agents;
-        self.ext.calls.hosted_snap()(self);
         self.roots = f.roots;
+        self.ext.calls.hosted_snap()(self);
         self.accounts = f.accounts;
         // Forget agents that are gone.
         let keys: HashSet<&str> = self.agents.iter().map(|a| a.key.as_str()).collect();
