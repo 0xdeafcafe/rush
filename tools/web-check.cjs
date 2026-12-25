@@ -1,242 +1,316 @@
-// Run with playwright-core on NODE_PATH and Chrome installed. Only the
-// embedded files and fixtures are served. No host or credentials needed.
+// The web app's checks, in a real Chrome against fixtures: only the
+// embedded files are served, no host or credentials needed. Each check has
+// a page of its own, and they run at once.
+//   NODE_PATH=<where playwright-core is> node tools/web-check.cjs [name…]
+// With RUSH_KEEP set, screenshots are left there.
 const {chromium} = require('playwright-core');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const web = path.join(__dirname, '../crates/rush-remote/web');
-const sessions = [
-  {id:'first', name:'Index the library', kind:'codex', model:'gpt-astra', state:'working', cwd:'/src/reader', detail:'Reading files'},
-  {id:'child', name:'Check imports', kind:'glm-pi', model:'glm-5.3', state:'blocked', needs:'approval', meta:{spawnedBy:'first'}},
-  {id:'other', name:'Review layout', kind:'kimi', model:'kimi-code/k3', state:'idle', cwd:'/src/layout'},
+const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const ago = m => new Date(Date.now() - m * 6e4).toISOString();
+const row = (id, o = {}) => ({id, sessionId: 's-' + id, name: id, cwd: '/Users/x/src/reader', kind: 'claude', model: 'claude-opus-5-6', state: 'idle', updatedAt: ago(5), alive: true, ...o});
+const desk = [
+  row('first', {name: 'Index the library', state: 'working', detail: 'Reading files'}),
+  row('child', {name: 'Check imports', state: 'blocked', needs: 'approval', parent: 'first'}),
+  row('busy', {name: 'Trace callers', state: 'working', parent: 'first'}),
+  row('other', {name: 'Review layout', kind: 'kimi', updatedAt: ago(90)}),
+  row('old', {name: 'Last week', alive: false, updatedAt: ago(9000)}),
 ];
+const lab = [row('far', {name: 'Nightly build', state: 'blocked', needs: 'a decision'}), row('quiet', {name: 'Server tidy'})];
+const PHONE = {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true}, WIDE = {viewport: {width: 1440, height: 900}};
+const call = (ID, Kind, Input = {}, Name = 'Tool') => ({t: 'message', e: {ID: 'm' + ID, Role: 'assistant', Parts: [{Kind: 2, Call: {ID, Kind, Name, Input}}]}});
+const out = (CallID, o = {}) => ({t: 'message', e: {ID: 'o' + CallID, Role: 'user', Parts: [{Kind: 3, Output: {CallID, Text: 'ok', ...o}}]}});
+const says = (Text, ID = Text) => ({t: 'message', e: {ID, Role: 'assistant', Parts: [{Kind: 0, Text}]}});
+const info = (o = {}) => ({t: 'info', e: {id: 'first', name: 'Index the library', kind: 'claude', state: 'working', cwd: '/Users/x/src/reader', model: 'claude-opus-5-6', ...o}});
 
-async function check(browser) {
-  const page = await browser.newPage({serviceWorkers:'block', viewport:{width:1280, height:780}});
+async function open(browser, opts, at = '', over = {}) {
+  const ctx = await browser.newContext({serviceWorkers: 'block', colorScheme: 'dark', ...opts}), page = await ctx.newPage();
   page.setDefaultTimeout(5000);
-  const errors = [], posts = [];
-  let kimiReads = 0, pages = [];
-  page.on('pageerror', e => { errors.push(e); console.error(e); });
-  let release;
-  const delayed = new Promise(resolve => { release = resolve; });
+  const x = {page, posts: [], errors: []};
+  page.on('pageerror', e => x.errors.push(e));
   await page.route('**/*', async route => {
-    const req = route.request(), url = new URL(req.url());
-    const p = url.pathname;
+    const req = route.request(), url = new URL(req.url()), p = url.pathname, send = (json, status = 200) => route.fulfill({json, status});
     if (url.host !== 'rush.test') return route.abort();
-    if (['/', '/app.js', '/app.css', '/icon.svg'].includes(p)) {
-      return route.fulfill({path:path.join(web, p === '/' ? 'index.html' : p), headers:{
-        'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-      }});
-    }
-    const send = json => route.fulfill({json});
-    if (p === '/api/machines') return send([{name:'desk',self:true},{name:'lab'}]);
-    if (p === '/api/others') return send([{sessionId:'past',name:'Past session',agent:'kimi'}]);
-    if (p === '/api/agents') return send([{kind:'codex',name:'Codex'}, {kind:'kimi',name:'Kimi'}, {kind:'glm-pi',name:'GLM in Pi'}]);
-    if (p === '/api/agents/codex/choices') {
-      await delayed;
-      return send({models:[{id:'gpt-astra'}], efforts:['medium']});
-    }
-    if (p === '/api/agents/kimi/choices') {
-      kimiReads++;
-      return send({models:[{id:'kimi-code/k3',note:'K3',context:262144}], efforts:['low','max']});
-    }
-    if (p === '/api/agents/glm-pi/choices') return send({models:[{id:'glm-5.3'}], efforts:[]});
-    if (p === '/api/sessions' && req.method() === 'POST') { posts.push(req.postDataJSON()); return send({id:'first'}); }
-    if (p === '/api/sessions') return send(sessions);
-    if (p === '/api/sessions/first/events/before') {
-      pages.push(url.searchParams.get('cursor'));
-      return send({events:[{t:'sent',e:{Text:'Older prompt'}}],more:false});
-    }
-    if (p === '/api/sessions/first/subagents') return send({subagents:[
-      {id:'native', description:'Trace the issue', model:'gpt-test', activity:'Reading code'},
-      {id:'host-child', hosted:'child', description:'Check imports', model:'glm-5.3', state:'blocked'}
-    ]});
-    if (p === '/api/sessions/first/subagents/native/events') return send({events:[
-      {t:'message', e:{Role:'assistant',Parts:[{Kind:0,Text:'**Found the cause**'}]}}
-    ]});
-    if (p === '/m/lab/api/sessions') return send([{...sessions[0], name:'Remote job'}]);
-    if (p === '/api/feed') return send({on:false});
-    return route.fulfill({status:404});
+    if (['/', '/core.js', '/lists.js', '/session.js', '/app.js', '/app.css', '/icon.svg'].includes(p)) return route.fulfill({path: path.join(web, p === '/' ? 'index.html' : p), headers: {'Content-Security-Policy': CSP}});
+    if (req.method() === 'POST') x.posts.push({p, ...req.postDataJSON()});
+    for (const [k, f] of Object.entries(over)) if (p.endsWith(k)) return f(route, send, req);
+    if (p === '/api/machines') return send([{name: 'desk', self: true}, {name: 'lab'}]);
+    if (p.endsWith('/op')) return route.fulfill({status: 202});
+    if (p.endsWith('/others')) return send([{sessionId: 'past', name: 'Past session', agent: 'kimi'}]);
+    if (p.endsWith('/agents')) return send([{kind: 'claude', name: 'Claude', default: true}, {kind: 'kimi', name: 'Kimi'}]);
+    if (p.endsWith('/agents/claude/choices')) return send({models: [{id: 'opus', name: 'Opus 5.6'}, {id: 'opus[1m]', name: 'Opus 5.6'}, {id: 'sonnet', name: 'Sonnet 5.6'}], efforts: ['low', 'high'], modes: [{id: 'default', note: 'asks'}, {id: 'bypassPermissions', note: 'never asks'}], defaults: {model: 'opus', effort: 'high'}});
+    if (p.endsWith('/choices')) return send({models: [], efforts: [], modes: [], defaults: {}});
+    if (p.endsWith('/sessions') && req.method() === 'POST') return send({id: 'first'});
+    if (p.endsWith('/events/before')) return send({events: [], more: false});
+    if (p.endsWith('/subagents')) return send({subagents: [{id: 'n1', description: 'Trace the issue', activity: 'Found it', modified: ago(4)}, {id: 'h1', hosted: 'busy', description: 'Trace callers'}, {id: 'h2', hosted: 'gone', description: 'Long over', state: 'working'}]});
+    if (p.endsWith('/git')) { const a = req.postDataJSON().args; return send({out: Buffer.from(a[0] === 'ls-files' ? 'notes.md\n' : a.includes('--numstat') ? '3\t1\tsrc/page.rs\n' : 'diff --git a/src/page.rs b/src/page.rs\nindex 1..2 100644\n--- a/src/page.rs\n+++ b/src/page.rs\n@@ -1,2 +1,4 @@\n keep\n-old line\n+new line\n+another\n+third\n').toString('base64')}); }
+    if (p.endsWith('/feed')) return send({on: false});
+    return send({error: 'no fixture'}, 404);
   });
-  await page.addInitScript(data => {
+  await page.addInitScript(([d, l]) => {
     window.streams = [];
     window.EventSource = class {
       constructor(url) {
-        this.url = url;
-        streams.push(this);
-        if (url.endsWith('/stream')) queueMicrotask(() => this.emit({sessions:data}));
+        this.url = url; this.readyState = 1; streams.push(this);
+        if (url.includes('rows=1')) queueMicrotask(() => { if (!window.holdLab || !url.includes('/m/lab')) this.emit({rows: url.includes('/m/lab') ? l : d}); });
       }
-      close() { this.closed = true; }
-      emit(value) { this.onmessage({data:JSON.stringify(value)}); }
+      close() { this.closed = true; this.readyState = 2; }
+      emit(v, id) { this.onmessage?.({data: JSON.stringify(v), lastEventId: id || ''}); }
     };
-  }, sessions);
-  const shot = async name => {
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    if (process.env.RUSH_KEEP) await page.screenshot({path:path.join(process.env.RUSH_KEEP, name+'.png')});
-  };
-  await page.goto('https://rush.test/');
-  await page.waitForSelector('#list .row-run');
-  await shot('sessions');
-  const mutations = await page.evaluate(data => {
-    const obs = new MutationObserver(() => {});
-    obs.observe(document.querySelector('#list'), {subtree:true, attributes:true, childList:true});
-    streams.at(-1).emit({sessions:data});
-    return obs.takeRecords().length;
-  }, sessions);
-  assert.equal(mutations, 0);
-  await page.click('[data-group=working]');
-  assert.equal(await page.locator('#list .row').count(), 1);
-  await page.evaluate(data => streams.at(-1).emit({sessions:data}), sessions);
-  assert.equal(await page.getAttribute('[data-group=working]', 'aria-expanded'), 'false');
-  await page.keyboard.press('/');
-  assert.equal(await page.evaluate(() => document.activeElement.type), 'search');
-  await page.keyboard.type('GLM imports');
-  assert.deepEqual(await page.locator('#list .row b').allTextContents(), ['Check imports']);
-  await page.selectOption('.session-filter select', 'idle');
-  assert.match(await page.innerText('#list'), /No matching/);
-  await page.click('.session-filter button');
-  assert.equal(await page.locator('#list .row').count(), 3);
-  await page.fill('.session-filter input', 'Past session');
-  await page.waitForSelector('#othlist .row');
-  assert.equal(await page.isVisible('#list [role=status]'), false);
-  await page.click('#new');
-  await page.waitForSelector('#ag option[value=kimi]', {state:'attached'});
-  await page.selectOption('#ag', 'codex');
-  await page.selectOption('#ag', 'kimi');
-  await page.waitForSelector('#effort');
-  const done = page.waitForResponse('**/agents/codex/choices');
-  release();
-  await (await done).finished();
-  await page.selectOption('#effort', 'max');
-  await page.fill('#model', 'kimi-code/k3');
-  assert.match(await page.innerText('#modelNote'), /K3/);
-  await page.selectOption('#ag', 'glm-pi');
-  await page.waitForSelector('#models option[value="glm-5.3"]', {state:'attached'});
-  assert.equal(await page.inputValue('#model'), '');
-  assert.equal(await page.isVisible('#effort'), false);
-  await page.selectOption('#ag', 'kimi');
-  await page.waitForSelector('#effort');
-  assert.equal(kimiReads, 1);
-  await page.fill('#cwd','/src/reader');
-  await page.fill('#model','kimi-code/k3');
-  await page.selectOption('#effort','max');
-  await page.fill('#pr','Summarize the test results.');
-  await page.setViewportSize({width:375,height:740});
-  await shot('new-mobile');
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await page.click('#mk');
-  await page.waitForSelector('#log', {state:'attached'});
-  assert.deepEqual(posts,[{cwd:'/src/reader',agent:'kimi',model:'kimi-code/k3',effort:'max',prompt:'Summarize the test results.'}]);
-  const writes = await page.evaluate(async () => {
-    const es = streams.at(-1);
-    let writes = 0;
-    new MutationObserver(records => {
-      writes += records.filter(x => x.target.className === 'say').length;
-    }).observe(document.querySelector('#log'),{subtree:true, childList:true});
-    for (let i=0; i<300; i++) es.emit({t:'delta',e:{Kind:0,Text:'word '}});
-    await new Promise(requestAnimationFrame);
-    return writes;
-  });
-  assert.equal(writes, 1);
-  assert.equal((await page.innerText('.say')).split(' ').length, 300);
-  await page.evaluate(() => {
-    const es = streams.at(-1);
-    es.emit({t:'delta',e:{Kind:0,Text:'discard'}});
-    es.emit({t:'message',e:{Role:'assistant',Parts:[{Kind:0,Text:'**Final**'}]}});
-  });
-  await page.waitForSelector('.say b');
-  assert.equal(await page.innerText('.say'), 'Final');
-  await page.evaluate(() => {
-    const es = streams.at(-1);
-    es.emit({t:'reset',e:{replay:true}});
-    es.emit({t:'message',e:{Role:'assistant',Parts:[{Kind:0,Text:'Kept'}]}});
-  });
-  assert.equal(await page.isVisible('#log'), false);
-  await page.evaluate(() => {
-    const es = streams.at(-1);
-    es.emit({t:'ready'});
-    window.kept = document.querySelector('.say');
-    es.emit({t:'delta',e:{Kind:0,Text:'Partial'}});
-    es.emit({t:'resume'});
-    es.emit({t:'delta',e:{Kind:0,Text:'Partial reply'}});
-    es.emit({t:'ready'});
-  });
-  await page.getByText('Partial reply', {exact:true}).waitFor();
-  assert(await page.evaluate(() => kept === document.querySelector('.say')));
-  assert.deepEqual(await page.locator('#log .say').allTextContents(), ['Kept','Partial reply']);
-  await page.evaluate(() => {
-    const old = streams.at(-1);
-    old.emit({t:'restart'});
-    const es = streams.at(-1);
-    if (!old.closed || es === old || !es.url.endsWith('?resume=1&tail=1')) throw Error('stale stream');
-    es.emit({t:'reset',e:{replay:true}});
-    old.emit({t:'delta',e:{Kind:0,Text:'stale'}});
-    es.emit({t:'message',e:{Role:'assistant',Parts:[{Kind:0,Text:'Rewritten'}]}});
-    es.emit({t:'ready'});
-  });
-  assert.equal(await page.innerText('#log'), 'Rewritten');
-  await page.evaluate(() => {
-    const es = streams.at(-1);
-    es.emit({t:'reset',e:{replay:true}});
-    es.emit({t:'cut',e:{cursor:'replay-first'}});
-    for (let n = 420; n < 500; n++)
-      es.emit({t:'message',e:{Role:'assistant',Parts:[{Kind:0,Text:'Line '+n}]}});
-    es.emit({t:'ready'});
-  });
-  await page.waitForFunction(() => scrollY > 0 && innerHeight + scrollY >= document.body.scrollHeight - 2);
-  assert.deepEqual(pages, []);
-  await page.evaluate(() => scrollTo(0,0));
-  await page.getByText('Older prompt',{exact:true}).waitFor();
-  assert.deepEqual(pages, ['replay-first']);
-  assert.equal(await page.locator('#log .say').count(), 80);
-  await page.fill('#txt', 'draft');
-  await page.click('#tabs [data-t=agents]');
-  await page.waitForSelector('[data-sub=native]');
-  await page.evaluate(() => {
-    const es = streams.at(-1);
-    es.emit({t:'task_started', e:{Kind:1,ID:'native',CallID:'spawn',Label:'Trace the issue'}});
-    es.emit({t:'task_started', e:{Kind:1,ID:'early',Label:'Before first write'}});
-  });
-  await page.waitForSelector('[data-sub=early]:disabled');
-  assert.equal(await page.locator('#tabpane .row').count(), 3);
-  assert.match(await page.innerText('[data-sub=native]'), /running/);
-  await shot('agents-mobile');
-  await page.evaluate(() => streams.at(-1).emit({t:'task_done',e:{ID:'native',Status:'completed'}}));
-  await page.waitForSelector('[data-sub=native] .st-idle');
-  await page.click('[data-sub=native]');
-  assert.equal(await page.innerText('#sublog b'), 'Found the cause');
-  await page.keyboard.press('Escape');
-  await page.click('#tabs [data-t=shells]');
-  await page.waitForSelector('#tabs [data-t=shells].tab-on');
-  assert.doesNotMatch(await page.innerText('#tabpane'), /Before first write/);
-  await page.click('#tabs [data-t=c]');
-  await page.waitForSelector('#txt');
-  assert.equal(await page.inputValue('#txt'), 'draft');
-  await page.click('#tabs [data-t=agents]');
-  await page.click('[data-sub=host-child]');
-  await page.waitForFunction(() => streams.at(-1).url.includes('/sessions/child/events'));
-  await page.setViewportSize({width:1280,height:780});
-  await page.waitForSelector('#sidelist .row');
-  await page.evaluate(() => { location.hash = '#/s/lab/first'; });
-  await page.waitForFunction(() => streams.at(-1).url.startsWith('/m/lab/api/sessions/first/events'));
-  await page.click('#back');
-  await page.waitForSelector('#list .row');
-  assert.deepEqual(await page.evaluate(() => streams.filter(s => !s.closed).map(s => s.url)), ['/m/lab/api/sessions/stream']);
-  await page.setViewportSize({width:375,height:740});
-  await shot('sessions-mobile');
-  for (const width of [320, 375, 430]) {
-    await page.setViewportSize({width,height:740});
-    assert(await page.evaluate(() => document.querySelector('#new').getBoundingClientRect().right <= innerWidth &&
-      document.documentElement.scrollWidth <= innerWidth));
-  }
-  await page.click('#fleet');
-  await page.waitForSelector('#fsess .row');
-  await page.fill('.session-filter input','lab');
-  assert.deepEqual(await page.locator('#fsess .row b').allTextContents(), ['Remote job']);
-  assert.deepEqual(errors, []);
-  console.log('Passed: filters, provider choices, start, streaming, reconnect, agents, navigation, fleet.');
-  console.log('Identical snapshot: %d row mutations. 300 deltas: %d markdown write.', mutations, writes);
+    window.rowsOf = lab => streams.findLast(s => !s.closed && s.url.includes('rows=1') && s.url.includes('/m/lab') === lab);
+    window.talk = (...es) => { const s = streams.findLast(s => !s.closed && s.url.includes('/events')); es.forEach(e => s.emit(e)); };
+    window.frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  }, [desk, lab]);
+  x.talk = async (...es) => { await page.evaluate(async es => { talk(...es); await frames(); }, es); };
+  x.start = (...es) => x.talk({t: 'reset', e: {replay: true}}, ...es, {t: 'ready'}, info());
+  x.shot = async name => { if (process.env.RUSH_KEEP) { await page.evaluate(() => frames()); await page.screenshot({path: path.join(process.env.RUSH_KEEP, 'web-' + name + '.png')}); } };
+  x.fits = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'wider than the screen');
+  x.focused = () => page.evaluate(() => document.activeElement.id);
+  await page.goto('https://rush.test/' + at);
+  return x;
 }
+const names = (page, sel = '#list .row:not(.row-more) b') => page.locator(sel).allTextContents();
+const FIRST = '#/s/desk/first';
+
+const checks = {
+  async list(b) {
+    const x = await open(b, WIDE), {page} = x;
+    await page.waitForFunction(() => document.querySelectorAll('#list .row').length > 5);
+    // both machines in one list; a run that waits on you is with what needs you
+    assert.deepEqual(await names(page), ['Check imports', 'Nightly build', 'Index the library', 'Trace callers', 'Server tidy', 'Review layout']);
+    assert.match(await page.innerText('#sub'), /2 need you/);
+    assert.match(await page.innerText('#list .row >> nth=0'), /in Index the library/);
+    await x.shot('home-wide');
+    assert.equal(await page.evaluate(async () => { const o = new MutationObserver(() => {}); o.observe(document.querySelector('#list'), {subtree: true, attributes: true, childList: true}); rowsOf(false).emit({}); await frames(); return o.takeRecords().length; }), 0);
+    // a finished run goes, and nothing else changes
+    await page.evaluate(async () => { rowsOf(false).emit({changed: [], gone: ['busy']}); await frames(); });
+    assert(!(await names(page)).includes('Trace callers'));
+    await page.click('[data-group=past]');
+    assert((await names(page)).includes('Last week'));
+    // narrowed to a machine, the count is what's shown
+    await page.click('[data-mach=lab]');
+    assert.deepEqual(await names(page), ['Nightly build', 'Server tidy']);
+    assert.match(await page.innerText('#sub'), /1 needs you/);
+    await page.click('[data-mach=""]');
+    await page.keyboard.press('/');
+    await page.keyboard.type('imports');
+    assert.deepEqual(await names(page), ['Check imports']);
+    await page.keyboard.press('Escape');
+    // a machine that goes quiet says so and keeps its rows
+    await page.evaluate(async () => { const s = rowsOf(true); window.holdLab = true; s.onerror(); await frames(); });
+    assert.match(await page.innerText('#trouble'), /lab/);
+    assert((await names(page)).includes('Nightly build'));
+    return x;
+  },
+  async sidebar(b) {
+    const x = await open(b, WIDE, FIRST), {page} = x;
+    for (let i = 0; i < 3; i++) { await page.evaluate(() => { location.hash = '#/'; }); await page.waitForSelector('#list .row'); await page.evaluate(h => { location.hash = h; }, FIRST); await page.waitForSelector('#sidelist .row-cur'); }
+    await page.click('#sidelist [data-group=past]');
+    assert((await names(page, '#sidelist .row b')).includes('Last week'), 'one press, one fold');
+    await page.click('#sidelist .row:has-text("Nightly build")');
+    await page.waitForFunction(() => location.hash === '#/s/lab/far');
+    return x;
+  },
+  async taps(b) {
+    const x = await open(b, PHONE), {page} = x;
+    // the moment it's drawn
+    await page.waitForSelector('#list .row');
+    await x.fits(); await x.shot('home-phone');
+    const r = page.locator('#list .row', {hasText: 'Review layout'}), at = await r.boundingBox();
+    // one that starts to work while you press another moves nothing under it
+    await page.evaluate(() => { const l = document.querySelector('#list'); l.querySelector('.row').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerType: 'touch'})); });
+    await page.evaluate(async d => { rowsOf(false).emit({changed: [d]}); await frames(); }, row('new', {name: 'Brand new', state: 'blocked', needs: 'approval'}));
+    assert.deepEqual(await r.boundingBox(), at);
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', {pointerType: 'touch'})));
+    await page.waitForFunction(() => document.querySelector('#list').textContent.includes('Brand new'));
+    await r.tap();
+    await page.waitForFunction(() => location.hash === '#/s/desk/other');
+    return x;
+  },
+  async typing(b) {
+    const x = await open(b, WIDE, FIRST), {page} = x;
+    await x.start(says('Ready.'));
+    assert.equal(await x.focused(), 'txt', 'ready to type');
+    await page.keyboard.type('one'); await page.keyboard.press('Shift+Enter'); await page.keyboard.type('two'); await page.keyboard.press('Meta+Enter'); await page.keyboard.type('three');
+    assert.equal(await page.inputValue('#txt'), 'one\ntwo\nthree');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#txt').value === '');
+    assert.deepEqual(x.posts.filter(p => p.op === 'send').map(p => p.text), ['one\ntwo\nthree']);
+    // an input method's Enter picks a word, and sends nothing
+    await page.keyboard.type('half');
+    await page.evaluate(() => document.querySelector('#txt').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', isComposing: true, bubbles: true, cancelable: true})));
+    assert.equal(await page.inputValue('#txt'), 'half');
+    // wherever you clicked, typing is for the box
+    await page.click('.say'); await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.type(' done');
+    assert.equal(await page.inputValue('#txt'), 'half done');
+    await page.evaluate(() => { document.activeElement.blur(); const d = new DataTransfer(); d.setData('text/plain', ' and said'); document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); });
+    assert.equal(await page.inputValue('#txt'), 'half done and said');
+    // kept while you look elsewhere
+    await page.evaluate(() => { location.hash = '#/s/desk/other'; }); await page.waitForFunction(() => document.querySelector('#txt').value === '');
+    await page.evaluate(h => { location.hash = h; }, FIRST); await page.waitForFunction(() => document.querySelector('#txt').value === 'half done and said');
+    return x;
+  },
+  async refused(b) {
+    let answer = 409;
+    const x = await open(b, WIDE, FIRST, {'/op': (r, send) => answer === 0 ? r.abort() : send({error: 'it is over'}, answer)}), {page} = x;
+    await x.start();
+    await page.keyboard.type('first try'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#txt').value === 'first try');
+    assert.equal(await page.locator('.waits').count(), 0);
+    // no answer isn't a no: it's said, and never put back to be sent twice
+    answer = 0;
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.waits [data-o=back]');
+    assert.equal(await page.inputValue('#txt'), '');
+    await x.talk({t: 'sent', e: {Text: 'first try'}});
+    assert.equal(await page.locator('.waits').count(), 0, 'it had arrived');
+    return x;
+  },
+  async phone(b) {
+    const x = await open(b, PHONE, FIRST), {page} = x;
+    await x.start({t: 'sent', e: {Text: 'Fix the duplicate entries.'}}, ...Array.from({length: 30}, (_, i) => says('Line ' + i)),
+      ...['a', 'b', 'c'].flatMap(i => [call(i, 2, {Path: `/src/${i}.rs`}), out(i)]), call('g', 7, {Pattern: 'cursor'}), out('g'),
+      call('bad', 1, {Command: 'cargo test'}), out('bad', {IsError: true, Exit: 101, Text: 'x'.repeat(4000) + 'the end'}), call('d', 2, {Path: '/src/d.rs'}), out('d'),
+      call('e', 3, {Path: '/src/page.rs', Edits: [{Old: 'same\nold', New: 'same\nnew\nmore'}]}), out('e'),
+      ...Array.from({length: 24}, (_, i) => ({t: 'exchange', e: {ID: 'x' + i, Direction: 'received', Phase: 'result', Text: 'Result ' + i, Sender: {SessionID: 's' + i % 4, Name: 'agent ' + i % 4}}})),
+      says('The cursor reused page one.'), {t: 'plan', e: {Todos: [{Label: 'Read', Status: 'completed'}, {Label: 'Update reader', Status: 'in_progress'}]}});
+    const lines = await page.locator('#log > .steps > summary .what, #log > .step > summary .what').allTextContents();
+    assert.deepEqual(lines, ['3 reads, 1 search', 'cargo test', 'd.rs /src', 'page.rs /src', '24 results from 4 agents']);
+    assert.equal(await page.innerText('#log > [data-kind=edit] .more'), '+2 −1');
+    await page.locator('#log > [data-err] > summary').click();
+    assert.match(await page.innerText('#log > [data-err] .out'), /the end$/);
+    assert.deepEqual(await page.locator('.tab:visible').allInnerTexts().then(l => l.map(t => t.trim().split(/\s/)[0])), ['Chat', 'Changes', 'More']);
+    assert.notEqual(await x.focused(), 'txt', 'no keyboard till you tap');
+    await page.waitForFunction(() => /2 files/.test(document.querySelector('#now').textContent));
+    assert.match(await page.innerText('#now'), /1\/2 Update reader/);
+    await x.fits(); await x.shot('chat-phone');
+    for (const t of ['#dock .key:visible', '.tab:visible']) for (const k of await page.locator(t).all()) assert((await k.boundingBox()).height >= 43.5, 'big enough to tap');
+    // the phone's own return key
+    await page.tap('#txt'); await page.keyboard.type('go on'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#txt').value === '');
+    assert.equal(x.posts.filter(p => p.op === 'send').at(-1).text, 'go on');
+    await page.keyboard.type('a'); await page.tap('#nl'); await page.keyboard.type('b');
+    assert.equal(await page.inputValue('#txt'), 'a\nb');
+    await page.tap('[data-t=changes]'); await page.waitForSelector('#tabpane .dl.add');
+    assert.match(await page.innerText('#tabpane'), /page\.rs[\s\S]*\+3 −1[\s\S]*notes\.md/);
+    await x.shot('changes-phone'); await x.fits();
+    await page.tap('[data-t=more]'); await page.waitForSelector('#tabpane .menu-row'); await x.shot('more-phone');
+    await page.tap('#tabpane .menu-row >> nth=0'); await page.waitForSelector('[data-over]');
+    assert.deepEqual(await names(page, '#tabpane .row b'), ['Trace callers'], 'the finished are folded');
+    return x;
+  },
+  async asks(b) {
+    const x = await open(b, PHONE, FIRST), {page} = x;
+    const blocked = info({state: 'blocked', needs: 'approval'});
+    await x.talk({t: 'reset', e: {replay: true}}, says('I can push it now.'), {t: 'approval', e: {ID: 'ap', Call: {ID: 'c1', Kind: 1, Name: 'Bash', Input: {Command: 'git push origin main'}}}}, {t: 'ready'}, blocked);
+    await page.tap('[data-t=changes]');
+    assert(await page.isVisible('.ask'), 'on every tab');
+    await page.tap('[data-t=c]'); await x.shot('approval-phone');
+    await page.tap('[data-k=al]'); await page.waitForSelector('#cancel');
+    assert.equal(await x.focused(), 'cancel');
+    await page.tap('#cancel');
+    assert.equal(x.posts.filter(p => p.op === 'allow').length, 0);
+    await page.tap('[data-k=a]'); await page.waitForSelector('.ask', {state: 'detached'});
+    assert.deepEqual(x.posts.filter(p => p.op === 'allow').map(p => [p.id, p.always]), [['ap', false]]);
+    await x.talk({t: 'question', e: {ID: 'q', Title: 'Pick', Asks: [{Text: 'Which?', Options: [{Label: 'A', Description: 'the first'}, {Label: 'B'}]}, {Text: 'Any of?', Multi: true, Options: [{Label: 'C'}, {Label: 'D'}, {Label: 'E'}]}]}});
+    await page.tap('.ask [data-k=ok]');
+    assert.equal(await page.locator('.miss:not(:empty)').count(), 2, 'says what is missing');
+    await page.locator('.opt', {hasText: 'B'}).tap(); await page.locator('.opt', {hasText: 'C'}).tap(); await page.locator('.opt', {hasText: 'D'}).tap(); await page.locator('.opt', {hasText: 'C'}).tap();
+    await x.shot('question-phone');
+    // a reconnect tells of it again, and what you'd picked stays
+    await x.talk({t: 'reset', e: {replay: true}}, {t: 'question', e: {ID: 'q', Title: 'Pick', Asks: []}}, {t: 'ready'}, blocked);
+    await page.tap('.ask [data-k=ok]'); await page.waitForSelector('.ask', {state: 'detached'});
+    assert.deepEqual(x.posts.filter(p => p.op === 'allow').at(-1).input.answers, {'Which?': 'B', 'Any of?': 'D'});
+    return x;
+  },
+  async stream(b) {
+    const x = await open(b, WIDE, FIRST), {page} = x;
+    const many = Array.from({length: 60}, (_, i) => says(`Reply ${i}\n\n  ## An indented heading\n| not a table\n- item`, 'r' + i));
+    await x.start(...many);
+    const end = () => page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+    assert(await end() < 2, 'opens at its end');
+    await x.talk(...Array.from({length: 300}, () => ({t: 'delta', e: {Kind: 0, Text: 'word '}})));
+    assert(await end() < 2, 'keeps to its end');
+    await page.mouse.move(700, 300); await page.mouse.wheel(0, -60);
+    await page.waitForSelector('#jump:not(.hidden)');
+    const y = await page.evaluate(() => scrollY);
+    await x.talk(...Array.from({length: 300}, () => ({t: 'delta', e: {Kind: 0, Text: 'word '}})));
+    assert.equal(await page.evaluate(() => scrollY), y, 'stays where you scrolled');
+    // a reconnect partway through a reply doesn't take away what's there
+    await x.talk({t: 'resume'}); assert.match(await page.locator('.say').last().innerText(), /word word/);
+    await x.talk({t: 'delta', e: {Kind: 0, Text: 'whole again'}}, {t: 'ready'});
+    assert.equal(await page.locator('.say').last().innerText(), 'whole again');
+    // what it was reading shrank: it may be at the end already
+    if (await page.isVisible('#jump')) await page.click('#jump'); await page.evaluate(() => frames()); assert(await end() < 2);
+    await x.talk({t: 'message', e: {ID: 'fin', Role: 'assistant', Parts: [{Kind: 0, Text: 'whole again.'}]}}, call('w', 1, {Command: 'cargo test --all'}), {t: 'task_started', e: {ID: 't1', Kind: 1, Label: 'helper'}});
+    await page.waitForFunction(() => /1 running/.test(document.querySelector('#now').textContent));
+    await x.shot('chat-wide'); await x.fits();
+    return x;
+  },
+  async history(b) {
+    const page1 = Array.from({length: 40}, (_, i) => says('Old ' + i, 'old' + i)).concat([call('p', 2, {Path: '/src/p.rs'})]);
+    const x = await open(b, WIDE, FIRST, {'/events/before': (r, send) => send({events: page1, more: false})}), {page} = x;
+    await x.talk({t: 'reset', e: {replay: true}}, {t: 'cut', e: {cursor: 'replay-z'}}, out('p'), call('q', 2, {Path: '/src/q.rs'}), out('q'), ...Array.from({length: 40}, (_, i) => says('New ' + i, 'new' + i)), {t: 'ready'});
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.waitForFunction(() => document.querySelector('#log').textContent.includes('Old 0'));
+    // a run across the seam is one, its first half's output not lost
+    assert.equal(await page.innerText('#log > .steps .what >> nth=0'), '2 reads');
+    assert.equal(await page.locator('#log .run-body .ok').count(), 2);
+    assert(await page.evaluate(() => scrollY) > 300, 'what you were reading stayed');
+    return x;
+  },
+  async fresh(b) {
+    let hold = null;
+    const x = await open(b, PHONE, '#/new', {'/m/lab/api/agents': (r, send) => { hold = () => send([{kind: 'kimi', name: 'Kimi', default: true}]); }}), {page} = x;
+    await page.waitForFunction(() => /Opus 5\.6/.test(document.querySelector('#how').textContent));
+    await page.fill('#cwd', '/src/reader'); await page.fill('#pr', 'Desk work');
+    await page.tap('#how'); await page.tap('#model'); await page.waitForSelector('#mlist [data-i]'); await page.waitForTimeout(350); await x.shot('models-phone');
+    await page.fill('#mq', 'opus'); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#model').textContent === 'Opus 5.6');
+    await page.selectOption('#mode', 'bypassPermissions');
+    await x.fits(); await x.shot('new-phone');
+    // another machine is sent nothing picked for this one
+    await page.selectOption('#mm', 'lab');
+    assert.equal(await page.inputValue('#pr'), '', 'a draft a machine');
+    await page.fill('#cwd', '/srv/app'); await page.fill('#pr', 'Lab work');
+    await page.press('#cwd', 'Enter'); assert.equal(x.posts.length, 0, 'the folder starts nothing');
+    await page.press('#pr', 'Enter');
+    await page.waitForFunction(() => location.hash === '#/s/lab/first');
+    assert.deepEqual(x.posts[0], {p: '/m/lab/api/sessions', cwd: '/srv/app', agent: '', model: '', effort: '', mode: '', prompt: 'Lab work'});
+    await page.evaluate(() => { location.hash = '#/new/desk'; }); await page.waitForFunction(() => document.querySelector('#pr')?.value === 'Desk work');
+    hold?.();
+    return x;
+  },
+  async light(b) {
+    const x = await open(b, {...PHONE, colorScheme: 'light'}, FIRST), {page} = x;
+    await x.start({t: 'sent', e: {Text: 'Fix the duplicate entries.'}}, call('a', 2, {Path: '/src/a.rs'}), out('a'), call('g', 7, {Pattern: 'cursor'}), out('g'), call('bad', 1, {Command: 'cargo test'}), out('bad', {IsError: true, Exit: 101}), call('e', 3, {Path: '/src/page.rs', Edits: [{Old: 'a', New: 'b'}]}), out('e'), says('The cursor **reused** page one. See `page.rs`.'));
+    await x.shot('chat-light');
+    // everything on it is readable: 4.5 to 1, against what it's on
+    const low = await page.evaluate(() => {
+      const rgb = c => (c.match(/[\d.]+/g) || []).map(Number), lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+      const on = e => { for (; e; e = e.parentElement) { const c = rgb(getComputedStyle(e).backgroundColor); if (c.length === 3 || c[3] === 1) return c.slice(0, 3); } return [255, 255, 255]; };
+      return [...document.querySelectorAll('body *')].filter(e => e.offsetParent && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())).map(e => { const a = lum(rgb(getComputedStyle(e).color).slice(0, 3)), b = lum(on(e)); return [e.className || e.tagName, e.textContent.slice(0, 20), +((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toFixed(2)]; }).filter(x => x[2] < 4.5);
+    });
+    assert.deepEqual(low, []);
+    await page.tap('#info'); await page.waitForSelector('[data-set=mode]'); await page.waitForTimeout(350); await x.shot('settings-light');
+    return x;
+  },
+  async gone(b) {
+    const x = await open(b, PHONE, '#/s/laptop/first'), {page} = x;
+    assert.match(await page.innerText('#main'), /no machine called laptop/);
+    assert.equal(await page.evaluate(() => streams.some(s => s.url.includes('/events'))), false, "never another machine's");
+    return x;
+  },
+};
+
 (async () => {
-  const browser = await chromium.launch({channel:'chrome',headless:true});
-  try { await check(browser); } finally { await browser.close(); }
-})().catch(e => { console.error(e); process.exitCode = 1; });
+  const browser = await chromium.launch({channel: 'chrome'}), want = process.argv.slice(2);
+  let bad = 0;
+  await Promise.all(Object.entries(checks).filter(([n]) => !want.length || want.includes(n)).map(async ([n, f]) => {
+    try { const x = await f(browser); assert.deepEqual(x.errors, []); console.log('ok   ' + n); } catch (e) { bad++; console.log(`FAIL ${n}\n${String(e.stack).split('\n').slice(0, 14).join('\n')}`); }
+  }));
+  await browser.close();
+  process.exit(bad ? 1 : 0);
+})();

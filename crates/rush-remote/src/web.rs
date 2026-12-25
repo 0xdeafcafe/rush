@@ -5,9 +5,12 @@
 use crate::http::{Request, Response};
 
 /// Each file, its name and what it holds.
-const FILES: [(&str, &[u8]); 6] = [
+const FILES: [(&str, &[u8]); 9] = [
     ("index.html", include_bytes!("../web/index.html")),
     ("app.css", include_bytes!("../web/app.css")),
+    ("core.js", include_bytes!("../web/core.js")),
+    ("lists.js", include_bytes!("../web/lists.js")),
+    ("session.js", include_bytes!("../web/session.js")),
     ("app.js", include_bytes!("../web/app.js")),
     ("icon.svg", include_bytes!("../web/icon.svg")),
     (
