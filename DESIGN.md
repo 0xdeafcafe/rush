@@ -2943,7 +2943,23 @@ starts its 5 minutes over, and writes about 500 tokens. Neither the
 subagent's conversation nor its parent's gains a line. A fork's tool calls
 are denied, a fork is never forked, and your SubagentStart and
 SubagentStop hooks hear nothing of one (but where a managed plugin takes
-those events first, as Claude Code's own `cc-plugin-sec-default` does). Where it can't it says why in a `ui_log` line.
+those events first, as Claude Code's own `cc-plugin-sec-default` does). Where
+it can't it says why in a `ui_log` line.
+**Changed instruction files.** Claude Code reads CLAUDE.md and all it imports
+once, and again after a compaction of the main conversation. Each agent run
+that begins after that is told of every file that differs from what its
+transcript says, whole. A running subagent hears of it only when it ends and
+is messaged, or compacts; a fork is a run that begins, and what it's told goes
+with it, so every refresh of a subagent that moves between them wrote the
+files again: 50k tokens each with 136 KB of files, for 63 of 211 refreshes in
+three hours, over half their cost. The module's `prompt.attachment` hook leaves
+them out of a fork, and only that: what its subagent was told stays, so the
+request is the subagent's own, block for block, and the refresh's words. With
+81 KB of files changed, a refresh after the compaction wrote 24,298 tokens
+without the hook and none with it. Where `cc-plugin-sec-default` is seated
+(a machine with managed settings, a Team or Enterprise organisation) it takes
+the event first and forks are still told; Claude Code seats it unless managed
+settings set `prependPlugins`.
 
 **When** (`subkeep::decide`, `Step::Refresh`). A minute before the cache
 lapses, then 30 seconds before (`REFRESH_LEAD`: a refresh's start is known
@@ -2951,13 +2967,8 @@ to the second), where nothing can be moved, only for a 5-minute cache of
 the smallest context worth it or more, and while refreshes since its last
 request cost under half a rewrite (5, about 27 minutes). What each did cost
 counts too (`subkeep::cost`): one more goes only while the sum and another
-like the last stay under half the rewrite. Any compaction in the process has
-Claude Code read the instruction files again, and one that changed is told
-whole to every agent at its next request, a fork's too: tens of thousands of
-tokens, written once, and again only when the file has changed again. A
-module's `prompt.attachment` hook could leave that out, but Claude Code's
-own `cc-plugin-sec-default` takes the event first. Its next request
-starts all of it over. None is made while the account is at a limit. A held
+like the last stay under half the rewrite. Its next request starts all of it
+over. None is made while the account is at a limit. A held
 queue holds none: the subagent works on. The kind of call doesn't matter,
 nor how many are open, nor whether another subagent started this one. An
 Agent call that returns while its subagent's task still runs (started in the

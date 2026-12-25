@@ -14,9 +14,15 @@ const PROMPT = 'Cache refresh. Use no tools. Reply with the single word ok.'
 const EVERY_MS = 5_000
 const LISTEN_MS = 40 * 60_000
 
+// How Claude Code words instruction files that differ from an earlier copy.
+const CHANGED = /^(Instruction files were re-read|These instruction files changed|Instructions no longer present)/
+
 type Ask = { n: number; agent: string; before: number }
 
 const forks = new Set<string>()
+// Forks of a subagent this process has made no request for: all it was told
+// is asked about once more as theirs, and has to stand.
+const whole = new Set<string>()
 const taken = new Set<number>()
 let starting = 0
 let reading = false
@@ -42,6 +48,12 @@ async function refresh($: EngineInterface, a: Ask): Promise<string | undefined> 
   } finally {
     starting--
   }
+}
+
+async function isFork($: EngineInterface, id: string): Promise<boolean> {
+  if (forks.has(id)) return true
+  // Its first request can go out before its spawn has answered.
+  return starting > 0 && (await $.agent.list()).some((x: any) => x.id === id && x.description === MARK)
 }
 
 async function read($: EngineInterface) {
@@ -92,6 +104,18 @@ export const register: Register = (on) => {
     if (forks.has(e.agentId ?? '')) return { deny: 'A cache refresh uses no tools. Reply with the single word ok.' }
     await listen($)
     return next(e)
+  })
+
+  // A compaction of the main conversation reads the instruction files
+  // again, and every fork made after it is told of each that changed since
+  // its subagent started: CLAUDE.md and all it imports, written to the cache
+  // at every refresh, for a subagent whose own requests don't hold it.
+  on('prompt.attachment', { type: 'instructions' }, async ($, e, next) => {
+    const id = e.agentId
+    if (id === undefined) return next(e)
+    if (!CHANGED.test(e.text)) whole.add(id)
+    if (whole.has(id) || !(await isFork($, id))) return next(e)
+    return { text: null }
   })
 
   // Your own SubagentStart and SubagentStop hooks hear nothing of a refresh.
