@@ -546,6 +546,121 @@ fn a_run_of_results_is_one_line() {
     assert!(out.contains("2 results from scout 1"), "{out}");
 }
 
+/// Results read back from rush's journal go where they came in the turn,
+/// not under its answer; they don't part its steps, and those from before
+/// what's been read wait for the whole.
+#[test]
+fn past_results_go_where_they_came() {
+    let call = |n: usize| {
+        Event::Message(event::Message {
+            role: "assistant".into(),
+            parts: vec![event::Part {
+                kind: event::PartKind::ToolCall,
+                call: Some(Box::new(rush_core::tool::Call {
+                    id: format!("c{n}"),
+                    name: "Bash".into(),
+                    kind: rush_core::tool::Kind::Shell,
+                    ..Default::default()
+                })),
+                ..event::Part::default()
+            }],
+            ..event::Message::default()
+        })
+    };
+    let back = |n: usize| {
+        Event::Message(event::Message {
+            role: "user".into(),
+            parts: vec![event::Part {
+                kind: event::PartKind::ToolResult,
+                output: Some(Box::new(rush_core::tool::Output {
+                    call_id: format!("c{n}"),
+                    text: "ok".into(),
+                    ..Default::default()
+                })),
+                ..event::Part::default()
+            }],
+            ..event::Message::default()
+        })
+    };
+    let at = |n: usize| 1_000_000 + n as i64 * 60_000;
+    let mut s = Session::new();
+    s.partial = true;
+    s.apply(&say_event("On it."), at(0));
+    for n in 1..=20 {
+        s.apply(&call(n), at(n));
+        s.apply(&back(n), at(n) + 1000);
+    }
+    s.apply(&say_event("All of it is done."), at(21));
+    s.apply(&Event::TurnEnd(event::TurnEnd::default()), at(21) + 10);
+    let result = |id: &str, at: i64| Exchange {
+        id: id.into(),
+        at,
+        direction: "received".into(),
+        phase: "result".into(),
+        text: format!("Finding {id}."),
+        sender: peer(id, "codex", &format!("scout {id}")),
+        ..Exchange::default()
+    };
+    let mut all: Vec<Exchange> = (0..30)
+        .map(|n| result(&format!("old{n}"), 1000 + n))
+        .collect();
+    all.extend((1..=15).map(|n| result(&format!("r{n}"), at(n) + 30_000)));
+    s.restore_exchanges(&all);
+    s.restore_exchanges(&all);
+    let got = |s: &Session| {
+        s.turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter(|i| matches!(i, Item::Exchange(_)))
+            .count()
+    };
+    assert_eq!(got(&s), 15, "those from before wait");
+    let o = Options {
+        width: 100,
+        now: at(30),
+        ..Options::default()
+    };
+    let out = render(&s, &o);
+    assert!(out.contains("20 steps"), "{out}");
+    assert!(out.contains("15 results from 15 agents"), "{out}");
+    assert!(!out.contains("Finding"), "{out}");
+    assert!(
+        out.find("15 results") < out.find("All of it is done."),
+        "the answer's last: {out}"
+    );
+    s.partial = false;
+    s.restore_exchanges(&all);
+    assert_eq!(got(&s), 45, "the whole has them all");
+
+    // At work, they part nothing either.
+    let mut s = Session::new();
+    s.apply(&say_event("On it."), at(0));
+    for n in 1..=20 {
+        s.apply(&call(n), at(n));
+        s.apply(&back(n), at(n) + 1000);
+        s.apply(
+            &Event::Exchange(Box::new(result(&format!("r{n}"), at(n) + 2000))),
+            at(n) + 2000,
+        );
+    }
+    let out = render(
+        &s,
+        &Options {
+            width: 100,
+            now: at(21),
+            ..Options::default()
+        },
+    );
+    assert!(out.contains("17 results from 17 agents"), "{out}");
+    assert!(out.lines().count() < 30, "{out}");
+    for n in 18..=20 {
+        assert!(
+            out.contains(&format!("Finding r{n}.")),
+            "the last ones are seen: {out}"
+        );
+    }
+}
+
 // exchange_test.go: TestFoldedResultReadsAsMarkdown, as deecb643 has it.
 #[test]
 fn folded_result_reads_as_markdown() {

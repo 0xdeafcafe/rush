@@ -852,9 +852,12 @@ impl<'a> Drawer<'a> {
     fn story(&mut self) {
         let items = &self.t.items;
         let mut run: Vec<usize> = Vec::new();
+        // Results its agents handed back among those steps: they don't
+        // part the run, and are one line under it (Rust-only).
+        let mut got: Vec<usize> = Vec::new();
         let mut at = 0;
         for (i, it) in items.iter().enumerate() {
-            if run.is_empty() {
+            if run.is_empty() && got.is_empty() {
                 self.bangs_upto(i);
             }
             match it {
@@ -866,9 +869,14 @@ impl<'a> Drawer<'a> {
                     continue;
                 }
                 Item::Thinking(_) => continue,
+                it if agent_result(it) => {
+                    got.push(i);
+                    continue;
+                }
                 _ => {}
             }
             self.flush_story(&mut run, at);
+            self.results(&std::mem::take(&mut got));
             self.bangs_upto(i);
             self.item(i);
             if let Item::Step(id) = it
@@ -878,7 +886,25 @@ impl<'a> Drawer<'a> {
             }
         }
         self.flush_story(&mut run, at);
+        self.results(&got);
         self.bangs_upto(usize::MAX);
+    }
+
+    /// The results at these items: one as its own row, more as one line.
+    fn results(&mut self, at: &[usize]) {
+        let items = &self.t.items;
+        let run: Vec<&Exchange> = at
+            .iter()
+            .filter_map(|&i| match &items[i] {
+                Item::Exchange(x) => Some(&x.exchange),
+                _ => None,
+            })
+            .collect();
+        match run[..] {
+            [] => {}
+            [one] => self.exchange(one),
+            _ => self.results_run(at[0], &run),
+        }
     }
 
     fn flush_story(&mut self, run: &mut Vec<usize>, at: usize) {
@@ -1161,10 +1187,19 @@ impl<'a> Drawer<'a> {
                 i = j;
                 continue;
             }
-            if !self.o.verbose && step_of(i).is_some() && i < keep {
+            // Results its agents handed back don't part a run of steps:
+            // they're one line under it (Rust-only).
+            let result = |i: usize| !prose && agent_result(&items[i]);
+            if !self.o.verbose && (result(i) || step_of(i).is_some() && i < keep) {
                 let mut j = i;
-                while j < keep && j < hi {
-                    let Some(id) = step_of(j) else { break };
+                while j < hi {
+                    if result(j) {
+                        j += 1;
+                        continue;
+                    }
+                    let Some(id) = step_of(j).filter(|_| j < keep) else {
+                        break;
+                    };
                     let st = self.s.step(id);
                     if shown(st) {
                         break;
@@ -1177,11 +1212,15 @@ impl<'a> Drawer<'a> {
                     }
                     j += 1;
                 }
-                if j - i >= 2 || runs && j > i {
-                    let ids: Vec<StepId> = (i..j).filter_map(step_of).collect();
+                let ids: Vec<StepId> = (i..j).filter_map(step_of).collect();
+                let got: Vec<usize> = (i..j).filter(|&k| result(k)).collect();
+                if ids.len() >= 2 || !got.is_empty() || runs && j > i {
                     let r = format!("{}:run:{i}", self.r);
                     self.memoized(i, j, |d| {
-                        if !d.o.open.get(&r).copied().unwrap_or(false) {
+                        if ids.is_empty() {
+                        } else if ids.len() == 1 && !runs {
+                            d.step(ids[0], 0);
+                        } else if !d.o.open.get(&r).copied().unwrap_or(false) {
                             d.run(&r, &ids);
                             // What the run did that you'd want to see
                             // stays out, what's about one change as one
@@ -1201,6 +1240,7 @@ impl<'a> Drawer<'a> {
                                 }
                             });
                         }
+                        d.results(&got);
                     });
                     i = j;
                     continue;
