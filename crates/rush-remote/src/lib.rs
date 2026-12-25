@@ -24,6 +24,7 @@ pub mod others;
 pub mod pair;
 pub mod plugins;
 pub mod push;
+pub mod rows;
 pub mod server;
 pub mod service;
 pub mod sshd;

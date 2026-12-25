@@ -42,6 +42,7 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
     let push = rush_remote::push::Push::load(&cfg.origin)?;
     let mut srv = Server::new(cfg.clone(), tok, reg.clone());
     srv.push = Some(Arc::new(push));
+    srv.live_peers = true;
     let r = reg.clone();
     srv.start = Some(Arc::new(move |q: &StartRequest| {
         crate::session::start_requested(&r, q)

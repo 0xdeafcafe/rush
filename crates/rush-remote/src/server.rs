@@ -30,13 +30,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::config::{Config, current, hex, rand_bytes};
+use crate::config::{Config, Peer, current, hex, rand_bytes};
 use crate::ctx::Ctx;
 use crate::devices::{Device, Devices, LiveConns, device_name, same};
 use crate::expose::{Log, Up, expose, fields, say};
 use crate::http::{self, Request, Response};
 use crate::pair::{PairCodes, Pairing};
 use crate::push::{Notice, Push, Subscription};
+use crate::rows;
 
 /// A new session as a remote client asks for it: what the web app's form
 /// offers, and nothing that reaches past the agent.
@@ -54,6 +55,9 @@ pub struct StartRequest {
     pub model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    /// The permission mode; "" is the agent's own setting. Rust-only.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mode: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     /// The session id of a past session rush didn't start: it carries on
@@ -95,6 +99,9 @@ const COOKIE: &str = "rush_token";
 /// One machine's rush serve.
 pub struct Server {
     pub config: Config,
+    /// The peers are remote.json's as it is now, not config's as serve
+    /// began: one added, changed or removed is so at once. Rust-only.
+    pub live_peers: bool,
     pub token: String,
     /// Starts a session as rush session start does.
     pub start: Option<StartFn>,
@@ -117,6 +124,7 @@ impl Server {
     pub fn new(config: Config, token: String, reg: Registry) -> Server {
         Server {
             config,
+            live_peers: false,
             token,
             start: None,
             push: None,
@@ -207,8 +215,10 @@ impl Server {
         let Some(dev) = dev else {
             return fail(401, "sign in");
         };
-        let _live = self.live.add(&dev.id, r.ctx.clone());
+        let live = self.live.add(&dev.id, r.ctx.clone());
         let mut resp = self.api(r, Some(c));
+        // Till it's written: a stream is open long after this returns.
+        resp.hold = Some(Box::new(live));
         if let Some(set) = cookie {
             resp.add("Set-Cookie", &set);
         }
@@ -254,6 +264,9 @@ impl Server {
             }
             ["api", "sessions", id, "overview"] if !id.is_empty() => {
                 allow(get, "GET, HEAD").unwrap_or_else(|| self.overview(id))
+            }
+            ["api", "sessions", id, "views"] if !id.is_empty() => {
+                allow(get, "GET, HEAD").unwrap_or_else(|| self.views(id))
             }
             ["api", "sessions", id, "subagents"] if !id.is_empty() => {
                 allow(get, "GET, HEAD").unwrap_or_else(|| self.subagents(id))
@@ -350,19 +363,43 @@ impl Server {
             name: self.config.name.clone(),
             me: true,
         }];
-        out.extend(self.config.peers.iter().map(|p| Machine {
-            name: p.name.clone(),
+        out.extend(self.peers().into_iter().map(|p| Machine {
+            name: p.name,
             me: false,
         }));
         write_json(&out)
     }
 
+    /// The other machines this one shows. One by this machine's own name
+    /// couldn't be told from it, so it's left out.
+    pub(crate) fn peers(&self) -> Vec<Peer> {
+        let mut ps = if self.live_peers {
+            current().peers
+        } else {
+            self.config.peers.clone()
+        };
+        ps.retain(|p| p.name != self.config.name);
+        ps
+    }
+
     // A read never signs an agent in. Only ask the selected agent for
     // models: a lister can talk to a local model server.
     fn agents(&self) -> Response {
+        // The one a session starts with when none is named (session.rs).
+        let c = rush_state::Store::load().config;
+        let first = c
+            .profile_for("", "")
+            .pick(&Default::default())
+            .map_or_else(|| c.default_agent(), |p| p.kind);
         let agents: Vec<_> = rush_host::kind::installed(&self.reg)
             .into_iter()
-            .map(|a| json!({"kind": a.kind().as_str(), "name": a.name()}))
+            .map(|a| {
+                let mut v = json!({"kind": a.kind().as_str(), "name": a.name()});
+                if a.kind().as_str() == first {
+                    v["default"] = json!(true);
+                }
+                v
+            })
             .collect();
         write_json(&agents)
     }
@@ -384,10 +421,23 @@ impl Server {
         let models: Vec<_> = choices
             .models
             .iter()
-            .map(|m| json!({"id": m.id, "note": m.note, "context": m.context}))
+            .map(|m| {
+                json!({"id": m.id, "name": self.reg.model_name(kind, &m.id),
+                    "note": m.note, "context": m.context})
+            })
             .collect();
         let efforts: Vec<_> = choices.efforts.iter().map(|e| &e.id).collect();
-        write_json(&json!({"models": models, "efforts": efforts}))
+        let modes: Vec<_> = choices
+            .modes
+            .iter()
+            .map(|m| json!({"id": m.id, "note": m.note}))
+            .collect();
+        // What a session starts with when none of these is picked.
+        let d = rush_state::Store::load().config.dispatch.resolved_for(kind);
+        write_json(
+            &json!({"models": models, "efforts": efforts, "modes": modes,
+            "defaults": {"model": d.model, "effort": d.effort, "mode": d.mode}}),
+        )
     }
 
     /// Session lists and the Agents tab share parsed info files. Lister
@@ -405,7 +455,7 @@ impl Server {
             .iter()
             .map(|info| {
                 let info = Info::clone(info);
-                let alive = rush_host::alive(info.host_pid);
+                let alive = rows::up(&info);
                 Session { info, alive }
             })
             .collect()
@@ -467,7 +517,7 @@ impl Server {
             // It's rush's now.
             crate::others::forget();
         }
-        let alive = rush_host::alive(info.host_pid);
+        let alive = rows::up(&info);
         write_json(&Session { info, alive })
     }
 
@@ -518,7 +568,7 @@ impl Server {
         let info = rush_host::read_info(id);
         let mut woke = false;
         let mut err: Option<String> = None;
-        let running = info.as_ref().is_ok_and(|i| rush_host::alive(i.host_pid));
+        let running = info.as_ref().is_ok_and(rows::up);
         if o.op == "send" && !running {
             woke = true;
             err = rush_host::ensure(id, "").err().map(|e| e.to_string());
@@ -563,7 +613,8 @@ impl Server {
     /// remote.json's: a request can't name somewhere else to go.
     fn proxy(&self, r: &Request, name: &str) -> Response {
         let rest = r.path.strip_prefix(&format!("/m/{name}")).unwrap_or("");
-        let Some(p) = self.config.peer(name).filter(|_| rest.starts_with("/api/")) else {
+        let peer = self.peers().into_iter().find(|p| p.name == name);
+        let Some(p) = peer.filter(|_| rest.starts_with("/api/")) else {
             return fail(404, "no such machine");
         };
         let mut url = format!("{}{rest}", p.url.trim_end_matches('/'));
@@ -613,6 +664,14 @@ impl Server {
             }
         };
         let status = res.status().as_u16();
+        // The peer turning this hub's token away says nothing of the
+        // browser's own sign-in, which a 401 would end.
+        if status == 401 {
+            return fail(
+                502,
+                &format!("{name} doesn't take this machine's token for it"),
+            );
+        }
         let mut headers = Vec::new();
         for (k, v) in res.headers() {
             let k = k.as_str();
@@ -767,7 +826,7 @@ impl Server {
                             return;
                         }
                     };
-                    if rush_host::alive(info.host_pid) {
+                    if rows::up(&info) {
                         if let Ok(c) = rush_host::Client::dial(&id) {
                             let mut replay = Replay::begin(w, resume, &after, tail);
                             if !info.replay_from.is_zero() {
@@ -854,7 +913,7 @@ impl Server {
         let mut page = BrowserPage::default();
         let mut hash = Sha256::new();
         let mut found = false;
-        let live = rush_host::alive(info.host_pid);
+        let live = rows::up(info);
         if !live || !info.replay_from.is_zero() {
             let before = if live {
                 info.replay_from
@@ -975,6 +1034,15 @@ impl Server {
         } else {
             empty()
         }
+    }
+
+    /// The live panels its agent keeps beside the chat (rush view), the
+    /// one updated last first. Rust-only.
+    fn views(&self, id: &str) -> Response {
+        if !valid_id(id) || rush_host::read_info(id).is_err() {
+            return fail(404, "no such session");
+        }
+        write_json(&json!({ "views": rush_host::views::views(id).0 }))
     }
 
     /// The session's numbers at a glance — the TUI's Overview view: its

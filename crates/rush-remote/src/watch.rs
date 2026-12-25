@@ -17,6 +17,7 @@ use crate::client::peer_sessions;
 use crate::ctx::Ctx;
 use crate::http::{Request, Response};
 use crate::push::Notice;
+use crate::rows::{self, Sent};
 use crate::server::{Server, Session, sse, sse_headers};
 
 /// What about a session is worth a notification.
@@ -110,7 +111,7 @@ impl Server {
         let mut seen = Seen::new();
         loop {
             let mut lists = vec![(self.config.name.clone(), self.sessions())];
-            for p in &self.config.peers {
+            for p in &self.peers() {
                 if let Ok(l) = peer_sessions(p) {
                     lists.push((p.name.clone(), l));
                 }
@@ -131,9 +132,13 @@ impl Server {
     /// The session list as Server-Sent Events: {"sessions":[…]} at once and
     /// whenever the list changes, and a keepalive comment every 15s. A
     /// browser's stream starts with {"me":ID}, the device it's signed in as.
+    /// ?rows=1 sends rows.rs's instead, the web app's list, and after the
+    /// first only what's changed: a phone needn't hear every session ever
+    /// started each time one of them works.
     pub(crate) fn sessions_stream(&self, r: &Request, cookie: Option<String>) -> Response {
         let me = cookie.and_then(|c| self.devs.web(&c)).map(|d| d.id);
         let ctx = r.ctx.clone();
+        let slim = r.query_get("rows").as_deref() == Some("1");
         let mut resp = Response::stream(
             200,
             Box::new(move |w: &mut dyn Write| {
@@ -146,13 +151,36 @@ impl Server {
                 // Reads the folder each second per stream.
                 let mut l = rush_host::Lister::default();
                 let mut last: Vec<u8> = Vec::new();
+                let mut sent = Sent::default();
                 let mut n = 0u64;
+                if slim {
+                    loop {
+                        let (marks, now) = (rows::marks(), rush_state::Time::now().to_ms());
+                        let rows = l
+                            .list_shared()
+                            .iter()
+                            .filter_map(|i| rows::row(i, rows::up(i), &marks, now))
+                            .collect();
+                        let ok = match sent.next(rows) {
+                            Some(b) => {
+                                n = 0;
+                                sse(w, Some(&b))
+                            }
+                            None if n % 15 == 14 => sse(w, None),
+                            None => true,
+                        };
+                        if !ok || !ctx.sleep(Duration::from_secs(1)) {
+                            return;
+                        }
+                        n += 1;
+                    }
+                }
                 loop {
                     let out: Vec<Session> = l
                         .list()
                         .into_iter()
                         .map(|info| {
-                            let alive = rush_host::alive(info.host_pid);
+                            let alive = rows::up(&info);
                             Session { info, alive }
                         })
                         .collect();
