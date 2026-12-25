@@ -112,6 +112,47 @@ fn refreshes_a_subagents_cache() {
     assert!(!b.contains("--plugin-dir"), "{b}");
 }
 
+/// A session begun is resumed by its transcript, though rush was told
+/// nothing began (its host died in the first turn): Claude Code refuses
+/// the id of one it has. With no transcript the id is a new session's.
+#[test]
+fn a_transcript_left_is_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = fake_claude(
+        dir.path(),
+        "while read -r line; do :; done
+",
+    );
+    let acct = Account::at("x", dir.path().join("cfg"));
+    let cwd = dir.path().display().to_string();
+    let args = || {
+        let o = StartOptions {
+            dir: cwd.clone(),
+            profile: crate::adapter::profile(&acct),
+            binary: bin.display().to_string(),
+            session_id: "s-7".into(),
+            ..StartOptions::default()
+        };
+        let (tx, _rx) = channel();
+        let c = Claude::new()
+            .start(o, Arc::new(Tagged { key: 1u8, tx }))
+            .unwrap();
+        c.close().unwrap();
+        std::fs::read_to_string(format!("{}.args", log.display())).unwrap()
+    };
+    let a = args();
+    assert!(a.contains("--session-id") && !a.contains("--resume"), "{a}");
+    let p = acct.transcript_path(&cwd, "s-7");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(
+        &p, "{}
+",
+    )
+    .unwrap();
+    let a = args();
+    assert!(a.contains("--resume") && !a.contains("--session-id"), "{a}");
+}
+
 /// The conn answers rush's own tools itself, keeps their traffic off the
 /// tap, gives the session's commands as an event, and passes control
 /// requests through.

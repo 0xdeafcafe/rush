@@ -84,6 +84,23 @@ server in front of those hosts. This is the simpler plan that replaced
     bytes (`pictures`: png, jpeg, gif or webp, at most 8, each under 20 MB, 64 MB a message);
     serve writes them to the session's scratch folder and the host reads them
     from there, so no client path ever reaches the agent.
+    The answer is 202 once the session's host has done the op, 409 with why
+    when it refuses, 504 when it doesn't answer in 15 seconds and 502 when it
+    closes on it. A host from before protocol 13 answers nothing: there 202
+    says only that the op was written to it.
+    A send may name its message with a `key` of the client's own (at most 200
+    bytes): after an error or no answer, send it again under the same key.
+    - A key the host has queued, or has handed the agent, answers 202 and does
+      nothing. Only the key counts: a new key with the same text runs.
+    - It holds for a session's last 200 keys and across its hosts: the next
+      host takes the queue over with its keys, and remembers what was handed
+      over once the agent has said something since. A host or an agent that
+      goes between the hand-over and that first word leaves a key that runs
+      again: the message may then be read twice, never lost.
+    - One taken off the queue (`queue_remove`) is let go of: sent again, it
+      runs. One edited or merged in the queue stays taken.
+    - A turn that failed keeps its key: to have the message read again on
+      purpose, send it under a new one.
   - `POST /api/git` runs one read-only git command (`rev-parse`, `diff`,
     `ls-files`, `log`, `show` and the like) in a session's folder, or its
     repository's top. It's how the web app's *Changes* and an attached
@@ -313,17 +330,16 @@ server in front of those hosts. This is the simpler plan that replaced
 - A remote client can't start a session in rush's own folder (tokens, push
   key), and when `remote.json` has `"workspaces": [...]` only in those folders
   (symlinks resolved).
-- Ops have no acknowledgement, so the web app and `rush session --on` send each
-  once and never retry; the events stream (GET, which does reconnect) shows
-  whether it landed.
+- The web app and `rush session --on` send each op once and never retry; a send
+  retried by another client carries a `key` so it's done once.
 - Push: payloads follow RFC 8291 (checked against its appendix A vector in
   `push_test.go`), VAPID per RFC 8292, and only known push services' hosts are
   ever sent to.
 
 ## Deliberately left out (add when needed)
 
-- Command journals and exactly-once delivery. A retried send can duplicate, as
-  it can locally. Clients don't retry ops on their own.
+- Command journals. A send retried without a `key` can duplicate, as it can
+  locally.
 - Renaming devices, and pairing without rush open on the machine (a code
   comes only from Settings there, or `POST /api/pair` with the token). Rotate
   a machine's token by deleting `remote-token` and restarting serve; that

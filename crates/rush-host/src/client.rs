@@ -1272,6 +1272,51 @@ impl Drop for Client {
     }
 }
 
+/// Has session id's running host do o and answers what came of it: an
+/// error means the host wasn't reached or didn't answer in time, and may
+/// still have done it only where it closed the connection. The host's own
+/// refusal comes back inside. For hosts from ANSWERS_FROM on.
+pub fn answered(id: &str, mut o: Op, within: Duration) -> Result<std::result::Result<(), String>> {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        #[serde(rename = "type")]
+        typ: String,
+        #[serde(default)]
+        error: String,
+    }
+    o.cause = rush_events::cause();
+    let end = Instant::now() + within;
+    let mut c = UnixStream::connect(sock_path(id))?;
+    c.set_write_timeout(Some(within))?;
+    let mut hi = Op::named("hello");
+    (hi.proto, hi.answer) = (crate::wire::PROTO, true);
+    let mut b = Vec::new();
+    for o in [&hi, &o] {
+        b.extend(crate::json::line(o));
+        b.push(b'\n');
+    }
+    c.write_all(&b)?;
+    let mut r = BufReader::new(c.try_clone()?);
+    let mut l = Vec::new();
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        c.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        l.clear();
+        if r.read_until(b'\n', &mut l)? == 0 {
+            return Err(ClientError::Closed);
+        }
+        if let Ok(a) = serde_json::from_slice::<Reply>(&l)
+            && a.typ == crate::lines::TYPE_REPLY
+        {
+            return Ok(if a.error.is_empty() {
+                Ok(())
+            } else {
+                Err(a.error)
+            });
+        }
+    }
+}
+
 /// Reads c's lines until want takes one, the host closes the connection,
 /// or d passes.
 pub fn await_line(c: &Client, d: Duration, mut want: impl FnMut(&Line) -> bool) -> Result<()> {

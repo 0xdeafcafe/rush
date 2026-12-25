@@ -452,11 +452,13 @@ fn fake_host_with_replay(id: &str, name: &str, cwd: &str, replay: Vec<u8>) -> Fa
             l.extend_from_slice(b",\"type\":\"agtop_info\"}\n");
             let _ = c.write_all(&l);
             let tx = tx.clone();
+            let mut w = c.try_clone().unwrap();
             std::thread::spawn(move || {
                 for line in BufReader::new(c).split(b'\n').map_while(Result::ok) {
                     let v: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
                     if v["op"] != "hello" {
                         let _ = tx.send(line);
+                        let _ = w.write_all(b"{\"error\":\"\",\"type\":\"agtop_reply\"}\n");
                     }
                 }
             });
@@ -472,6 +474,86 @@ impl FakeHost {
             .recv_timeout(Duration::from_secs(5))
             .expect("no op reached the host");
         serde_json::from_slice(&l).unwrap()
+    }
+}
+
+/// A send is taken only once the host says so: what the host refuses,
+/// doesn't answer or closes on fails, to be sent again under its key. A
+/// host from before answers is only written to.
+#[test]
+fn a_send_waits_for_the_hosts_answer() {
+    let _h = home();
+    let s = Arc::new(Server::new(
+        Config::default(),
+        TOKEN.into(),
+        rush_core::adapter::Registry::new(),
+    ));
+    let auth = format!("Bearer {TOKEN}");
+    let hdr = [("Authorization", auth.as_str())];
+    let cases: [(&str, i64, &str, u16, usize); 5] = [
+        ("took", 13, r#"{"error":"","type":"agtop_reply"}"#, 202, 1),
+        (
+            "refused",
+            13,
+            r#"{"error":"no","type":"agtop_reply"}"#,
+            409,
+            1,
+        ),
+        ("silent", 13, "", 504, 1),
+        // Woken and sent again, as its key has it done once.
+        ("closes", 13, "close", 502, 3),
+        ("before", 12, "", 202, 1),
+    ];
+    for (id, proto, says, status, times) in cases {
+        std::fs::create_dir_all(rush_host::dir(id)).unwrap();
+        let info = Info {
+            id: id.into(),
+            host_pid: std::process::id() as i64,
+            state: "idle".into(),
+            proto,
+            ..Info::default()
+        };
+        std::fs::write(
+            rush_host::dir(id).join("info.json"),
+            serde_json::to_vec(&info).unwrap(),
+        )
+        .unwrap();
+        let ln = UnixListener::bind(rush_host::sock_path(id)).unwrap();
+        let (tx, ops) = channel();
+        std::thread::spawn(move || {
+            for c in ln.incoming().map_while(Result::ok) {
+                let mut w = c.try_clone().unwrap();
+                for l in BufReader::new(c).lines().map_while(Result::ok) {
+                    if l.contains("hello") {
+                        continue;
+                    }
+                    let _ = tx.send(l);
+                    if says == "close" {
+                        break;
+                    }
+                    let _ = w.write_all(format!("{says}\n").as_bytes());
+                }
+            }
+        });
+        let r = call(
+            &s,
+            "POST",
+            &format!("/api/sessions/{id}/op"),
+            r#"{"op":"send","text":"hi","key":"m1"}"#,
+            &hdr,
+        );
+        assert_eq!(
+            r.status,
+            status,
+            "{id}: {}",
+            String::from_utf8_lossy(r.bytes())
+        );
+        for n in 0..times {
+            let l = ops
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("{id}: {n} ops reached it"));
+            assert!(l.contains(r#""key":"m1""#), "{id}: {l}");
+        }
     }
 }
 

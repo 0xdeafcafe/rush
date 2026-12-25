@@ -64,6 +64,7 @@ mod openasks;
 mod readallow;
 mod serve;
 mod subkeep;
+mod taken;
 pub use agent::{ROOT_IDLE, SPAWNED_IDLE, STALL_AFTER};
 use subkeep::SubWatch;
 pub use upgrade::{Exec, adopt, adopt_with};
@@ -442,6 +443,8 @@ const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 pub(crate) struct State {
     cfg: Config,
     info: Info,
+    /// The sends a client may ask for again.
+    taken: taken::Taken,
     /// The running session, its start's key, and each of its approvals'
     /// answers.
     conn: Option<Arc<dyn Conn>>,
@@ -721,6 +724,9 @@ pub fn run_with(reg: Registry, hooks: Hooks, id: &str) -> Result<(), String> {
             }
             restore_sleeping_info(&mut st, &old);
             restore_queue(&mut st, &old);
+            if st.info.queue.len() < old.queue.len() {
+                st.taken.forget(id);
+            }
             restore_decisions(&mut st, &old);
         }
         // Its info is written before it listens: a client that reaches
@@ -910,6 +916,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
     };
     let began = cfg.resume;
     let st = State {
+        taken: taken::Taken::load(&cfg.id),
         cfg,
         info,
         conn: None,
@@ -1616,6 +1623,10 @@ impl Host {
                 let mut st = self.lock();
                 if st.conn_key == key && st.conn.is_some() {
                     let conn = st.conn.clone().unwrap();
+                    if matches!(ev, Event::Init(_) | Event::Message(_) | Event::TurnEnd(_)) {
+                        let id = st.cfg.id.clone();
+                        st.taken.heard(&id);
+                    }
                     self.on_agent_event(&mut st, &conn, ev);
                 } else if let Event::Message(m) = &ev
                     && m.role == "assistant"
@@ -1677,6 +1688,7 @@ impl Host {
             exited["err"] = e.clone().into();
         }
         self.event(st, "agent-exited", exited);
+        st.taken.unheard();
         st.conn = None;
         st.info.claude_pid = 0;
         st.w.waits_on.clear();
@@ -3342,16 +3354,16 @@ impl Host {
             return r;
         }
         if o.op == "send" {
-            let r = if o.guide {
-                self.guide_exchange(&o.text, &o.images, o.exchange.clone(), &o.cause)
-            } else {
-                self.send_exchange(&o.text, &o.images, o.now, o.exchange.clone(), &o.cause)
-            };
-            if r.is_ok() {
+            return self.once(&o.key, &o.text, || {
+                if o.guide {
+                    self.guide_exchange(&o.text, &o.images, o.exchange.clone(), &o.cause)?;
+                } else {
+                    self.send_exchange(&o.text, &o.images, o.now, o.exchange.clone(), &o.cause)?;
+                }
                 // Taken: one agent's message to this one, on the feed too.
                 self.to_feed(o.exchange.as_deref());
-            }
-            return r;
+                Ok(())
+            });
         }
         if o.op == "exchange" {
             let Some(e) = &o.exchange else {
@@ -3823,7 +3835,9 @@ impl Host {
                 }
             }
             "queue_remove" => {
-                q.remove(i);
+                let gone = q.remove(i);
+                let id = st.cfg.id.clone();
+                st.taken.off_queue(&id, &gone);
                 qi.remove(i);
                 qe.remove(i);
                 took_out(st, i);
@@ -5197,9 +5211,12 @@ impl Host {
 
     fn serve(&self, nc: UnixStream) {
         crate::sys::widen(&nc);
-        let Ok((proto, mut ops, first)) = hello(&nc) else {
+        let Ok((hi, mut ops, first)) = hello(&nc) else {
             return;
         };
+        if hi.answer {
+            return self.answer(nc, ops);
+        }
         let id = self.lock().cfg.id.clone();
         let archived = crate::exchange_journal::read_exchanges(&id);
         let (tx, rx) = channel::<Arc<[u8]>>();
@@ -5242,7 +5259,7 @@ impl Host {
         };
         let writer = {
             let ws = WriterEnd(ws);
-            let enc = (proto >= EVENTS_FROM).then(Encoder::default);
+            let enc = (hi.proto >= EVENTS_FROM).then(Encoder::default);
             std::thread::Builder::new()
                 .name("host-writer".into())
                 .spawn(move || write_client(ws, enc, replay, archived, info, rx, &queued))

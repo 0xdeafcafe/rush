@@ -199,6 +199,14 @@ impl Driver for Claude {
             o.resume = true;
             carried = o.session_id.clone();
         }
+        // A first turn cut short (its host killed) left a transcript, and
+        // Claude Code takes the id of one there only to resume it.
+        if !o.resume
+            && !o.session_id.is_empty()
+            && acct.transcript_path(&o.dir, &o.session_id).exists()
+        {
+            o.resume = true;
+        }
         if o.resume {
             ho.resume = o.session_id.clone();
         } else {
