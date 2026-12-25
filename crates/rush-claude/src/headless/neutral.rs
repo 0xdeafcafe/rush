@@ -22,10 +22,6 @@ use crate::message::Usage;
 use crate::neutral::Neutral;
 use crate::tools;
 
-/// Claude Code's subagent types that answer once: their result doesn't tell
-/// the parent how to send them another message.
-const ONCE: [&str; 2] = ["Explore", "Plan"];
-
 impl Neutral {
     /// ev as rush's own events: none for the traffic only the host sees
     /// (control replies, MCP messages), one for most, and more than one
@@ -129,7 +125,6 @@ impl Neutral {
                     .cloned()
                     .unwrap_or_default(),
                 parent: e.parent_task_id,
-                once: ONCE.contains(&e.subagent_type.as_str()),
                 id: e.id,
                 call_id: e.tool_use_id,
                 kind: task_kind(&e.kind),
@@ -735,25 +730,6 @@ mod tests {
         };
         assert_eq!(o.adapter, "claude");
         assert_eq!(o.kind, "system/hook_started");
-    }
-
-    /// A task says whose it is, and whether it can be sent a message.
-    #[test]
-    fn a_subagents_start_says_whose_it_is() {
-        let mut nt = Neutral::new();
-        let mut started = |id: &str, call: &str, kind: &str, parent: &str| {
-            let l = format!(
-                r#"{{"type":"system","subtype":"task_started","task_id":"{id}","tool_use_id":"{call}","description":"look","subagent_type":"{kind}","task_type":"local_agent","parent_task_id":"{parent}"}}"#
-            );
-            let Event::TaskStarted(t) = n(&mut nt, &l).remove(0) else {
-                panic!("{l}")
-            };
-            t
-        };
-        let t = started("a1", "tu-1", "general-purpose", "");
-        assert_eq!((t.parent.as_str(), t.once), ("", false));
-        let t = started("a2", "tu-2", "Explore", "a1");
-        assert_eq!((t.parent.as_str(), t.once), ("a1", true));
     }
 
     #[test]

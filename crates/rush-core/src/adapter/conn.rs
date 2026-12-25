@@ -227,13 +227,13 @@ pub trait SubagentKeeper {
     }
 
     /// Refreshes the cache of the subagent whose task this is, waiting on
-    /// a call of its own or ended: one small request that reads its whole
-    /// context and adds nothing to its conversation, or to its parent's.
-    /// The agent refuses it for a subagent that is neither. It returns once
-    /// the request is answered, which may take a while: not on a thread
-    /// that has other work.
-    fn refresh(&self, task: &str, ended: bool) -> Result<Refreshed> {
-        let _ = (task, ended);
+    /// a call of its own or, ended, on a job of its own: one small request
+    /// that reads its whole context and adds nothing to its conversation, or
+    /// to its parent's. The agent begins none after before, when the cache
+    /// may have lapsed. It returns once the request is answered, which may
+    /// take a while: not on a thread that has other work.
+    fn refresh(&self, task: &str, before: Ms) -> Result<Refreshed> {
+        let _ = (task, before);
         Err(self.refresher().err().unwrap_or_default().into())
     }
 }

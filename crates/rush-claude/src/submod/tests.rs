@@ -32,13 +32,9 @@ fn ready(dir: &Path) -> Refresher {
 
 /// Asks r for a refresh of a1 on a thread, has say answer once the ask is
 /// written, and returns what came of it with the ask's text.
-fn asked(
-    r: &Refresher,
-    ended: bool,
-    say: impl FnOnce(&serde_json::Value),
-) -> Result<Refreshed, String> {
+fn asked(r: &Refresher, say: impl FnOnce(&serde_json::Value)) -> Result<Refreshed, String> {
     std::thread::scope(|s| {
-        let t = s.spawn(|| r.refresh("a1", ended));
+        let t = s.spawn(|| r.refresh("a1", Ms::MAX));
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let ask = loop {
             assert!(std::time::Instant::now() < deadline, "no ask was written");
@@ -59,13 +55,13 @@ fn asked(
 #[test]
 fn a_refresh_is_read_and_goes_no_further() {
     let nameless = STARTED.replace(r#""parent_task_id":"a1","#, "");
-    for (ended, started) in [(true, STARTED), (false, STARTED), (true, &nameless)] {
+    for started in [STARTED, &nameless] {
         let dir = tempfile::tempdir().unwrap();
         let r = ready(dir.path());
         assert_eq!(take(&r, &list(&[MINE])), Sifted::Pass);
-        let got = asked(&r, ended, |ask| {
+        let got = asked(&r, |ask| {
             assert_eq!(ask["agent"], "a1");
-            assert_eq!(ask["waiting"], !ended);
+            assert!(ask["before"].as_i64().unwrap() <= now() + 25_000);
             for l in [
                 &list(&[MINE, ITS]),
                 started,
@@ -123,7 +119,7 @@ fn a_refresh_that_went_wrong_says_why() {
         (
             |r, _| {
                 assert_eq!(
-                    r.refresh("a1", true).unwrap_err(),
+                    r.refresh("a1", Ms::MAX).unwrap_err(),
                     "one is under way for it"
                 );
                 r.end();
@@ -134,7 +130,7 @@ fn a_refresh_that_went_wrong_says_why() {
     for (say, want) in cases {
         let dir = tempfile::tempdir().unwrap();
         let r = ready(dir.path());
-        let got = asked(&r, true, |ask| say(&r, ask["n"].as_i64().unwrap()));
+        let got = asked(&r, |ask| say(&r, ask["n"].as_i64().unwrap()));
         assert_eq!(got.unwrap_err(), want);
         assert!(!r.path.exists(), "{want}: an ask is left");
     }
@@ -173,7 +169,7 @@ fn the_sessions_own_lines_go_on() {
 fn none_can_be_asked_without_the_module() {
     let r = Refresher::default();
     assert!(r.can().unwrap_err().contains("without rush's module"));
-    assert!(r.refresh("a1", true).is_err());
+    assert!(r.refresh("a1", Ms::MAX).is_err());
     let dir = tempfile::tempdir().unwrap();
     let r = Refresher::new(dir.path().join("asks.json"));
     assert!(r.can().unwrap_err().contains("didn't load"));

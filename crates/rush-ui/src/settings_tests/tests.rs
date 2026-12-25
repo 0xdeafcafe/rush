@@ -2040,7 +2040,7 @@ fn usage_gathers_the_rules() {
         ("Keep idle conversations warm", "on"),
         ("  for", "15 minutes"),
         ("  compact long waits", "off"),
-        ("Keep subagents' cache warm", "on"),
+        ("Keep waiting subagents' cache", "on"),
         ("  slow commands in background", "on"),
         ("Smallest worth keeping", "20k tokens"),
         ("Most refreshes per wait", "auto"),
@@ -2085,7 +2085,7 @@ fn usage_gathers_the_rules() {
         (i, all[i].clone())
     };
     // space switches the subagents' cache off, and the row under it goes.
-    let (i, _) = at(&m, "Keep subagents' cache warm");
+    let (i, _) = at(&m, "Keep waiting subagents' cache");
     dialog_mut(&mut m).cursor = i;
     let secs = usage::sections(&m);
     form_key(&mut m, &secs, "space");
@@ -2131,12 +2131,11 @@ fn usage_gathers_the_rules() {
 }
 
 /// t moves a model round the tiers and by-name, where agents start it only
-/// as you ask for it: Fable begins there. Back where its name puts it,
-/// nothing is kept.
+/// as you ask for it. Back where its name puts it, nothing is kept.
 #[test]
 fn a_model_is_held_to_its_name_with_t() {
     for (id, want) in [
-        ("fable", ["top", "workhorse", "quick", ""]),
+        ("fable", ["workhorse", "quick", "by-name", ""]),
         ("sonnet", ["quick", "by-name", "top", ""]),
     ] {
         let (mut m, _dir) = model(120, 40);

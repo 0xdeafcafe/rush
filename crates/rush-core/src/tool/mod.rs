@@ -155,6 +155,10 @@ pub struct Call {
     /// The input as the agent sent it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<RawJson>,
+    /// The subagent that made it, by its own id, the one its tasks have,
+    /// where the agent says (Rust-only).
+    #[serde(skip)]
+    pub by: String,
 }
 
 /// What a call works on, as far as rush reads it. An adapter fills in the

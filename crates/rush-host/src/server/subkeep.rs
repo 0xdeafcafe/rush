@@ -9,16 +9,18 @@
 //! where it could have stepped in, is a session event; the subagent's row
 //! says so through the info's `subKept`.
 //!
-//! Where no call can be moved, and for half an hour after a subagent the
-//! main conversation started has ended its turn, its agent refreshes the
-//! cache instead, where it can (SubagentKeeper::refresh). A subagent's own
-//! next request starts all of this over. One refresh that missed the cache
-//! ends them for its subagent, and two for the session's agent.
+//! Where no call can be moved, its agent refreshes the cache instead, where
+//! it can (SubagentKeeper::refresh), as often as the wait needs and the rule
+//! allows. The subagent's own next request starts all of this over. A
+//! refresh that missed the cache ends them for its subagent, and two in a
+//! row for the session's agent; one that failed is tried again while there
+//! is time.
 //!
-//! The ended ones are written to the session's folder as they change
-//! ([`FILE`]), so an agent started again on the same conversation and
-//! login, or a host moved onto a new build, refreshes on what is still
-//! warm. The agent isn't stopped for being idle meanwhile.
+//! A subagent that ended with a job of its own running (a command or a
+//! subagent in the background, a Monitor) is woken as that ends, so it's
+//! followed as one that waits on a call; not for a Monitor with no end. Any
+//! other that ended is followed no further. Its session's agent rests as
+//! any does: while a subagent or a job runs, it isn't idle.
 //!
 //! It also notes how long each shell command took (took.json), for the
 //! PreToolUse hook to run a known-long one in the background from the
@@ -33,12 +35,10 @@ use rush_core::subcache::SHORT;
 use rush_core::subkeep::{self, Doing, Step, Sub};
 use rush_core::time::Ms;
 use rush_core::tool;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Host, State};
 use crate::events::clip;
-use crate::paths::dir;
 use crate::timer::TimerId;
 
 /// What the subagent's row says once rush has moved its call.
@@ -51,22 +51,27 @@ const SCRIPT: &str = "REPL";
 
 /// Code Mode's tool that waits on a script. It returns by itself after 4
 /// and a half minutes, just before a cache its subagent read as it began
-/// lapses; this is that, with the time its answer takes.
+/// lapses; POLL_RETURNS is that, with the time its answer takes. One that
+/// hasn't by POLL_LEAD before the lapse is waited on as any call.
 const POLL: &str = "Poll";
 const POLL_RETURNS: Ms = 280_000;
+const POLL_LEAD: Ms = 20_000;
 
-/// The ended subagents whose caches are kept, in the session's folder.
-const FILE: &str = "subcaches.json";
-
-/// How much of its life a cache has left, at least, for a refresh to still
-/// be asked for by an agent that has just started.
-const IN_TIME: Ms = 15_000;
-
-/// How many refreshes may miss their caches, and fail in a row, before
-/// none is asked of this agent process again: what changes a fork's
-/// request from its subagent's changes every one's.
+/// How many refreshes in a row may miss their caches before none is asked
+/// of this agent process again: what changes a fork's request from its
+/// subagent's changes every one's. And how many may fail for one request of
+/// a subagent's before its cache is let go.
 const MISSES: u32 = 2;
-const FAILS: u32 = 3;
+const FAILS: u32 = 2;
+
+/// The time a refresh needs to begin: with less left of the cache's life it
+/// might write the context again.
+const IN_TIME: Ms = 3_000;
+
+/// The tool that wakes its caller at each line a command prints, and how
+/// long one that doesn't say runs.
+const MONITOR: &str = "Monitor";
+const MONITOR_RUNS: Ms = 300_000;
 
 /// The model of a message Claude Code wrote itself, without a request: a
 /// script's calls, told once each has ended.
@@ -83,8 +88,6 @@ struct Followed {
     /// wrote it), and the tokens it sent.
     request: String,
     last: Ms,
-    /// When a call of its last returned: its next request goes then.
-    fed: Ms,
     /// When a call its request made returned, 0 with none yet: the next in
     /// a chain of Code Mode's, which run one after another, began then.
     turned: Ms,
@@ -101,20 +104,32 @@ struct Followed {
     why: Option<&'static str>,
     /// The lapse has been said, once a request.
     let_said: bool,
-    /// Its task, the model its last request was to, and whether a subagent
-    /// started it, or it answers only once: one that isn't sent another
-    /// message by the main conversation.
-    id: String,
+    /// The model its last request was to.
     model: String,
-    once: bool,
-    /// When it ended its turn; 0 while it works.
-    ended: Ms,
     /// When the last refresh since its last request began, how many there
-    /// were, whether one is under way, and whether one failed.
+    /// were, how many failed, and whether one is under way.
     refreshed: Ms,
     refreshes: u32,
+    fails: u32,
     refreshing: bool,
-    failed: bool,
+    /// What those cost since that request, and the last of them.
+    spent: i64,
+    last_cost: i64,
+    /// Its task, once it ended with jobs of its own running.
+    ended: Option<String>,
+}
+
+/// A job a subagent runs beside its turn, by its task.
+#[derive(Clone, Debug, Default)]
+struct Job {
+    /// The subagent's task.
+    of: String,
+    call: String,
+    /// What it runs, for a shell command.
+    command: String,
+    at: Ms,
+    /// How long a Monitor watches; None for one with no end.
+    watch: Option<Option<Ms>>,
 }
 
 /// A call a subagent waits on.
@@ -124,8 +139,12 @@ struct Open {
     command: String,
     /// A shell command that runs while the subagent waits.
     shell: bool,
-    /// A script, whose shell commands are tasks of their own.
+    watch: Option<Option<Ms>>,
+    /// A script, whose shell commands are tasks of their own. Its call
+    /// returns once it's sent off, and the subagent waits on: for the
+    /// calls after it, or, with none, for the script.
     script: bool,
+    sent: bool,
     /// Code Mode's Poll.
     poll: bool,
     at: Ms,
@@ -139,33 +158,6 @@ struct Task {
     sub: String,
     command: String,
     at: Ms,
-}
-
-/// What is kept on disk of a subagent that ended: enough to refresh its
-/// cache after its agent, or its host, has started again.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct Ended {
-    call: String,
-    id: String,
-    model: String,
-    last: Ms,
-    ttl: Ms,
-    context: i64,
-    ended: Ms,
-    refreshed: Ms,
-    refreshes: u32,
-}
-
-/// [`FILE`]: whose caches they are. Another login has none of them, and
-/// another conversation none of the subagents.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct EndedFile {
-    session: String,
-    home: String,
-    login: String,
-    subs: Vec<Ended>,
 }
 
 /// What a look decided for one subagent.
@@ -196,9 +188,15 @@ pub(crate) struct SubWatch {
     subs: HashMap<String, Followed>,
     /// The running subagents' tasks, to their keys. A subagent woken by a
     /// message runs as a task under that message's call, but its messages
-    /// keep the call that started it.
+    /// keep the call that started it, and name its task: they say whose
+    /// it is where it began before its agent's process did.
     ids: HashMap<String, String>,
     calls: HashMap<String, Open>,
+    /// What the subagents run beside their turns, by its task.
+    jobs: HashMap<String, Job>,
+    /// How long a command took the last time it ran in this project, where
+    /// that's noted.
+    pub took: Option<fn(&str, &str) -> Option<Ms>>,
     /// How many calls it has seen.
     n: u64,
     /// What its agent can move now, by the call.
@@ -212,23 +210,18 @@ pub(crate) struct SubWatch {
     pub busy: bool,
     /// Whether the session's agent can refresh a subagent's cache now.
     refresh: bool,
-    /// Why no refresh is made for now: the session's queue is held, or its
-    /// account is at a limit.
+    /// Why no refresh is made for now: the session's account is at a limit.
     pub halt: Option<&'static str>,
     /// The subagents a refresh missed the cache of, and how many refreshes
-    /// failed in a row.
+    /// did in a row.
     missed: HashSet<String>,
     misses: u32,
-    fails: u32,
     /// The smallest context a refresh was compacted at instead of reading
     /// it (0: none was): its agent compacts any as big.
     full: i64,
-    /// The ended subagents read back from disk, until the agent can refresh
-    /// a cache, and what is on disk now.
-    back: Vec<Ended>,
-    saved: Vec<Ended>,
-    /// Why this agent process is asked for none, once said.
-    off: Option<String>,
+    /// Whether why it can't was said, and whether it is asked for no more.
+    told: bool,
+    off: bool,
 }
 
 /// A shell command that ended, and how long it took.
@@ -254,13 +247,26 @@ impl SubWatch {
             for p in &m.parts {
                 if p.kind == PartKind::ToolResult
                     && let Some(o) = &p.output
+                    // One whose task still runs was only started, or was
+                    // moved to the background.
+                    && !self.ids.values().any(|k| *k == o.call_id)
                 {
-                    self.finished(&o.call_id, !o.is_error, now);
+                    self.finished(&o.call_id);
                 }
             }
             return ended;
         }
         if m.role == "assistant" {
+            for c in m.parts.iter().filter_map(|p| p.call.as_deref()) {
+                if !c.by.is_empty() && self.ids.get(&c.by) != Some(&m.parent) {
+                    self.ids.insert(c.by.clone(), m.parent.clone());
+                }
+                // A script's calls are told once they have ended, or gone
+                // to the background.
+                if let Some(j) = self.jobs.values_mut().find(|j| j.call == c.id) {
+                    j.is(&c.input.command, watch(c));
+                }
+            }
             if m.model == SYNTHETIC {
                 return ended; // no request: its cache is as it was
             }
@@ -291,7 +297,9 @@ impl SubWatch {
                             sub: m.parent.clone(),
                             command: c.input.command.clone(),
                             shell,
+                            watch: watch(c),
                             script: c.name == SCRIPT,
+                            sent: false,
                             poll: c.name == POLL,
                             at: now,
                             n: self.n,
@@ -301,22 +309,28 @@ impl SubWatch {
             }
             return ended;
         }
-        if let Some(f) = self.subs.get_mut(&m.parent) {
-            f.fed = now;
-        }
         for p in &m.parts {
             if p.kind != PartKind::ToolResult {
                 continue;
             }
             let Some(o) = &p.output else { continue };
-            if self.calls.contains_key(&o.call_id)
-                && let Some(f) = self.subs.get_mut(&m.parent)
-            {
-                f.turned = now;
+            if let Some(c) = self.calls.get_mut(&o.call_id) {
+                if let Some(f) = self.subs.get_mut(&m.parent) {
+                    f.turned = now;
+                }
+                if c.script {
+                    c.sent = true;
+                    continue;
+                }
             }
-            if let Some(c) = self.returned(&o.call_id)
-                && c.shell
-            {
+            let Some(c) = self.returned(&o.call_id) else {
+                continue;
+            };
+            if c.poll {
+                // It brought what the scripts said: their wait is over.
+                self.calls.retain(|_, c| c.sub != m.parent || !c.sent);
+            }
+            if c.shell {
                 ended.push((c.command, now - c.at));
             }
         }
@@ -341,10 +355,12 @@ impl SubWatch {
         f.moved = false;
         f.why = None;
         f.let_said = false;
-        f.ended = 0;
         f.refreshed = 0;
         f.refreshes = 0;
-        f.failed = false;
+        f.fails = 0;
+        f.spent = 0;
+        f.last_cost = 0;
+        f.ended = None;
         let old: Vec<String> = self
             .calls
             .iter()
@@ -381,11 +397,13 @@ impl SubWatch {
                 &e.subagent
             };
             self.ids.insert(e.id.clone(), key.clone());
-            let f = self.subs.entry(key.clone()).or_default();
-            f.id = e.id.clone();
-            f.once = e.once || !e.parent.is_empty();
-            f.ended = 0; // it works again
             return;
+        }
+        if let Some(j) = self.jobs.get_mut(&e.id) {
+            j.call = e.call_id.clone();
+            if let Some(c) = self.calls.get(&e.call_id) {
+                j.is(&c.command, c.watch);
+            }
         }
         if e.background || e.kind != event::TaskKind::Shell {
             return;
@@ -409,14 +427,84 @@ impl SubWatch {
         );
     }
 
+    /// Takes the list of what runs in the background now: the subagents'
+    /// jobs are those that name one's task. One that ended is followed until
+    /// the last of its own does.
+    pub fn background(&mut self, tasks: &[event::BackgroundTask], now: Ms) {
+        self.jobs.retain(|id, _| tasks.iter().any(|t| t.id == *id));
+        for t in tasks.iter().filter(|t| !t.parent.is_empty()) {
+            self.jobs.entry(t.id.clone()).or_insert_with(|| Job {
+                of: t.parent.clone(),
+                command: match t.kind {
+                    event::TaskKind::Shell => t.label.clone(),
+                    _ => String::new(),
+                },
+                at: now,
+                ..Job::default()
+            });
+        }
+        let over: Vec<String> = self
+            .subs
+            .iter()
+            .filter(|(_, f)| f.ended.as_ref().is_some_and(|t| !self.woken(t)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in over {
+            self.finished(&k);
+        }
+    }
+
+    /// Whether a job of the subagent with this task wakes it as it ends.
+    fn woken(&self, task: &str) -> bool {
+        self.jobs
+            .values()
+            .any(|j| j.of == task && j.watch != Some(None))
+    }
+
+    /// When what sub waits on ends, as far as that's known: the last of
+    /// its calls to return, or the first of its jobs to end. 0 when it
+    /// isn't.
+    fn until(&self, sub: &str, f: &Followed) -> Ms {
+        let ends = |at: Ms, command: &str, watch: Option<Option<Ms>>| {
+            let runs = watch.flatten().unwrap_or_else(|| {
+                let took = self.took.and_then(|t| t(&self.project, command));
+                subkeep::sleeps(command).max(took.unwrap_or(0))
+            });
+            (runs > 0).then_some(at + runs)
+        };
+        let Some(task) = &f.ended else {
+            let open = self.calls.values().filter(|c| c.sub == sub && c.shell);
+            return open
+                .filter_map(|c| ends(c.at, &c.command, None))
+                .max()
+                .unwrap_or(0);
+        };
+        self.jobs
+            .values()
+            .filter(|j| j.of == *task && j.watch != Some(None))
+            .map(|j| ends(j.at, &j.command, j.watch).unwrap_or(0))
+            .min()
+            .unwrap_or(0)
+    }
+
     /// A task its agent says ended: a moved call's time, or a subagent's
     /// end.
     pub fn task_done(&mut self, e: &event::TaskDone, now: Ms) -> TaskEnd {
         self.tasks.remove(&e.call_id);
         let sub = self.ids.remove(&e.id).unwrap_or(e.call_id.clone());
-        let completed = e.status == "completed";
+        let waits = self.woken(&e.id);
+        let ended = match self.subs.get_mut(&sub) {
+            Some(f) if waits => {
+                f.ended = Some(e.id.clone());
+                f.why = None;
+                self.calls.retain(|_, c| c.sub != sub);
+                self.tasks.retain(|_, t| t.sub != sub);
+                true
+            }
+            _ => self.finished(&sub),
+        };
         TaskEnd {
-            sub: self.finished(&sub, completed, now).then_some(sub),
+            sub: ended.then_some(sub),
             took: self
                 .moved
                 .remove(&e.call_id)
@@ -425,151 +513,71 @@ impl SubWatch {
     }
 
     /// The subagent call started has ended, with all it waited on: whether
-    /// it was one at work. One that completed its turn and may be sent
-    /// another message is followed on, for its cache.
-    fn finished(&mut self, call: &str, completed: bool, now: Ms) -> bool {
-        let kept = self.on
-            && self.refresh
-            && self.off.is_none()
-            && !self.missed.contains(call)
-            && completed;
-        let least = self.settings.min_context;
-        let Some(f) = self.subs.get_mut(call) else {
+    /// it was one.
+    fn finished(&mut self, call: &str) -> bool {
+        if self.subs.remove(call).is_none() {
             return false;
-        };
-        if f.ended > 0 || f.last == 0 && completed {
-            // Said twice, or only launched: its call returns at once.
-            return false;
-        }
-        if f.last > 0 && f.fed > f.last {
-            // Its answer: Claude Code sends no message for the last words
-            // of a subagent its parent waits on.
-            let fed = f.fed;
-            self.request(call, "", fed);
-        }
-        let Some(f) = self.subs.get_mut(call) else {
-            return false;
-        };
-        let was = f.last > 0;
-        if kept && !f.once && !f.id.is_empty() && f.ttl == SHORT && f.context >= least {
-            f.ended = now;
-            f.why = None;
-            f.let_said = false;
-        } else {
-            self.subs.remove(call);
         }
         self.calls.retain(|_, c| c.sub != call);
         self.tasks.retain(|_, t| t.sub != call);
-        was
+        true
     }
 
     /// Takes whether the agent can refresh a subagent's cache now. Why it
     /// can't, the first time that costs a subagent its cache.
     pub fn can(&mut self, r: Result<(), String>) -> Option<String> {
+        if r.is_ok() && !self.refresh {
+            for f in self.subs.values_mut() {
+                f.why = None; // there's something to do now
+            }
+        }
         self.refresh = r.is_ok();
         let why = r.err()?;
         let wanted = self.on
-            && self.off.is_none()
+            && !self.told
             && self
                 .subs
                 .values()
                 .any(|f| f.ttl == SHORT && f.context >= self.settings.min_context);
-        wanted.then(|| {
-            self.off = Some(why.clone());
-            why
-        })
+        self.told |= wanted;
+        wanted.then_some(why)
     }
 
-    /// The conversation is another now: no subagent that ended can be sent
-    /// a message.
-    pub fn forget_ended(&mut self) {
-        self.subs.retain(|_, f| f.ended == 0);
-        self.back.clear();
-    }
-
-    /// The ended subagents followed, as they're kept on disk.
-    fn ended(&self) -> Vec<Ended> {
-        let mut v: Vec<Ended> = self
-            .subs
-            .iter()
-            .filter(|(_, f)| f.ended > 0)
-            .map(|(k, f)| Ended {
-                call: k.clone(),
-                id: f.id.clone(),
-                model: f.model.clone(),
-                last: f.last,
-                ttl: f.ttl,
-                context: f.context,
-                ended: f.ended,
-                refreshed: f.refreshed,
-                refreshes: f.refreshes,
-            })
-            .chain(self.back.iter().cloned())
-            .collect();
-        v.sort_by(|a, b| a.call.cmp(&b.call));
-        v
-    }
-
-    /// The agent can refresh a cache now: those read back from disk whose
-    /// caches are still warm are followed on.
-    fn follow_back(&mut self, now: Ms) {
-        for e in std::mem::take(&mut self.back) {
-            let f = Followed {
-                id: e.id,
-                model: e.model,
-                last: e.last,
-                ttl: e.ttl,
-                context: e.context,
-                ended: e.ended,
-                refreshed: e.refreshed,
-                refreshes: e.refreshes,
-                ..Followed::default()
-            };
-            if self.on && f.lapses() - now >= IN_TIME {
-                self.subs.entry(e.call).or_insert(f);
-            }
+    /// How long before sub's cache lapses to look at it.
+    fn lead(&self, sub: &str, f: &Followed) -> Ms {
+        if self.polls(sub, f) {
+            POLL_LEAD
+        } else {
+            subkeep::lead(f.refreshed)
         }
-    }
-
-    /// Whether the agent is needed at now, idle as it is: the cache of a
-    /// subagent that ended is being kept.
-    pub fn keeps(&self, now: Ms) -> bool {
-        self.on
-            && self.off.is_none()
-            && (self.subs.values().any(|f| f.ended > 0)
-                || self
-                    .back
-                    .iter()
-                    .any(|e| e.last.max(e.refreshed) + e.ttl > now))
     }
 
     /// Whether all sub waits on is a Poll that returns by itself before its
     /// cache lapses. One behind other calls, or begun late in the cache's
     /// life, as in a chain of scripts and Polls, doesn't.
     fn polls(&self, sub: &str, f: &Followed) -> bool {
-        let mut open = self.calls.values().filter(|c| c.sub == sub);
+        let mut open = self.calls.values().filter(|c| c.sub == sub && !c.sent);
         matches!(
             (open.next(), open.next()),
             (Some(c), None) if c.poll && c.at.max(f.turned) + POLL_RETURNS <= f.lapses()
         )
     }
 
-    /// The agent ended: nothing of its is running. What its ended subagents
-    /// need to be followed on is on disk.
+    /// The agent ended: nothing of its is running.
     pub fn clear(&mut self) {
         self.subs.clear();
         self.ids.clear();
         self.calls.clear();
+        self.jobs.clear();
         self.tasks.clear();
         self.moving.clear();
         self.moved.clear();
         self.refresh = false;
         self.missed.clear();
         self.misses = 0;
-        self.fails = 0;
         self.full = 0;
-        self.off = None;
-        self.back.clear();
+        self.told = false;
+        self.off = false;
     }
 
     /// What a subagent is doing, by its open calls, and those to move for
@@ -579,14 +587,22 @@ impl SubWatch {
     /// made before the first that can move runs beside it, and holds the
     /// turn whatever moves.
     fn doing(&self, sub: &str) -> (Doing, Vec<String>) {
-        if self.subs.get(sub).is_some_and(|f| f.ended > 0) {
-            return (Doing::Finished, Vec::new());
-        }
         let mut open: Vec<(&String, &Open)> =
             self.calls.iter().filter(|(_, c)| c.sub == sub).collect();
-        open.sort_by_key(|(_, c)| c.n);
+        open.sort_by_key(|(_, c)| (c.sent, c.n));
+        if let Some((call, Open { sent: true, .. })) = open.first() {
+            let call = call.to_string();
+            let doing = Doing::Calling {
+                call,
+                movable: false,
+            };
+            return (doing, Vec::new());
+        }
+        open.retain(|(_, c)| !c.sent);
         let Some((first, _)) = open.first() else {
-            return (Doing::Working, Vec::new());
+            let ended = self.subs.get(sub).is_some_and(|f| f.ended.is_some());
+            let doing = if ended { Doing::Job } else { Doing::Working };
+            return (doing, Vec::new());
         };
         let mut moves: Vec<String> = Vec::new();
         let mut held = false;
@@ -634,7 +650,7 @@ impl SubWatch {
     }
 
     /// When the next look is due: shortly before the soonest cache of a
-    /// subagent waiting on a call, or ended, lapses; once that look found
+    /// subagent waiting on a call or a job lapses; once that look found
     /// nothing to do, as it lapses. None when nothing waits.
     pub fn due(&self, now: Ms) -> Option<Ms> {
         if !self.on {
@@ -647,20 +663,20 @@ impl SubWatch {
                     && f.last > 0
                     && !f.let_said
                     && !f.refreshing
-                    && (f.ended > 0 || self.calls.values().any(|c| &c.sub == *k))
+                    && (f.ended.is_some() || self.calls.values().any(|c| &c.sub == *k))
             })
-            .map(|(_, f)| {
+            .map(|(k, f)| {
                 if f.why.is_some() {
                     f.lapses()
                 } else {
-                    (f.lapses() - subkeep::lead(f.refreshed)).max(now)
+                    (f.lapses() - self.lead(k, f)).max(now)
                 }
             })
             .min()
     }
 
-    /// Looks at every subagent waiting on a call, or ended, at now: what to do for
-    /// each whose cache is about to lapse. A cache let go is said once it
+    /// Looks at every subagent that waits at now: what to do for each
+    /// whose cache is about to lapse. A cache let go is said once it
     /// has lapsed with the subagent still waiting, once a request: a call
     /// that returns in time (Code Mode's Poll does by itself, its own
     /// timeout just short of the cache's life) loses nothing.
@@ -677,9 +693,13 @@ impl SubWatch {
                 continue;
             }
             let (doing, calls) = self.doing(&k);
-            if doing == Doing::Working {
+            if doing == Doing::Working || f.lapses() - now > self.lead(&k, f) {
                 continue;
             }
+            let running = self.ids.iter().find(|(_, s)| **s == k);
+            let task = f.ended.clone().or(running.map(|(id, _)| id.clone()));
+            let task = task.unwrap_or_default();
+            let no_refresh = self.no_refresh(&k, f, &task, now);
             let seen = Sub {
                 last_request: f.last,
                 ttl: f.ttl,
@@ -687,16 +707,13 @@ impl SubWatch {
                 doing,
                 // Another move for the same request is no new step-in.
                 steps: f.steps - u32::from(f.moved),
-                can_refresh: self.refresh
-                    && self.off.is_none()
-                    && !f.failed
-                    && !f.id.is_empty()
-                    && !self.missed.contains(&k)
-                    && (self.full == 0 || f.context < self.full)
-                    && !self.polls(&k, f),
+                can_refresh: no_refresh.is_empty(),
+                no_refresh,
                 refreshed: f.refreshed,
                 refreshes: f.refreshes,
-                ended: f.ended,
+                spent: f.spent,
+                last_cost: f.last_cost,
+                until: self.until(&k, f),
             };
             let mut step = subkeep::decide(&self.settings, &seen, now);
             if let (Step::Refresh, Some(why)) = (&step, self.halt) {
@@ -720,10 +737,7 @@ impl SubWatch {
                 }
                 Step::Move(_) => {}
             }
-            let (task, model) = (f.id.clone(), f.model.clone());
-            if f.let_said && f.ended > 0 {
-                self.subs.remove(&k); // nothing more to do for it
-            }
+            let model = f.model.clone();
             out.push(Decided {
                 sub: k,
                 step,
@@ -736,6 +750,27 @@ impl SubWatch {
         out
     }
 
+    /// Why sub, running as task, can't be refreshed now; empty when it can.
+    fn no_refresh(&self, sub: &str, f: &Followed, task: &str, now: Ms) -> &'static str {
+        if self.off {
+            "its agent's refreshes missed their caches"
+        } else if !self.refresh {
+            "its agent can't refresh a cache now: rush's module isn't ready"
+        } else if task.is_empty() {
+            "its task isn't known"
+        } else if self.missed.contains(sub) {
+            "a refresh before missed its cache"
+        } else if self.full > 0 && f.context >= self.full {
+            "its context is so full a refresh would be compacted"
+        } else if f.fails >= FAILS {
+            "its refreshes failed"
+        } else if f.lapses() - now <= IN_TIME {
+            "it's too late to refresh it"
+        } else {
+            ""
+        }
+    }
+
     /// What came of the refresh d asked for: whether it kept the cache. One
     /// that wrote the context again costs as much as the lapse, so the
     /// subagent gets no other. One that wrote far less than the context was
@@ -746,7 +781,9 @@ impl SubWatch {
             .as_ref()
             .is_ok_and(|t| subkeep::missed(d.seen.context, t.read, t.wrote));
         let kept = r.is_ok() && !missed;
-        self.fails = if r.is_ok() { 0 } else { self.fails + 1 };
+        if kept {
+            self.misses = 0;
+        }
         if missed {
             self.missed.insert(d.sub.clone());
             if r.as_ref().is_ok_and(|t| compacted(d, t)) {
@@ -765,27 +802,22 @@ impl SubWatch {
             } else if let (true, Ok(t)) = (kept, r) {
                 f.refreshed = t.at;
                 f.refreshes += 1;
-            } else if f.ended > 0 {
-                self.subs.remove(&d.sub);
+                f.fails = 0;
+                f.last_cost = subkeep::cost(t.read, t.wrote, t.output);
+                f.spent += f.last_cost;
             } else {
-                f.failed = true;
+                f.fails += 1;
             }
         }
         kept
     }
 
-    /// Why no more refreshes are asked for, the first time they went wrong
-    /// too often.
-    pub fn gave_up(&mut self) -> Option<String> {
-        if self.off.is_some() {
-            return None;
-        }
-        if self.misses >= MISSES {
-            self.off = Some("its refreshes missed the cache".into());
-        } else if self.fails >= FAILS {
-            self.off = Some("its refreshes failed".into());
-        }
-        self.off.clone()
+    /// Whether its refreshes missed the cache too often now for another to
+    /// be asked for: said once.
+    pub fn gave_up(&mut self) -> bool {
+        let now = !self.off && self.misses >= MISSES;
+        self.off |= now;
+        now
     }
 
     /// The calls d asks for are being moved.
@@ -818,6 +850,34 @@ impl SubWatch {
         f.moved = f.last == d.seen.last_request;
         first
     }
+}
+
+impl Job {
+    /// What it runs, told by its call.
+    fn is(&mut self, command: &str, watch: Option<Option<Ms>>) {
+        self.command = command.to_string();
+        self.watch = watch;
+    }
+}
+
+/// How long a Monitor call watches, None for one with no end; None for any
+/// other call.
+fn watch(c: &tool::Call) -> Option<Option<Ms>> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct In {
+        persistent: bool,
+        timeout_ms: Option<f64>,
+    }
+    if c.name != MONITOR {
+        return None;
+    }
+    let i: In = c
+        .raw
+        .as_ref()
+        .and_then(|r| serde_json::from_str(r.0.get()).ok())
+        .unwrap_or_default();
+    Some((!i.persistent).then(|| i.timeout_ms.map_or(MONITOR_RUNS, |t| t as Ms)))
 }
 
 /// Whether the refresh d asked for was compacted rather than read its
@@ -856,6 +916,7 @@ impl Host {
         let now = rush_core::time::now();
         match ev {
             event::Event::TaskStarted(e) => st.sk.task_started(e, now),
+            event::Event::Background(b) => st.sk.background(&b.tasks, now),
             event::Event::TaskDone(e) => {
                 self.sub_can(st);
                 let end = st.sk.task_done(e, now);
@@ -899,49 +960,6 @@ impl Host {
         {
             self.event(st, "subagent-cache-refresh-off", json!({"why": why}));
         }
-        if st.sk.refresh {
-            st.sk.follow_back(rush_core::time::now());
-        }
-    }
-
-    /// Reads back the ended subagents whose caches were kept when the agent
-    /// last ran, for the one just started on their conversation: only where
-    /// it's on their login.
-    pub(super) fn sub_ended_back(&self, st: &mut State) {
-        let k: EndedFile = std::fs::read(dir(&st.cfg.id).join(FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        st.sk.saved = k.subs.clone();
-        let theirs = k.session == st.cfg.session_id
-            && k.home == st.info.home
-            && k.login == st.info.login
-            && !k.session.is_empty();
-        st.sk.back = if theirs { k.subs } else { Vec::new() };
-    }
-
-    /// Writes the ended subagents whose caches are kept, once they changed.
-    fn note_ended(&self, st: &mut State) {
-        if st.conn.is_none() {
-            return;
-        }
-        let subs = st.sk.ended();
-        if subs == st.sk.saved {
-            return;
-        }
-        let p = dir(&st.cfg.id).join(FILE);
-        if subs.is_empty() {
-            let _ = std::fs::remove_file(&p);
-        } else {
-            let k = EndedFile {
-                session: st.cfg.session_id.clone(),
-                home: st.info.home.clone(),
-                login: st.info.login.clone(),
-                subs: subs.clone(),
-            };
-            let _ = crate::json::write_atomic(&p, &crate::json::line(&k));
-        }
-        st.sk.saved = subs;
     }
 
     /// The agent's process is gone, or is let go: nothing of its subagents
@@ -956,7 +974,6 @@ impl Host {
     /// Arms the look at the subagents' caches for when the soonest is due.
     pub(super) fn arm_sub_keep(&self, st: &mut State) {
         self.sub_can(st);
-        self.note_ended(st);
         if st.sk.busy || st.quit {
             return;
         }
@@ -982,8 +999,6 @@ impl Host {
         let now = rush_core::time::now();
         st.sk.halt = if st.info.limit.is_some() || st.limited.is_some() {
             Some("its account is at a usage limit")
-        } else if st.info.queue_held {
-            Some("the session's queue is held")
         } else {
             None
         };
@@ -1003,7 +1018,6 @@ impl Host {
                         "ttl": d.seen.ttl / 1000,
                         "steps": d.seen.steps,
                         "refreshes": d.seen.refreshes,
-                        "ended": d.seen.ended > 0,
                     });
                     self.event(&st, "subagent-cache-let", f);
                 }
@@ -1100,9 +1114,13 @@ impl Host {
     /// what it read, wrote and cost. No turn, message or notice comes of
     /// it, and the session can move to a new build meanwhile.
     fn sub_refresh(&self, c: &dyn Conn, key: u64, d: &Decided) {
-        let ended = d.seen.ended > 0;
         let r = match c.subagent_keeper() {
-            Some(k) => k.refresh(&d.task, ended).map_err(|e| e.to_string()),
+            Some(k) => k
+                .refresh(
+                    &d.task,
+                    d.seen.last_request.max(d.seen.refreshed) + d.seen.ttl - IN_TIME,
+                )
+                .map_err(|e| e.to_string()),
             None => Err("its agent can't refresh a cache".into()),
         };
         let mut st = self.lock();
@@ -1116,7 +1134,6 @@ impl Host {
         let mut f = json!({
             "agent": d.sub,
             "how": "fork",
-            "ended": ended,
             "context": d.seen.context,
             "ttl": d.seen.ttl / 1000,
             "sinceRequest": (now - d.seen.last_request) / 1000,
@@ -1148,8 +1165,9 @@ impl Host {
             };
             self.event(&st, "subagent-cache-keep-failed", f);
         }
-        if let Some(why) = st.sk.gave_up() {
-            self.event(&st, "subagent-cache-refresh-off", json!({"why": why}));
+        if st.sk.gave_up() {
+            let f = json!({"why": "its refreshes missed the cache"});
+            self.event(&st, "subagent-cache-refresh-off", f);
         }
         self.arm_sub_keep(&mut st);
     }
@@ -1162,6 +1180,7 @@ mod tests {
     use rush_core::event::{Message, Part, TaskDone, TaskKind, TaskStarted};
 
     const MIN: Ms = 60_000;
+    const NOT_READY: &str = "its agent can't refresh a cache now: rush's module isn't ready";
 
     fn said(parent: &str, tokens: Option<TokenUsage>, calls: &[(&str, &str)]) -> Message {
         Message {
@@ -1307,7 +1326,7 @@ mod tests {
         let d = w.look(t0 + 5 * MIN);
         assert_eq!(
             d.iter().map(|d| d.step.clone()).collect::<Vec<_>>(),
-            [Step::Let("its call can't be moved to the background")]
+            [Step::Let(NOT_READY)]
         );
         assert!(w.look(t0 + 5 * MIN).is_empty(), "said once a request");
         assert_eq!(w.due(t0 + 5 * MIN), None);
@@ -1426,10 +1445,7 @@ mod tests {
         w.message(&asked("m3", &[("tu-3", "REPL", "")]), t1 + MIN);
         assert_eq!(
             looks(&mut w, t1 + MIN, t1 + 7 * MIN),
-            [(
-                5 * MIN,
-                Step::Let("its call can't be moved to the background")
-            )]
+            [(5 * MIN, Step::Let(NOT_READY))]
         );
     }
 
@@ -1495,9 +1511,7 @@ mod tests {
                 "a fetch before the command",
                 &[("tu-1", "WebFetch", ""), ("tu-2", "Bash", "make")],
                 "tu-2",
-                vec![Step::Let(
-                    "another call it waits on can't be moved to the background",
-                )],
+                vec![Step::Let(NOT_READY)],
             ),
             (
                 "one after it, which may only be queued",
@@ -1509,7 +1523,7 @@ mod tests {
                 "nothing that can move",
                 &[("tu-1", "WebFetch", "")],
                 "",
-                vec![Step::Let("its call can't be moved to the background")],
+                vec![Step::Let(NOT_READY)],
             ),
         ];
         for (name, calls, runs, want) in cases {
@@ -1540,7 +1554,7 @@ mod tests {
         assert_eq!(w.subs["agent-1"].steps, 0);
         assert_eq!(
             looks(&mut w, t0 + 4 * MIN, t0 + 9 * MIN),
-            [(MIN, Step::Let("its call can't be moved to the background"))]
+            [(MIN, Step::Let(NOT_READY))]
         );
     }
 
@@ -1617,125 +1631,417 @@ mod tests {
         }
     }
 
-    /// A watch whose agent can refresh, with agent-1 at work as task a1.
-    fn refreshing(t0: Ms, tokens: Option<TokenUsage>, once: bool, parent: &str) -> SubWatch {
+    /// A watch whose agent can refresh, with agent-1 as task a1, which waits
+    /// since t0 on a call that can't be moved.
+    fn waiting(t0: Ms, tokens: i64) -> SubWatch {
         let mut w = watch();
         assert_eq!(w.can(Ok(())), None);
-        w.task_started(&subagent(once, parent), t0 - 2_000);
-        w.message(&said("agent-1", tokens, &[]), t0);
+        starts(&mut w, "agent-1", "a1", tokens, t0);
         w
     }
 
-    fn subagent(once: bool, parent: &str) -> TaskStarted {
+    /// The subagent call started begins, as this task, and waits on a call.
+    fn starts(w: &mut SubWatch, call: &str, id: &str, tokens: i64, t0: Ms) {
+        w.task_started(&subagent(call, id), t0 - 2_000);
+        let mut m = asked(&format!("m-{id}"), &[(&format!("tu-{id}"), "Fetch", "")]);
+        m.parent = call.into();
+        m.tokens = wrote(tokens);
+        w.message(&m, t0);
+    }
+
+    fn subagent(call: &str, id: &str) -> TaskStarted {
         TaskStarted {
-            id: "a1".into(),
-            call_id: "agent-1".into(),
+            id: id.into(),
+            call_id: call.into(),
             kind: TaskKind::Subagent,
-            once,
-            parent: parent.into(),
             ..Default::default()
         }
     }
 
-    fn done(status: &str) -> TaskDone {
+    fn done(call: &str, id: &str) -> TaskDone {
         TaskDone {
-            id: "a1".into(),
-            call_id: "agent-1".into(),
-            status: status.into(),
+            id: id.into(),
+            call_id: call.into(),
+            status: "completed".into(),
             ..Default::default()
         }
     }
 
-    /// A subagent that ended its turn: its cache is refreshed until the
-    /// next one would cost more than it can save, and a message to it
-    /// starts that over.
-    #[test]
-    fn an_ended_subagent_is_refreshed_for_a_while() {
-        let t0 = 1_000 * MIN;
-        let mut w = refreshing(t0, wrote(100_000), false, "");
-        let end = w.task_done(&done("completed"), t0 + 10_000);
-        assert_eq!(end.sub.as_deref(), Some("agent-1"));
-        // Its call's result, said after: it ended once.
-        w.message(&result("", "user", "agent-1"), t0 + 11_000);
-        let got = looks(&mut w, t0, t0 + 60 * MIN);
-        let steps: Vec<&Step> = got.iter().map(|(_, s)| s).collect();
-        assert!(
-            matches!(steps.as_slice(), [rest @ .., Step::Let(_)]
-                if rest.len() == 5 && rest.iter().all(|s| **s == Step::Refresh)),
-            "{got:?}"
-        );
-        assert_eq!(got[0].0, 4 * MIN);
-        assert_eq!(got[1].0, 8 * MIN + 30_000, "5 minutes after the first");
-        let let_go = got.last().unwrap().0;
-        assert!((25 * MIN..=32 * MIN).contains(&let_go), "{got:?}");
-        assert!(w.subs.is_empty() && w.due(t0 + 60 * MIN).is_none());
-
-        // Sent a message after 6 minutes, it works again under the call
-        // that started it, and its next end is a new one.
-        let mut w = refreshing(t0, wrote(100_000), false, "");
-        w.task_done(&done("completed"), t0 + 10_000);
-        assert_eq!(looks(&mut w, t0, t0 + 6 * MIN).len(), 1);
-        let t1 = t0 + 7 * MIN;
-        let mut woken = subagent(false, "");
-        woken.call_id = "send-1".into();
-        woken.subagent = "agent-1".into();
-        w.task_started(&woken, t1);
-        assert_eq!(w.due(t1), None, "it works: its next request is its own");
-        w.message(&said("agent-1", wrote(101_000), &[]), t1 + 2_000);
-        w.task_done(&done("completed"), t1 + 3_000);
-        let got = looks(&mut w, t1 + 2_000, t1 + 60 * MIN);
-        assert_eq!(got.len(), 6, "{got:?}");
+    /// The times and steps looks gave, those of refreshes alone.
+    fn refreshes(got: &[(Ms, Step)]) -> Vec<Ms> {
+        got.iter()
+            .filter(|(_, s)| *s == Step::Refresh)
+            .map(|(at, _)| *at)
+            .collect()
     }
 
-    /// The last request of one its parent waited on is never told: it went
-    /// as its last call returned.
+    /// Every kind of wait on an open call that can't be moved is refreshed
+    /// alike: what the call is, and whose the subagent is, doesn't matter.
     #[test]
-    fn an_answer_unsaid_is_a_request() {
+    fn whatever_it_waits_on_is_refreshed() {
         let t0 = 1_000 * MIN;
-        let mut w = refreshing(t0, wrote(100_000), false, "");
-        w.message(&asked("m1", &[("tu-1", "Read", "")]), t0 + 1_000);
-        w.message(&result("agent-1", "user", "tu-1"), t0 + 2 * MIN);
-        w.task_done(&done("completed"), t0 + 2 * MIN + 5_000);
-        assert_eq!(w.subs["agent-1"].last, t0 + 2 * MIN);
-        assert_eq!(w.due(t0 + 3 * MIN), Some(t0 + 6 * MIN));
-    }
-
-    /// Those that end with nothing to keep, or whose next message can't come.
-    #[test]
-    fn ended_subagents_not_kept() {
-        let t0 = 1_000 * MIN;
-        let hour = Some(TokenUsage {
-            cache_read: 100_000,
-            cache_write_1h: 500,
-            ..Default::default()
-        });
-        let cases = [
-            ("kept", wrote(100_000), false, "", "completed", true),
-            ("stopped", wrote(100_000), false, "", "killed", false),
-            ("failed", wrote(100_000), false, "", "failed", false),
-            ("answers once", wrote(100_000), true, "", "completed", false),
-            ("another's", wrote(100_000), false, "a0", "completed", false),
-            ("small", wrote(5_000), false, "", "completed", false),
-            ("an hour's", hour, false, "", "completed", false),
+        // The calls of its one request, those with a shell task, and the
+        // refreshes in the first 10 minutes.
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [Ms]);
+        let twice: &[Ms] = &[4 * MIN, 8 * MIN + 30_000];
+        let cases: [Case; 7] = [
+            ("an MCP tool", &[("tu-1", "mcp__web__render")], twice),
+            ("an agent of its own", &[("tu-1", "Agent")], twice),
+            ("a question to you", &[("tu-1", "AskUserQuestion")], twice),
+            // A shell command that waits for your permission has no task
+            // yet, so nothing can move it.
+            ("a permission", &[("tu-1", "Bash")], twice),
+            (
+                "several at once",
+                &[("tu-1", "Agent"), ("tu-2", "Agent"), ("tu-3", "WebFetch")],
+                twice,
+            ),
+            ("a script alone", &[("tu-1", "REPL")], twice),
+            ("none", &[], &[]),
         ];
-        for (name, tokens, once, parent, status, kept) in cases {
-            let mut w = refreshing(t0, tokens, once, parent);
-            w.task_done(&done(status), t0 + 1_000);
-            let got = looks(&mut w, t0, t0 + 6 * MIN);
-            assert_eq!(got.len(), usize::from(kept), "{name}: {got:?}");
-            assert_eq!(w.subs.len(), usize::from(kept), "{name}");
+        for (name, calls, want) in cases {
+            let mut w = watch();
+            w.can(Ok(()));
+            w.task_started(&subagent("agent-1", "a1"), t0 - 2_000);
+            let made: Vec<_> = calls.iter().map(|(id, tool)| (*id, *tool, "")).collect();
+            w.message(&asked("m1", &made), t0);
+            let got = looks(&mut w, t0, t0 + 10 * MIN);
+            assert_eq!(refreshes(&got), want, "{name}");
         }
-        // The conversation is another now, or its agent can't refresh.
-        let mut w = refreshing(t0, wrote(100_000), false, "");
-        w.task_done(&done("completed"), t0 + 1_000);
-        w.forget_ended();
-        assert!(w.subs.is_empty());
-        let mut w = refreshing(t0, wrote(100_000), false, "");
+        // One of several that returns leaves the others waited on.
+        let mut w = watch();
+        w.can(Ok(()));
+        w.task_started(&subagent("agent-1", "a1"), t0 - 2_000);
+        let two = [("tu-1", "Agent", ""), ("tu-2", "Agent", "")];
+        w.message(&asked("m1", &two), t0);
+        w.message(&result("agent-1", "user", "tu-1"), t0 + MIN);
+        assert_eq!(refreshes(&looks(&mut w, t0, t0 + 5 * MIN)), [4 * MIN]);
+        // All back: its next request is its own.
+        w.message(&result("agent-1", "user", "tu-2"), t0 + 6 * MIN);
+        assert_eq!(w.due(t0 + 6 * MIN), None);
+    }
+
+    /// A subagent another started, and the one that waits on it: each keeps
+    /// its own cache.
+    #[test]
+    fn nested_subagents_are_each_refreshed() {
+        let t0 = 1_000 * MIN;
+        let mut w = watch();
+        w.can(Ok(()));
+        w.task_started(&subagent("agent-1", "a1"), t0 - 2_000);
+        w.message(&asked("m1", &[("agent-2", "Agent", "")]), t0);
+        let mut inner = subagent("agent-2", "a2");
+        inner.parent = "a1".into();
+        inner.subagent = "agent-1".into();
+        w.task_started(&inner, t0 + 1_000);
+        let mut m = asked("m2", &[("tu-2", "Fetch", "")]);
+        m.parent = "agent-2".into();
+        w.message(&m, t0 + 5_000);
+        let mut asks = Vec::new();
+        for at in [t0 + 4 * MIN, t0 + 4 * MIN + 5_000] {
+            for d in w.look(at) {
+                assert_eq!(d.step, Step::Refresh);
+                asks.push((d.sub.clone(), d.task.clone()));
+            }
+        }
+        let want = [("agent-1", "a1"), ("agent-2", "a2")];
+        assert_eq!(asks, want.map(|(s, t)| (s.to_string(), t.to_string())));
+        // The inner one ends: the outer waits no more, and is still there.
+        w.task_done(&done("agent-2", "a2"), t0 + 5 * MIN);
+        w.message(&result("agent-1", "user", "agent-2"), t0 + 5 * MIN);
+        assert_eq!(w.subs.keys().collect::<Vec<_>>(), ["agent-1"]);
+    }
+
+    /// An Agent call that returns while its subagent works on (started in
+    /// the background, or moved there) ends nothing: what the subagent waits
+    /// on is still known.
+    #[test]
+    fn a_subagent_moved_to_the_background_waits_on() {
+        let t0 = 1_000 * MIN;
+        let mut w = waiting(t0, 100_000);
+        w.message(&result("", "user", "agent-1"), t0 + MIN);
+        assert_eq!(refreshes(&looks(&mut w, t0, t0 + 5 * MIN)), [4 * MIN]);
+        w.task_done(&done("agent-1", "a1"), t0 + 6 * MIN);
+        assert!(w.subs.is_empty() && w.ids.is_empty());
+    }
+
+    /// A subagent that ended is followed no more, however warm its cache;
+    /// sent a message, it is again, by its own task.
+    #[test]
+    fn an_ended_subagent_is_left_alone() {
+        let t0 = 1_000 * MIN;
+        let mut w = waiting(t0, 100_000);
+        w.message(&result("agent-1", "user", "tu-a1"), t0 + MIN);
+        let end = w.task_done(&done("agent-1", "a1"), t0 + 2 * MIN);
+        assert_eq!(end.sub.as_deref(), Some("agent-1"));
+        assert!(w.subs.is_empty() && w.due(t0 + 2 * MIN).is_none());
+        let mut woken = subagent("send-1", "a1");
+        woken.subagent = "agent-1".into();
+        let t1 = t0 + 20 * MIN;
+        w.task_started(&woken, t1);
+        w.message(&asked("m2", &[("tu-2", "Fetch", "")]), t1);
+        assert_eq!(refreshes(&looks(&mut w, t1, t1 + 5 * MIN)), [4 * MIN]);
+    }
+
+    /// A job in the background, as the list of them says it: its task, whose
+    /// it is, and what it runs.
+    fn job(id: &str, of: &str, kind: TaskKind, label: &str) -> event::BackgroundTask {
+        event::BackgroundTask {
+            id: id.into(),
+            kind,
+            label: label.into(),
+            parent: of.into(),
+            ..Default::default()
+        }
+    }
+
+    /// The call that started a job, told once it has: a script's.
+    fn told(call: &str, name: &str, command: &str, raw: &str) -> Message {
+        let mut m = asked("", &[(call, name, command)]);
+        m.model = SYNTHETIC.into();
+        m.tokens = None;
+        m.parts[0].call.as_mut().unwrap().raw = event_raw(raw);
+        m
+    }
+
+    fn event_raw(s: &str) -> Option<rush_core::wire::RawJson> {
+        rush_core::wire::RawJson::new(s).ok()
+    }
+
+    /// One that ended with a job of its own running is woken as that ends:
+    /// it's refreshed as one that waits on a call, until the job ends, and
+    /// never where the job is known to outlast that.
+    #[test]
+    fn one_that_waits_on_a_job_is_refreshed() {
+        const HALF: Ms = 30_000;
+        let t0 = 1_000 * MIN;
+        let five = vec![4 * MIN, 8 * MIN + HALF, 13 * MIN, 17 * MIN + HALF, 22 * MIN];
+        let shell = |label| vec![job("b1", "a1", TaskKind::Shell, label)];
+        let monitor = |raw| Some(told("repl_1", "Monitor", "tail -f log", raw));
+        struct Case {
+            name: &'static str,
+            jobs: Vec<event::BackgroundTask>,
+            told: Option<Message>,
+            ends: Ms,
+            want: Vec<Ms>,
+        }
+        let case = |name, jobs, told, ends, want| Case {
+            name,
+            jobs,
+            told,
+            ends,
+            want,
+        };
+        let cases = [
+            case(
+                "a command",
+                shell("cargo test"),
+                None,
+                60 * MIN,
+                five.clone(),
+            ),
+            case(
+                "one that ends, or is stopped",
+                shell("cargo test"),
+                None,
+                9 * MIN,
+                five[..2].to_vec(),
+            ),
+            case(
+                "a subagent of its own",
+                vec![job("a2", "a1", TaskKind::Subagent, "sleep 3600")],
+                None,
+                10 * MIN,
+                five[..2].to_vec(),
+            ),
+            case(
+                "the session's",
+                vec![job("b1", "", TaskKind::Shell, "x")],
+                None,
+                60 * MIN,
+                vec![],
+            ),
+            case(
+                "another subagent's",
+                vec![job("b1", "a9", TaskKind::Shell, "x")],
+                None,
+                60 * MIN,
+                vec![],
+            ),
+            case(
+                "a sleep that fits",
+                shell("sleep 1500; echo"),
+                None,
+                25 * MIN,
+                five.clone(),
+            ),
+            case(
+                "a sleep too long",
+                shell("sleep 3600"),
+                None,
+                60 * MIN,
+                vec![],
+            ),
+            case(
+                "known to fit",
+                shell("took 10"),
+                None,
+                9 * MIN,
+                five[..2].to_vec(),
+            ),
+            case(
+                "known to be too long",
+                shell("took 40"),
+                None,
+                40 * MIN,
+                vec![],
+            ),
+            case(
+                "one too long beside one that may not be",
+                [
+                    shell("sleep 3600"),
+                    vec![job("b2", "a1", TaskKind::Shell, "make")],
+                ]
+                .concat(),
+                None,
+                9 * MIN,
+                five[..2].to_vec(),
+            ),
+            case(
+                "a Monitor of 20 minutes",
+                shell("the log"),
+                monitor(r#"{"timeout_ms":1200000}"#),
+                20 * MIN,
+                five[..4].to_vec(),
+            ),
+            case(
+                "a Monitor of 30 minutes",
+                shell("the log"),
+                monitor(r#"{"timeout_ms":1800000}"#),
+                30 * MIN,
+                vec![],
+            ),
+            case(
+                "a Monitor with no end",
+                shell("the log"),
+                monitor(r#"{"persistent":true,"timeout_ms":600000}"#),
+                60 * MIN,
+                vec![],
+            ),
+        ];
+        for c in cases {
+            let mut w = watch();
+            w.took = Some(|_, cmd| cmd.strip_prefix("took ")?.parse().ok().map(|n: Ms| n * MIN));
+            w.can(Ok(()));
+            w.task_started(&subagent("agent-1", "a1"), t0 - 9_000);
+            w.message(&asked("m0", &[("tu-1", "REPL", "")]), t0 - 8_000);
+            // As Claude Code says them: the list, the task, then, for a
+            // script's, the call; the subagent's last words, and its end.
+            w.background(&c.jobs, t0);
+            for j in &c.jobs {
+                let mut t = task("repl_1", true);
+                t.id = j.id.clone();
+                w.task_started(&t, t0);
+            }
+            if let Some(m) = &c.told {
+                w.message(m, t0);
+            }
+            w.message(&asked("m1", &[]), t0);
+            let end = w.task_done(&done("agent-1", "a1"), t0 + 1_000);
+            assert_eq!(end.sub.as_deref(), Some("agent-1"), "{}", c.name);
+            w.background(&c.jobs, t0 + 1_000);
+            let got = looks(&mut w, t0, t0 + c.ends);
+            assert_eq!(refreshes(&got), c.want, "{}", c.name);
+            w.background(&[], t0 + c.ends);
+            assert!(w.subs.is_empty(), "{}: it's followed no further", c.name);
+        }
+    }
+
+    /// The jobs a subagent left end: it's woken, and what it does then is
+    /// followed as before. What the main conversation started since wakes
+    /// it no more.
+    #[test]
+    fn one_woken_by_its_job_is_followed_again() {
+        let t0 = 1_000 * MIN;
+        let mut w = waiting(t0, 100_000);
+        let its = job("b1", "a1", TaskKind::Shell, "make");
+        w.background(std::slice::from_ref(&its), t0);
+        w.task_done(&done("agent-1", "a1"), t0 + MIN);
+        let d = w.look(t0 + 4 * MIN).remove(0);
+        assert_eq!((&d.step, d.task.as_str()), (&Step::Refresh, "a1"));
+        assert!(w.refreshed(&d, &Ok(read(t0 + 4 * MIN, 100_000))));
+        let t1 = t0 + 6 * MIN;
+        w.background(&[job("b2", "", TaskKind::Shell, "make")], t1);
+        assert_eq!(w.due(t1), None);
+        w.task_started(&subagent("agent-1", "a1"), t1);
+        w.message(&asked("m2", &[("tu-2", "Fetch", "")]), t1);
+        assert_eq!(refreshes(&looks(&mut w, t1, t1 + 5 * MIN)), [4 * MIN]);
+        w.task_done(&done("agent-1", "a1"), t1 + 6 * MIN);
+        assert!(w.subs.is_empty(), "with no job, it's left alone");
+    }
+
+    /// A call known to outlast the refreshes gets none.
+    #[test]
+    fn a_call_known_to_be_too_long_gets_none() {
+        let t0 = 1_000 * MIN;
+        for (cmd, want) in [
+            ("sleep 3600", vec![]),
+            ("sleep 600", vec![4 * MIN]),
+            ("make", vec![4 * MIN]),
+        ] {
+            let mut w = waiting(t0, 100_000);
+            w.message(&asked("m2", &[("tu-1", "Bash", cmd)]), t0);
+            let got = looks(&mut w, t0, t0 + 5 * MIN);
+            assert_eq!(refreshes(&got), want, "{cmd}");
+        }
+    }
+
+    /// A subagent its agent's process didn't start, as the session was
+    /// resumed since: its task names only the message that woke it, and its
+    /// own messages say whose task it is.
+    #[test]
+    fn one_woken_after_a_restart_is_refreshed() {
+        let t0 = 1_000 * MIN;
+        let mut w = watch();
+        w.can(Ok(()));
+        w.task_started(&subagent("send-1", "a1"), t0 - 2_000);
+        w.message(&result("", "user", "send-1"), t0 - 1_000);
+        let mut m = asked("m1", &[("tu-1", "Fetch", "")]);
+        m.parts[0].call.as_mut().unwrap().by = "a1".into();
+        w.message(&m, t0);
+        let d = w.look(t0 + 4 * MIN).remove(0);
+        assert_eq!((&d.step, d.task.as_str()), (&Step::Refresh, "a1"));
+        let end = w.task_done(&done("send-1", "a1"), t0 + 5 * MIN);
+        assert_eq!(end.sub.as_deref(), Some("agent-1"));
+    }
+
+    /// Refreshes go on through a long wait until the next would cost more
+    /// than half the rewrite, and start over with its next request.
+    #[test]
+    fn a_long_wait_is_refreshed_five_times() {
+        let t0 = 1_000 * MIN;
+        let mut w = waiting(t0, 100_000);
+        let got = looks(&mut w, t0, t0 + 60 * MIN);
+        let half = 30_000;
+        let want = [4 * MIN, 8 * MIN + half, 13 * MIN, 17 * MIN + half, 22 * MIN];
+        assert_eq!(refreshes(&got), want);
+        let why = Step::Let("its refreshes would cost more than half the rewrite");
+        assert_eq!(got.last().unwrap(), &(27 * MIN, why));
+        assert_eq!(got.len(), 6, "said once");
+        let t1 = t0 + 61 * MIN;
+        w.message(&asked("m2", &[("tu-2", "Fetch", "")]), t1);
+        assert_eq!(refreshes(&looks(&mut w, t1, t1 + 5 * MIN)), [4 * MIN]);
+    }
+
+    /// Whether its agent can refresh: why not is said once, and only where
+    /// there was a cache to keep.
+    #[test]
+    fn why_none_is_asked_for() {
+        let mut w = waiting(1_000 * MIN, 100_000);
         assert_eq!(w.can(Err("no module".into())).as_deref(), Some("no module"));
         assert_eq!(w.can(Err("no module".into())), None, "said once");
-        w.task_done(&done("completed"), t0 + 1_000);
-        assert!(w.subs.is_empty());
-        // Nor is it said where there was no cache to keep.
+        assert_eq!(w.can(Ok(())), None);
+        assert!(w.refresh, "it can again");
         let mut w = watch();
         assert_eq!(w.can(Err("no module".into())), None);
     }
@@ -1751,8 +2057,15 @@ mod tests {
         // Its calls, how long each runs, and when a refresh is made, all
         // from the request.
         type Case<'a> = (&'a str, &'a [(&'a str, Ms)], &'a [Ms]);
-        let cases: [Case; 7] = [
+        let cases: [Case; 9] = [
             ("a Poll", &[("Poll", 270 * S)], &[]),
+            // Its answer is late: it's refreshed with 20 seconds left.
+            ("a Poll that overruns", &[("Poll", 400 * S)], &[280 * S]),
+            (
+                "a script and its Poll, overrun",
+                &[("REPL", 2 * S), ("Poll", 700 * S)],
+                &[280 * S, 560 * S],
+            ),
             (
                 "a script and its Poll",
                 &[("REPL", 2 * S), ("Poll", 270 * S)],
@@ -1781,7 +2094,7 @@ mod tests {
                     ("REPL", S),
                     ("Poll", 270 * S),
                 ],
-                &[240 * S],
+                &[240 * S, 520 * S],
             ),
             (
                 "three, sixteen minutes",
@@ -1800,7 +2113,9 @@ mod tests {
         ];
         let t0 = 1_000 * MIN;
         for (name, calls, want) in cases {
-            let mut w = refreshing(t0, wrote(100_000), false, "");
+            let mut w = watch();
+            w.can(Ok(()));
+            w.task_started(&subagent("agent-1", "a1"), t0 - 2_000);
             let ids: Vec<String> = (0..calls.len()).map(|i| format!("tu-{i}")).collect();
             let made: Vec<(&str, &str, &str)> = ids
                 .iter()
@@ -1823,13 +2138,42 @@ mod tests {
         }
     }
 
+    /// Code Mode: a script's call returns once it's sent off, and its
+    /// subagent makes its next request once the script has ended, with no
+    /// call open meanwhile.
+    #[test]
+    fn a_script_sent_off_is_waited_on() {
+        let t0 = 1_000 * MIN;
+        for (tool, want) in [("REPL", vec![4 * MIN, 8 * MIN + 30_000]), ("Fetch", vec![])] {
+            let mut w = watch();
+            w.can(Ok(()));
+            w.task_started(&subagent("agent-1", "a1"), t0 - 2_000);
+            w.message(&asked("m1", &[("tu-1", tool, "")]), t0);
+            w.message(&result("agent-1", "user", "tu-1"), t0 + 1_000);
+            w.task_started(&script_task("repl_1"), t0 + 2_000);
+            let got = looks(&mut w, t0, t0 + 10 * MIN);
+            assert_eq!(refreshes(&got), want, "{tool}");
+            w.message(&asked("m2", &[]), t0 + 11 * MIN);
+            assert_eq!(w.due(t0 + 11 * MIN), None, "{tool}");
+        }
+        // Once a Poll came back it's making its request.
+        let mut w = watch();
+        w.can(Ok(()));
+        w.task_started(&subagent("agent-1", "a1"), t0 - 2_000);
+        let calls = [("tu-1", "REPL", ""), ("tu-2", "Poll", "")];
+        w.message(&asked("m1", &calls), t0);
+        w.message(&result("agent-1", "user", "tu-1"), t0 + 1_000);
+        assert_eq!(w.due(t0 + MIN), Some(t0 + 5 * MIN - POLL_LEAD));
+        w.message(&result("agent-1", "user", "tu-2"), t0 + 4 * MIN + 30_000);
+        assert_eq!(w.due(t0 + 4 * MIN + 35_000), None);
+    }
+
     /// A refresh of a context so big that its agent compacts it: it says
     /// how big one may be, and stops no other subagent's.
     #[test]
     fn a_full_context_is_not_refreshed_again() {
         let t0 = 1_000 * MIN;
-        let mut w = refreshing(t0, wrote(365_000), false, "");
-        w.task_done(&done("completed"), t0 + 1_000);
+        let mut w = waiting(t0, 365_000);
         let d = w.look(t0 + 4 * MIN).remove(0);
         let r = Ok(Refreshed {
             at: t0 + 4 * MIN,
@@ -1840,14 +2184,8 @@ mod tests {
         assert!(!w.refreshed(&d, &r));
         assert_eq!((w.full, w.misses), (365_500, 0));
         for (n, context, want) in [(2, 366_000, false), (3, 200_000, true)] {
-            let mut s = subagent(false, "");
-            (s.id, s.call_id) = (format!("a{n}"), format!("agent-{n}"));
-            w.task_started(&s, t0);
-            w.message(&said(&s.call_id, wrote(context), &[]), t0);
-            let mut e = done("completed");
-            (e.id, e.call_id) = (s.id, s.call_id);
-            w.task_done(&e, t0 + 1_000);
-            let got = looks(&mut w, t0, t0 + 4 * MIN + 1_000);
+            starts(&mut w, &format!("agent-{n}"), &format!("a{n}"), context, t0);
+            let got = refreshes(&looks(&mut w, t0, t0 + 4 * MIN + 1_000));
             assert_eq!(!got.is_empty(), want, "{context}: {got:?}");
         }
     }
@@ -1858,7 +2196,9 @@ mod tests {
     fn a_waiting_subagent_is_refreshed_where_nothing_moves() {
         let t0 = 1_000 * MIN;
         // One beside the command that was moved is waited on still.
-        let mut w = refreshing(t0, wrote(100_000), false, "");
+        let mut w = watch();
+        w.can(Ok(()));
+        w.task_started(&subagent("agent-1", "a1"), t0 - 2_000);
         let calls = [("tu-1", "Bash", "make"), ("tu-2", "WebFetch", "")];
         w.message(&asked("m1", &calls), t0);
         w.task_started(&task("tu-1", false), t0 + 4_000);
@@ -1869,87 +2209,180 @@ mod tests {
         );
         // A shell command is moved, as it costs less and gives the
         // subagent its turn back.
-        let mut w = refreshing(t0, wrote(100_000), false, "");
+        let mut w = watch();
+        w.can(Ok(()));
+        w.task_started(&subagent("agent-1", "a1"), t0 - 2_000);
         w.message(&asked("m1", &[("tu-1", "Bash", "make")]), t0 + 1_000);
         w.task_started(&task("tu-1", false), t0 + 4_000);
         let got = looks(&mut w, t0, t0 + 5 * MIN);
         assert!(matches!(got[..], [(_, Step::Move(_))]), "{got:?}");
     }
 
-    /// Refreshes that go wrong: a miss ends them for its subagent, two for
-    /// the agent, as do three failures in a row; a held queue or a limit
-    /// lets the cache go.
+    /// Refreshes that go wrong: a miss ends them for its subagent, and two
+    /// in a row for the agent; a limit lets the cache go.
     #[test]
     fn refreshes_stop_where_they_cost_more() {
         let t0 = 1_000 * MIN;
         let at = t0 + 4 * MIN;
-        let ended = |w: &mut SubWatch, id: &str| {
-            let mut s = subagent(false, "");
-            (s.id, s.call_id) = (id.into(), format!("call-{id}"));
-            w.task_started(&s, t0 - 1);
-            w.message(&said(&s.call_id, wrote(100_000), &[]), t0);
-            let mut d = done("completed");
-            (d.id, d.call_id) = (s.id, s.call_id);
-            w.task_done(&d, t0 + 1_000);
-        };
         let miss = Ok(Refreshed {
             at,
             read: 0,
             wrote: 100_500,
             output: 4,
         });
-        let fails: Result<Refreshed, String> = Err("overloaded".into());
-        for (r, times) in [(&miss, 2), (&fails, 3)] {
+        let hit = Ok(read(at, 100_000));
+        // What came of each in turn, and whether another may be asked for.
+        for (came, goes_on) in [
+            (vec![&miss, &miss], false),
+            (vec![&miss, &hit, &miss], true),
+        ] {
             let mut w = watch();
             w.can(Ok(()));
-            for id in ["a1", "a2", "a3", "a4"] {
-                ended(&mut w, id);
+            for n in 1..=3 {
+                starts(&mut w, &format!("agent-{n}"), &format!("a{n}"), 100_000, t0);
             }
             let ds = w.look(at);
-            assert_eq!(ds.len(), 4);
+            assert_eq!(ds.len(), 3);
             assert!(w.look(at + 1_000).is_empty(), "each is under way");
-            for (i, d) in ds.iter().take(times).enumerate() {
-                assert_eq!(w.gave_up(), None, "after {i}");
-                assert!(!w.refreshed(d, r));
+            let mut off = false;
+            for (d, r) in ds.iter().zip(&came) {
+                assert_eq!(w.refreshed(d, r), std::ptr::eq(*r, &hit));
+                off |= w.gave_up();
             }
-            assert!(w.gave_up().is_some(), "{r:?}");
-            assert_eq!(w.gave_up(), None, "said once");
-            ended(&mut w, "a5");
-            assert!(!w.subs.contains_key("call-a5"));
+            assert_eq!(!off, goes_on);
+            assert!(!w.gave_up(), "said once");
+            starts(&mut w, "agent-9", "a9", 100_000, t0);
+            let asks = w.look(at + 2_000);
+            assert_eq!(asks.iter().any(|d| d.sub == "agent-9"), goes_on);
         }
         // One subagent's miss is no other's, but it gets none again.
-        let mut w = watch();
-        w.can(Ok(()));
-        ended(&mut w, "a1");
+        let mut w = waiting(t0, 100_000);
         let d = w.look(at).remove(0);
         w.refreshed(&d, &miss);
-        ended(&mut w, "a1");
-        ended(&mut w, "a2");
-        assert_eq!(w.subs.keys().collect::<Vec<_>>(), ["call-a2"]);
-        // Its queue held: the cache lapses, and that's said.
-        w.halt = Some("the session's queue is held");
+        let t1 = t0 + 10 * MIN;
+        w.message(&asked("m2", &[("tu-2", "Fetch", "")]), t1);
+        assert!(refreshes(&looks(&mut w, t1, t1 + 10 * MIN)).is_empty());
+        // At a limit the cache lapses, and that's said.
+        let mut w = waiting(t0, 100_000);
+        w.halt = Some("its account is at a usage limit");
         let got = looks(&mut w, t0, t0 + 6 * MIN);
-        assert_eq!(got, [(5 * MIN, Step::Let("the session's queue is held"))]);
+        let why = Step::Let("its account is at a usage limit");
+        assert_eq!(got, [(5 * MIN, why)]);
+    }
+
+    /// A cache let go says what kept it from a refresh.
+    #[test]
+    fn why_it_wasnt_refreshed() {
+        let t0 = 1_000 * MIN;
+        type Set = fn(&mut SubWatch);
+        let cases: [(Set, &str); 7] = [
+            (|w| drop(w.can(Err("not loaded".into()))), NOT_READY),
+            (|w| w.ids.clear(), "its task isn't known"),
+            (
+                |w| drop(w.missed.insert("agent-1".into())),
+                "a refresh before missed its cache",
+            ),
+            (
+                |w| w.off = true,
+                "its agent's refreshes missed their caches",
+            ),
+            (
+                |w| w.full = 90_000,
+                "its context is so full a refresh would be compacted",
+            ),
+            (
+                |w| w.subs.get_mut("agent-1").unwrap().fails = FAILS,
+                "its refreshes failed",
+            ),
+            (
+                |w| w.subs.get_mut("agent-1").unwrap().ttl = 60 * MIN,
+                "its call can't be moved to the background",
+            ),
+        ];
+        for (set, want) in cases {
+            let mut w = waiting(t0, 100_000);
+            set(&mut w);
+            let got: Vec<Step> = looks(&mut w, t0, t0 + 61 * MIN)
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect();
+            assert_eq!(got, [Step::Let(want)]);
+        }
+        // Its agent can after all, in time.
+        let mut w = waiting(t0, 100_000);
+        w.can(Err("not loaded".into()));
+        assert!(w.look(t0 + 4 * MIN).is_empty());
+        w.can(Ok(()));
+        let got = looks(&mut w, t0 + 4 * MIN + 10_000, t0 + 5 * MIN);
+        assert_eq!(refreshes(&got).len(), 1, "{got:?}");
+    }
+
+    /// Refreshes that write much each time stop by what they cost.
+    #[test]
+    fn costly_refreshes_stop() {
+        let t0 = 1_000 * MIN;
+        let mut w = waiting(t0, 160_000);
+        let at = t0 + 4 * MIN;
+        let d = w.look(at).remove(0);
+        let r = Refreshed {
+            wrote: 50_000,
+            ..read(at, 160_000)
+        };
+        assert!(w.refreshed(&d, &Ok(r)));
+        let got = looks(&mut w, at, t0 + 20 * MIN);
+        let why = "its refreshes cost more than half the rewrite";
+        assert_eq!(got, [(5 * MIN, Step::Let(why))]);
+        // Its next request starts over.
+        let t1 = t0 + 20 * MIN;
+        w.message(&asked("m2", &[("tu-2", "Fetch", "")]), t1);
+        assert_eq!(refreshes(&looks(&mut w, t1, t1 + 5 * MIN)), [4 * MIN]);
+    }
+
+    /// One that failed (the API was overloaded, the module was slow) is
+    /// tried again at once, while there's time.
+    #[test]
+    fn a_failed_refresh_is_tried_again() {
+        let t0 = 1_000 * MIN;
+        let fail: Result<Refreshed, String> = Err("overloaded".into());
+        let mut w = waiting(t0, 100_000);
+        for at in [t0 + 4 * MIN, t0 + 4 * MIN + 25_000] {
+            assert_eq!(w.due(at), Some(at));
+            let d = w.look(at).remove(0);
+            assert_eq!(d.step, Step::Refresh);
+            assert!(!w.refreshed(&d, &fail));
+            assert!(!w.gave_up(), "it cost nothing");
+        }
+        let got = looks(&mut w, t0 + 4 * MIN + 30_000, t0 + 9 * MIN);
+        assert!(matches!(got[..], [(30_000, Step::Let(_))]), "{got:?}");
+        // One that kept it makes the next failure a first again.
+        let mut w = waiting(t0, 100_000);
+        let d = w.look(t0 + 4 * MIN).remove(0);
+        w.refreshed(&d, &fail);
+        let d = w.look(t0 + 4 * MIN + 1_000).remove(0);
+        assert!(w.refreshed(&d, &Ok(read(t0 + 4 * MIN + 1_000, 100_000))));
+        assert_eq!(w.subs["agent-1"].fails, 0);
+        // Too late for one: it might write the context again.
+        let mut w = waiting(t0, 100_000);
+        assert!(w.look(t0 + 5 * MIN - 2_000).is_empty());
     }
 
     /// A request the subagent made while a refresh ran is a new wait.
     #[test]
     fn a_request_meanwhile_takes_the_refreshs_place() {
         let t0 = 1_000 * MIN;
-        let mut w = refreshing(t0, wrote(100_000), false, "");
-        w.task_done(&done("completed"), t0 + 1_000);
+        let mut w = waiting(t0, 100_000);
         let d = w.look(t0 + 4 * MIN).remove(0);
-        w.message(&said("agent-1", wrote(100_000), &[]), t0 + 4 * MIN + 1_000);
+        w.message(&asked("m2", &[]), t0 + 4 * MIN + 1_000);
         assert!(w.refreshed(&d, &Ok(read(t0 + 4 * MIN, 100_000))));
         let f = &w.subs["agent-1"];
-        assert_eq!((f.refreshes, f.refreshing, f.ended), (0, false, 0));
+        assert_eq!((f.refreshes, f.refreshing), (0, false));
     }
 
     /// A conn whose agent refreshes a subagent's cache.
     #[derive(Default)]
     struct Refreshes {
         kept: crate::server::tests::Kept,
-        asked: std::sync::Mutex<Vec<(String, bool)>>,
+        asked: std::sync::Mutex<Vec<(String, Ms)>>,
     }
 
     impl Conn for Refreshes {
@@ -1983,111 +2416,15 @@ mod tests {
         fn refresher(&self) -> Result<(), String> {
             Ok(())
         }
-        fn refresh(&self, task: &str, ended: bool) -> rush_core::adapter::Result<Refreshed> {
-            self.asked.lock().unwrap().push((task.into(), ended));
+        fn refresh(&self, task: &str, before: Ms) -> rush_core::adapter::Result<Refreshed> {
+            self.asked.lock().unwrap().push((task.into(), before));
             Ok(read(rush_core::time::now(), 100_000))
         }
     }
 
-    /// A session whose subagent ended with its cache warm, its agent able to
-    /// refresh it.
-    fn ended_on(id: &str) -> Host {
-        let h = crate::server::tests::host(crate::Config {
-            id: id.into(),
-            kind: "fake".into(),
-            session_id: "sid".into(),
-            ..Default::default()
-        });
-        crate::server::tests::with_conn(&h, std::sync::Arc::new(Refreshes::default()));
-        {
-            let mut st = h.lock();
-            st.info.state = "idle".into();
-            st.info.login = "me".into();
-            st.sk.on = true;
-            h.sub_task(&mut st, &event::Event::TaskStarted(subagent(false, "")));
-            h.sub_message(&mut st, &said("agent-1", wrote(100_000), &[]));
-            h.sub_task(&mut st, &event::Event::TaskDone(done("completed")));
-        }
-        h
-    }
-
-    /// Its agent isn't stopped for being idle while the cache of a subagent
-    /// that ended is kept, as nothing else can keep it.
-    #[test]
-    fn an_ended_subagents_cache_holds_the_agents_rest() {
-        let _home = crate::testing::Home::new();
-        let h = ended_on("sr-rest");
-        let rest = |h: &Host| {
-            let g = {
-                let mut st = h.lock();
-                h.arm_idle(&mut st);
-                st.w.idle_gen
-            };
-            h.rest(g);
-            h.lock().info.sleeping
-        };
-        assert!(!rest(&h), "slept with a cache to keep");
-        assert!(h.lock().conn.is_some());
-        // Let go: it sleeps.
-        h.lock().sk.subs.clear();
-        assert!(rest(&h));
-    }
-
-    /// An agent started again on the same conversation and login, by this
-    /// host or another, goes on from where the last left off, with what is
-    /// still warm.
-    #[test]
-    fn an_ended_subagent_is_kept_across_a_restart() {
-        let _home = crate::testing::Home::new();
-        let again = |id: &str, session: &str, login: &str| {
-            let h = crate::server::tests::host(crate::Config {
-                id: id.into(),
-                kind: "fake".into(),
-                session_id: session.into(),
-                ..Default::default()
-            });
-            crate::server::tests::with_conn(&h, std::sync::Arc::new(Refreshes::default()));
-            let mut st = h.lock();
-            st.info.login = login.into();
-            st.sk.on = true;
-            h.sub_ended_back(&mut st);
-            h.arm_sub_keep(&mut st);
-            let got = st.sk.subs.get("agent-1").cloned();
-            assert_eq!(st.sk.timer.is_some(), got.is_some());
-            assert_eq!(st.sk.keeps(rush_core::time::now()), got.is_some());
-            drop(st);
-            got
-        };
-        let kept = |id: &str, ago: Ms| {
-            let h = ended_on(id);
-            let mut st = h.lock();
-            let f = st.sk.subs.get_mut("agent-1").unwrap();
-            f.last -= ago + 4 * MIN;
-            f.refreshed = f.last + 4 * MIN;
-            f.refreshes = 1;
-            h.arm_sub_keep(&mut st);
-            // Its process ended.
-            st.conn = None;
-            h.sub_gone(&mut st);
-            assert!(st.sk.subs.is_empty() && st.sk.timer.is_none());
-            h.arm_sub_keep(&mut st);
-        };
-        kept("sr-again", MIN);
-        assert!(again("sr-again", "sid", "another").is_none());
-        kept("sr-again", MIN);
-        assert!(again("sr-again", "another", "me").is_none());
-        kept("sr-again", MIN);
-        let f = again("sr-again", "sid", "me").expect("followed on");
-        assert_eq!((f.id.as_str(), f.refreshes, f.context), ("a1", 1, 100_500));
-        assert!(f.ended > 0 && f.ttl == SHORT);
-        kept("sr-late", 5 * MIN);
-        assert!(again("sr-late", "sid", "me").is_none(), "it had lapsed");
-        assert!(!dir("sr-late").join(FILE).exists());
-    }
-
     /// The host asks its agent, says what came of it as an event, and the
-    /// session stays as idle as it was: no turn, no message, no change to
-    /// what's running.
+    /// session stays as it was: no turn, no message, no change to what's
+    /// running. A held queue doesn't matter: the subagent works on.
     #[test]
     fn the_host_refreshes_and_only_says_so() {
         let _home = crate::testing::Home::new();
@@ -2100,16 +2437,13 @@ mod tests {
         crate::server::tests::with_conn(&h, c.clone());
         let before = {
             let mut st = h.lock();
-            st.info.state = "idle".into();
+            st.info.queue_held = true;
             st.sk.on = true;
-            let ev = event::Event::TaskStarted(subagent(false, ""));
+            let ev = event::Event::TaskStarted(subagent("agent-1", "a1"));
             h.sub_task(&mut st, &ev);
-            h.sub_message(&mut st, &said("agent-1", wrote(100_000), &[]));
-            h.sub_task(&mut st, &event::Event::TaskDone(done("completed")));
+            h.sub_message(&mut st, &asked("m1", &[("tu-1", "Fetch", "")]));
             // Four and a half minutes later.
-            let f = st.sk.subs.get_mut("agent-1").unwrap();
-            assert!(f.ended > 0);
-            f.last -= 4 * MIN + 30_000;
+            st.sk.subs.get_mut("agent-1").unwrap().last -= 4 * MIN + 30_000;
             (st.turn, st.info.to_json())
         };
         h.sub_keep();
@@ -2118,7 +2452,13 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "never came back");
             std::thread::yield_now();
         }
-        assert_eq!(*c.asked.lock().unwrap(), [("a1".to_string(), true)]);
+        let asks = c.asked.lock().unwrap().clone();
+        let left = asks[0].1 - rush_core::time::now();
+        assert!(asks.len() == 1 && asks[0].0 == "a1");
+        assert!(
+            (10_000..=27_000).contains(&left),
+            "before it lapses: {left}"
+        );
         {
             let st = h.lock();
             assert_eq!(st.sk.subs["agent-1"].refreshes, 1);
@@ -2135,7 +2475,7 @@ mod tests {
             .collect();
         assert_eq!(said.len(), 1, "{b}");
         let v = &said[0];
-        assert_eq!((&v["how"], &v["ended"]), (&json!("fork"), &json!(true)));
+        assert_eq!(v["how"], "fork");
         assert_eq!((&v["read"], &v["written"]), (&json!(100_000), &json!(500)));
     }
 }

@@ -11,7 +11,7 @@
   ▍ Keep idle conversations warm   ‹ on           ›                         │ A provider keeps a session's prompt
       for                          ‹ 15 minutes   ›                         │ cached for a while after its last
       compact long waits           ‹ off          ›                         │ request (Claude: 5 minutes, or an
-    Keep subagents' cache warm     ‹ on           ›                         │ hour), and a message after that pays
+    Keep waiting subagents' cache  ‹ on           ›                         │ hour), and a message after that pays
       slow commands in background  ‹ on           ›                         │ to write the whole context again:
     Claude Code subagents' cache   ‹ automatic    ›                         │ 1.25× the input price for a 5-minute
     Smallest worth keeping         ‹ 20k tokens   ›                         │ cache, 2× for an hour's. Just before

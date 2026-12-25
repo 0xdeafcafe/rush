@@ -9,12 +9,12 @@ import type { EngineInterface, Register } from 'claude-code'
 
 const MARK = 'rush cache refresh'
 const PROMPT = 'Cache refresh. Use no tools. Reply with the single word ok.'
-// How often the asks are read, and how long after the session began or a
-// subagent last did something: rush refreshes for up to 30 minutes.
+// How often the asks are read, and how long after a subagent started or a
+// tool was last called: rush refreshes for up to 27 minutes.
 const EVERY_MS = 5_000
 const LISTEN_MS = 40 * 60_000
 
-type Ask = { n: number; agent: string; waiting: boolean; before: number }
+type Ask = { n: number; agent: string; before: number }
 
 const forks = new Set<string>()
 const taken = new Set<number>()
@@ -27,12 +27,8 @@ async function refresh($: EngineInterface, a: Ask): Promise<string | undefined> 
   if ((await $.clock.now()) > a.before) return 'its cache would have lapsed'
   const it = (await $.agent.list()).find((x: any) => x.id === a.agent)
   if (forks.has(a.agent) || it?.description === MARK) return 'it is a refresh itself'
-  if (a.waiting) {
-    // Which call it waits on is rush's to know: Poll's is no tool.call here.
-    if (it?.taskStatus !== 'running') return 'it is ' + (it?.taskStatus ?? 'gone')
-  } else if (it !== undefined && it.taskStatus !== 'completed') {
-    return 'it is ' + it.taskStatus
-  }
+  // What it waits on is rush's to know: a call, or, once it has ended, a job.
+  if (it?.taskStatus !== 'running' && it?.taskStatus !== 'completed') return 'it is ' + (it?.taskStatus ?? 'gone')
   starting++
   try {
     const s = await $.agent.spawn({
@@ -81,11 +77,7 @@ async function listen($: EngineInterface) {
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
-    if (await $.env.get('RUSH_SUBAGENT_KEEP')) {
-      // One resumed may be asked for a subagent that ended before.
-      await listen($)
-      $.ui.log('ready')
-    }
+    if (await $.env.get('RUSH_SUBAGENT_KEEP')) $.ui.log('ready')
     return r
   })
 
@@ -95,17 +87,18 @@ export const register: Register = (on) => {
     return next(e)
   })
 
+  // Anyone's: a subagent may only ever run scripts, which are no tool.call.
   on('tool.call', async ($, e, next) => {
-    const id = e.agentId
-    if (id === undefined) return next(e)
-    if (forks.has(id)) return { deny: 'A cache refresh uses no tools. Reply with the single word ok.' }
+    if (forks.has(e.agentId ?? '')) return { deny: 'A cache refresh uses no tools. Reply with the single word ok.' }
     await listen($)
     return next(e)
   })
 
   // Your own SubagentStart and SubagentStop hooks hear nothing of a refresh.
-  on('classic.SubagentStart', async (_$, e, next) =>
-    forks.has(e.agent_id) || (starting > 0 && e.agent_type === 'fork') ? {} : next(e),
-  )
+  on('classic.SubagentStart', async ($, e, next) => {
+    if (forks.has(e.agent_id) || (starting > 0 && e.agent_type === 'fork')) return {}
+    await listen($)
+    return next(e)
+  })
   on('classic.SubagentStop', async (_$, e, next) => (forks.has(e.agent_id) ? {} : next(e)))
 }

@@ -110,7 +110,6 @@ pub(crate) struct Fork {
 struct Ask {
     n: Ms,
     agent: String,
-    ended: bool,
     before: Ms,
     started: bool,
     tx: Sender<Result<Refreshed, String>>,
@@ -192,9 +191,9 @@ impl Refresher {
         Ok(())
     }
 
-    /// Asks for a refresh of the cache of agent, which has ended or waits
-    /// on a call, and waits for it.
-    pub fn refresh(&self, agent: &str, ended: bool) -> Result<Refreshed, String> {
+    /// Asks for a refresh of the cache of agent, which waits on a call or a
+    /// job, to begin before then, and waits for it.
+    pub fn refresh(&self, agent: &str, before: Ms) -> Result<Refreshed, String> {
         self.can()?;
         let (tx, rx) = channel();
         let n = {
@@ -211,8 +210,7 @@ impl Refresher {
             st.asks.push(Ask {
                 n,
                 agent: agent.into(),
-                ended,
-                before: at + START_WITHIN.as_millis() as Ms,
+                before: before.min(at + START_WITHIN.as_millis() as Ms),
                 started: false,
                 tx,
             });
@@ -241,7 +239,7 @@ impl Refresher {
             .asks
             .iter()
             .filter(|a| !a.started)
-            .map(|a| json!({"n": a.n, "agent": a.agent, "waiting": !a.ended, "before": a.before}))
+            .map(|a| json!({"n": a.n, "agent": a.agent, "before": a.before}))
             .collect();
         if asks.is_empty() {
             return match std::fs::remove_file(&self.path) {
@@ -338,8 +336,8 @@ impl Refresher {
             return false;
         }
         let mut st = self.lock();
-        // A fork of a subagent its parent waited on names none once that
-        // has ended. The module takes the asks one at a time, in order.
+        // One that names no subagent is the first ask's: the module takes
+        // them one at a time, in order.
         let mut agent = r.parent_task_id;
         let waits = |a: &&mut Ask| !a.started && (agent.is_empty() || a.agent == agent);
         if let Some(a) = st.asks.iter_mut().find(waits) {

@@ -1607,14 +1607,16 @@ impl Host {
         (st, r)
     }
 
-    /// Its subagents' caches are kept while they wait on long calls, and
-    /// for a while after they end, as Settings › Usage › Prompt cache says,
-    /// where its agent can.
+    /// Its subagents' caches are kept while they wait, as Settings › Usage ›
+    /// Prompt cache says, where its agent can.
     fn set_sub_keep(&self, st: &mut State, keep: &rush_state::config::CacheKeep, kind: &str) {
         st.sk.on =
             keep.subagents_on_for(kind) && self.reg.supports(kind, Feature::SubagentKeepWarm);
         st.sk.settings = keep.settings();
         st.sk.project = st.cfg.cwd.clone();
+        st.sk.took = Some(|project, command| {
+            rush_state::took::took(&rush_state::took::path(), project, command)
+        });
     }
 
     /// Waits, the lock let go meanwhile, for an agent being stopped to
@@ -1910,7 +1912,6 @@ impl Host {
                 let _ = rush_plugin::ensure_broker();
             });
         }
-        let resumes = o.resume && !o.fork;
         let (key, sink) = self.agent_sink(st, &mut o);
         let conn = match d.start(o, sink) {
             Ok(c) => c,
@@ -1925,9 +1926,6 @@ impl Host {
             st.info.home = m.home();
             st.info.home_at = Time::now();
             st.info.login = m.login();
-        }
-        if resumes {
-            self.sub_ended_back(st);
         }
         st.info.claude_pid = conn.pid().unwrap_or(0) as i64;
         st.info.error.clear();
@@ -3878,7 +3876,6 @@ impl Host {
                 if !e.session_id.is_empty() && e.session_id != st.cfg.session_id {
                     // The agent names its own sessions, and a fork's copy has
                     // an id of its own: later starts resume this one.
-                    st.sk.forget_ended();
                     st.cfg.session_id = e.session_id.clone();
                     st.cfg.fork = false;
                     self.save_config(st);

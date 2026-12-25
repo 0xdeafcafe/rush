@@ -1057,9 +1057,9 @@ impl SubagentKeeper for ClaudeConn {
         self.0.refresher.can()
     }
 
-    fn refresh(&self, task: &str, ended: bool) -> adapter::Result<adapter::Refreshed> {
+    fn refresh(&self, task: &str, before: Ms) -> adapter::Result<adapter::Refreshed> {
         let c = self.0.clone();
-        let r = c.refresher.refresh(task, ended);
+        let r = c.refresher.refresh(task, before);
         std::thread::spawn(move || {
             // Claude Code writes the last of a fork's transcript as it ends.
             std::thread::sleep(TIDY_AFTER);

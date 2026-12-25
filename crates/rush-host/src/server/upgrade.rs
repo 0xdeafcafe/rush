@@ -239,8 +239,6 @@ impl Host {
         st.options.clear();
         let keep = rush_state::Store::load().config.cache_keep;
         self.set_sub_keep(st, &keep, a.kind().as_str());
-        self.sub_ended_back(st);
-        self.arm_sub_keep(st);
         st.info.claude_pid = conn.pid().unwrap_or(pid) as i64;
         Ok(())
     }

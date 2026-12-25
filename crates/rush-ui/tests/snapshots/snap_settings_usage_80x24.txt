@@ -11,7 +11,7 @@
   ▍ Keep idle conversations warm    ‹ on           ›
       for                           ‹ 15 minutes   ›
       compact long waits            ‹ off          ›
-    Keep subagents' cache warm      ‹ on           ›
+    Keep waiting subagents' cache   ‹ on           ›
       slow commands in background   ‹ on           ›
     Claude Code subagents' cache    ‹ automatic    ›
   Keep idle conversations warm
