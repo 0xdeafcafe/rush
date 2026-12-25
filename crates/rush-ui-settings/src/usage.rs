@@ -60,7 +60,7 @@ pub fn sections(m: &Model) -> Vec<Section> {
 }
 
 /// Prompt cache: keeping idle conversations' caches warm (or compacting
-/// them for a long wait), subagents' caches, and the numbers both
+/// them for a long wait), waiting subagents' caches, and the numbers both
 /// go by.
 pub fn cache_sections(m: &Model) -> Vec<Section> {
     let k = config(m).cache_keep.clone();
@@ -107,15 +107,15 @@ pub fn cache_sections(m: &Model) -> Vec<Section> {
         ));
     }
     rows.push(choice(
-        "Keep subagents' cache warm",
+        "Keep waiting subagents' cache",
         on_off(k.subagents),
-        "A subagent waiting on a long command (a test run, a build) past its cache's life pays to write its whole context again when the command returns. A minute before that, rush moves the command to the background, where it runs on, so the subagent makes its next request while its cache is still warm. Where nothing can be moved, and for up to 30 minutes after a subagent of the main conversation has ended its turn, Claude Code makes one small request against the subagent's own cache instead, a tenth of its context's price, so a message to it finds the cache warm. The subagent and the conversation see nothing of it, and it stops before it costs half the rewrite. Each is in the session's events as subagent-cache-kept. Read as a session starts.",
+        "A subagent waiting on a long command (a test run, a build) past its cache's life pays to write its whole context again when the command returns. A minute before that, rush moves the command to the background, where it runs on, so the subagent makes its next request while its cache is still warm. Where nothing can be moved, Claude Code makes one small request against the subagent's own cache instead, a tenth of its context's price, so its next request finds the cache warm. The subagent and the conversation see nothing of it, and it stops before it costs half the rewrite. Each is in the session's events as subagent-cache-kept. Read as a session starts.",
         &[
             (
                 "on",
-                "a subagent's cache is kept while it waits, and for a while after it ends.",
+                "a subagent's cache is kept while it waits.",
             ),
-            ("off", "subagents' caches lapse once they wait or end."),
+            ("off", "subagents' caches lapse while they wait."),
         ],
         set(|m, v| config_mut(m).cache_keep.subagents = v == "on"),
     ));

@@ -96,7 +96,7 @@ fn refreshes_a_subagents_cache() {
     want_in(&args, &["--plugin-dir", &root.display().to_string()]);
     let k = c.subagent_keeper().unwrap();
     k.refresher().unwrap();
-    let r = k.refresh("a1", true).unwrap();
+    let r = k.refresh("a1", i64::MAX).unwrap();
     assert_eq!((r.read, r.wrote, r.output), (31_558, 501, 4));
     want_in(&log.display().to_string(), &[r#""agent":"a1""#]);
     let Event::TaskStarted(t) = next(&rx) else {

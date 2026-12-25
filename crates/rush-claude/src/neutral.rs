@@ -42,7 +42,7 @@ impl Neutral {
             && !self.subagents.contains_key(&m.agent_id)
         {
             self.subagents
-                .insert(m.agent_id, m.parent_tool_use_id.clone());
+                .insert(m.agent_id.clone(), m.parent_tool_use_id.clone());
         }
         let mut out = event::Message {
             recorded_at: 0,
@@ -72,7 +72,8 @@ impl Neutral {
                     ..Part::default()
                 }),
                 BlockKind::ToolUse => {
-                    let c = tools::call(&b.id, &b.name, b.input.as_deref());
+                    let mut c = tools::call(&b.id, &b.name, b.input.as_deref());
+                    c.by = m.agent_id.clone();
                     self.calls.insert(b.id, c.kind);
                     out.parts.push(Part {
                         kind: PartKind::ToolCall,

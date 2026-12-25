@@ -83,7 +83,12 @@ fn turn_ends(h: &Host) {
 /// takes up on its own after it, to the user's next message.
 #[test]
 fn an_ask_for_a_model_ends_with_the_next_message() {
-    let _home = Home::new();
+    let home = Home::new();
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"modelTiers":{"fable":"by-name"}}"#,
+    )
+    .unwrap();
     let send = |text: &str, guide: bool| {
         op("send", |o| {
             o.text = text.into();
@@ -216,7 +221,12 @@ fn an_ask_for_a_model_ends_with_the_next_message() {
 /// notes, or what the question itself or a call's input says.
 #[test]
 fn only_the_users_words_ask_for_a_model_by_name() {
-    let _home = Home::new();
+    let home = Home::new();
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"modelTiers":{"fable":"by-name"}}"#,
+    )
+    .unwrap();
     let answer = |v: Value| {
         op("allow", |o| {
             o.id = "q1".into();

@@ -17,26 +17,24 @@
 //! is that request, against the rewrite it saves, and the rule spends no
 //! more than half that rewrite on step-ins in a row.
 //!
-//! Where no call can be moved, and once the subagent has ended its turn,
-//! its agent may still be able to refresh the cache by itself: a fork of
-//! the subagent makes one small request that reads its whole context and
-//! adds nothing to it ([`Step::Refresh`]; Claude Code, through a plugin
-//! module rush gives it). A subagent that waits is sure to need its cache;
-//! one that ended is kept for [`REST`], as it may be sent another message.
-//! Only a 5-minute cache is refreshed: an hour's outlasts nearly every
-//! wait.
+//! Where no call can be moved, its agent may still be able to refresh the
+//! cache by itself: a fork of the subagent makes one small request that
+//! reads its whole context and adds nothing to it ([`Step::Refresh`];
+//! Claude Code, through a plugin module rush gives it). Only a 5-minute
+//! cache is refreshed: an hour's outlasts nearly every wait. One that ended
+//! with a job of its own running is woken as that ends, so it waits too
+//! ([`Doing::Job`]). Any other that ended is left alone: most are never
+//! sent another message, so keeping their caches costs about what it saves.
+//! A wait known to outlast the refreshes the rule allows gets none.
 //!
 //! [`ahead`] is the same rule a step earlier: a command that took longer
 //! than the cache lives the last time it ran in this project runs in the
 //! background from the start. The numbers are in DESIGN.md, "Subagents'
 //! cache".
 
-use crate::cachekeep::{LEAD, READ, Settings, most_bumps, penalty};
+use crate::cachekeep::{LEAD, READ, Settings, most_bumps, penalty, write};
 use crate::subcache::SHORT;
 use crate::time::Ms;
-
-/// How long a subagent that ended its turn has its cache refreshed for.
-pub const REST: Ms = 30 * 60_000;
 
 /// How long before the cache would lapse a second refresh in a row goes:
 /// the one before began when rush saw it begin, so only the time to start
@@ -62,6 +60,8 @@ pub enum Doing {
     /// Between requests, or writing one: its next request is its own.
     #[default]
     Working,
+    /// Ended, with a job of its own running that wakes it as it ends.
+    Job,
     /// Waiting on nothing of its own (a teammate waiting for a message).
     Idle,
     /// Done: its cache is no use to anyone now.
@@ -80,14 +80,19 @@ pub struct Sub {
     pub doing: Doing,
     /// Times in a row rush has stepped in for it already.
     pub steps: u32,
-    /// Whether its agent can refresh its cache outside its own turn now.
+    /// Whether its agent can refresh its cache outside its own turn now,
+    /// and why not, where that's known.
     pub can_refresh: bool,
+    pub no_refresh: &'static str,
     /// When the last refresh since its last request began, and how many
     /// there were; 0 with none.
     pub refreshed: Ms,
     pub refreshes: u32,
-    /// When it ended its turn; 0 while it works.
-    pub ended: Ms,
+    /// What those cost, and the last of them, as [`cost`] counts it.
+    pub spent: i64,
+    pub last_cost: i64,
+    /// When what it waits on is known to end; 0 when it isn't.
+    pub until: Ms,
 }
 
 /// What to do for a subagent's cache now.
@@ -108,7 +113,7 @@ pub enum Step {
 /// max_bumps, the most step-ins (0: half a rewrite). Its other settings
 /// are the idle sessions'.
 pub fn decide(s: &Settings, x: &Sub, now: Ms) -> Step {
-    if x.doing == Doing::Finished && !x.can_refresh {
+    if x.doing == Doing::Finished {
         return Step::Let("it has finished");
     }
     if x.ttl <= 2 * LEAD || x.last_request == 0 {
@@ -135,8 +140,9 @@ pub fn decide(s: &Settings, x: &Sub, now: Ms) -> Step {
                 "another call it waits on can't be moved to the background",
             );
         }
+        Doing::Job => return refresh(s, x, now, "it ended, and waits on a job of its own"),
         Doing::Calling { call, .. } => call,
-        Doing::Finished => return refresh(s, x, now, "it has finished"),
+        Doing::Finished => return Step::Let("it has finished"),
     };
     if x.context < s.min_context {
         return Step::Let("its context is too small to be worth it");
@@ -158,25 +164,42 @@ pub fn lead(refreshed: Ms) -> Ms {
 }
 
 /// Whether to refresh the cache of x, whose turn nothing can give back;
-/// cant is why it would lapse without.
+/// cant is why it needs one.
 fn refresh(s: &Settings, x: &Sub, now: Ms, cant: &'static str) -> Step {
-    if !x.can_refresh || x.ttl > SHORT {
+    if x.ttl > SHORT || (!x.can_refresh && x.no_refresh.is_empty()) {
         return Step::Let(cant);
+    }
+    if !x.can_refresh {
+        return Step::Let(x.no_refresh);
     }
     if x.context < s.min_context {
         return Step::Let("its context is too small to be worth it");
     }
-    if x.ended > 0 && now - x.ended >= REST {
-        return Step::Let("it ended longer ago than its cache is kept for");
-    }
-    if x.refreshes >= most_bumps(s.max_bumps, x.ttl) {
+    let most = most_bumps(s.max_bumps, x.ttl);
+    if x.refreshes >= most {
         return Step::Let("its refreshes would cost more than half the rewrite");
+    }
+    // The one now, and every other it may still have, each as late as it can.
+    let lasts = now + Ms::from(most - x.refreshes - 1) * (x.ttl - REFRESH_LEAD) + x.ttl;
+    if x.until > lasts {
+        return Step::Let("what it waits on is known to outlast its refreshes");
     }
     let (step, lapse) = worth(x.ttl, x.context);
     if f64::from(x.refreshes + 1) * step >= lapse {
         return Step::Let("its refreshes would cost more than the rewrite");
     }
+    // By what they did cost: one may write more than its few words, where
+    // its agent tells the fork what changed since (an instruction file).
+    if s.max_bumps == 0 && (x.spent + x.last_cost) as f64 > lapse / 2.0 {
+        return Step::Let("its refreshes cost more than half the rewrite");
+    }
     Step::Refresh
+}
+
+/// What a refresh of a 5-minute cache cost, in input tokens: what it read,
+/// wrote and said (output is 5 times the input's price).
+pub fn cost(read: i64, wrote: i64, output: i64) -> i64 {
+    (READ * read as f64 + write(SHORT) * wrote as f64) as i64 + 5 * output
 }
 
 /// Whether a refresh that read and wrote these tokens missed the cache of
@@ -198,6 +221,34 @@ pub fn worth(ttl: Ms, context: i64) -> (f64, f64) {
 /// it ran past the point [`decide`] would move it anyway.
 pub fn ahead(took: Ms, ttl: Ms) -> bool {
     ttl > 2 * LEAD && took >= ttl - LEAD
+}
+
+/// How long command surely runs, by the `sleep`s it begins with; 0 when it
+/// begins with none.
+pub fn sleeps(command: &str) -> Ms {
+    let mut all = 0.0;
+    for c in command.replace("&&", ";").split([';', '\n']).map(str::trim) {
+        let Some(n) = c.strip_prefix("sleep ") else {
+            if c.is_empty() || c == "true" {
+                continue;
+            }
+            break;
+        };
+        for n in n.split_whitespace() {
+            let (n, unit) = match n.as_bytes().last() {
+                Some(b'm') => (&n[..n.len() - 1], 60.0),
+                Some(b'h') => (&n[..n.len() - 1], 3600.0),
+                Some(b'd') => (&n[..n.len() - 1], 86_400.0),
+                Some(b's') => (&n[..n.len() - 1], 1.0),
+                _ => (n, 1.0),
+            };
+            let Some(n) = n.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0) else {
+                return (all * 1000.0) as Ms;
+            };
+            all += n * unit;
+        }
+    }
+    (all * 1000.0) as Ms
 }
 
 /// How long a subagent whose cache lives ttl may leave a command in the
@@ -235,15 +286,12 @@ mod tests {
     }
 
     /// One its agent can refresh: refreshed that long ago (0: not since
-    /// its last request), that many times, ended that long ago (0: at
-    /// work).
-    fn rested(x: Sub, refreshed: Ms, refreshes: u32, ended: Ms) -> Sub {
-        let ago = |d: Ms| if d > 0 { T0 - d } else { 0 };
+    /// its last request), that many times.
+    fn rested(x: Sub, refreshed: Ms, refreshes: u32) -> Sub {
         Sub {
             can_refresh: true,
-            refreshed: ago(refreshed),
+            refreshed: if refreshed > 0 { T0 - refreshed } else { 0 },
             refreshes,
-            ended: ago(ended),
             ..x
         }
     }
@@ -251,82 +299,167 @@ mod tests {
     #[test]
     fn when_to_refresh() {
         const LATE: Ms = 4 * MIN + 30_000;
-        let done = |ago, ctx| sub(ago, FIVE, ctx, Doing::Finished, 0);
         let waits = |ago, doing| sub(ago, FIVE, 100_000, doing, 0);
         let cases: &[(&str, Sub, Step)] = &[
             (
-                "ended, about to lapse",
-                rested(done(4 * MIN, 100_000), 0, 0, 4 * MIN),
-                Step::Refresh,
+                "ended",
+                rested(waits(4 * MIN, Doing::Finished), 0, 0),
+                Step::Let("it has finished"),
             ),
             (
-                "ended, not about to",
-                rested(done(4 * MIN - 1, 100_000), 0, 0, 4 * MIN - 1),
+                "not about to lapse",
+                rested(waits(4 * MIN - 1, calling(false)), 0, 0),
                 Step::Wait,
             ),
             (
                 "refreshed, 4 minutes on",
-                rested(done(8 * MIN, 100_000), 4 * MIN, 1, 8 * MIN),
+                rested(waits(8 * MIN, calling(false)), 4 * MIN, 1),
                 Step::Wait,
             ),
             (
                 "refreshed, 4 and a half on",
-                rested(done(9 * MIN, 100_000), LATE, 1, 9 * MIN),
+                rested(waits(9 * MIN, calling(false)), LATE, 1),
                 Step::Refresh,
             ),
             (
-                "ended, five refreshes had",
-                rested(done(27 * MIN, 100_000), LATE, 5, 27 * MIN),
-                Step::Let("its refreshes would cost more than half the rewrite"),
-            ),
-            (
-                "ended half an hour ago",
-                rested(done(31 * MIN, 100_000), LATE, 3, 30 * MIN),
-                Step::Let("it ended longer ago than its cache is kept for"),
-            ),
-            (
-                "ended, small",
-                rested(done(4 * MIN, 19_999), 0, 0, 4 * MIN),
+                "small",
+                rested(sub(4 * MIN, FIVE, 19_999, calling(false), 0), 0, 0),
                 Step::Let("its context is too small to be worth it"),
             ),
             (
-                "ended, an hour's cache",
-                rested(
-                    sub(59 * MIN, HOUR, 100_000, Doing::Finished, 0),
-                    0,
-                    0,
-                    59 * MIN,
-                ),
-                Step::Let("it has finished"),
+                "an hour's cache",
+                rested(sub(59 * MIN, HOUR, 100_000, calling(false), 0), 0, 0),
+                Step::Let("its call can't be moved to the background"),
             ),
             (
                 "waiting on a call that can't move, three moves before",
-                rested(sub(4 * MIN, FIVE, 100_000, calling(false), 3), 0, 0, 0),
+                rested(sub(4 * MIN, FIVE, 100_000, calling(false), 3), 0, 0),
                 Step::Refresh,
             ),
             (
                 "waiting on one that can beside one that can't",
-                rested(waits(4 * MIN, Doing::Blocked), 0, 0, 0),
+                rested(waits(4 * MIN, Doing::Blocked), 0, 0),
                 Step::Refresh,
             ),
             (
                 "waiting past half an hour",
-                rested(waits(40 * MIN, calling(false)), LATE, 4, 0),
+                rested(waits(40 * MIN, calling(false)), LATE, 4),
                 Step::Refresh,
             ),
             (
+                "waiting, five refreshes had",
+                rested(waits(27 * MIN, calling(false)), LATE, 5),
+                Step::Let("its refreshes would cost more than half the rewrite"),
+            ),
+            (
+                "ended, a job of its own running",
+                rested(waits(4 * MIN, Doing::Job), 0, 0),
+                Step::Refresh,
+            ),
+            (
+                "ended, a job of its own running, five refreshes had",
+                rested(waits(27 * MIN, Doing::Job), LATE, 5),
+                Step::Let("its refreshes would cost more than half the rewrite"),
+            ),
+            (
                 "a call that can move is moved",
-                rested(waits(4 * MIN, calling(true)), 0, 0, 0),
+                rested(waits(4 * MIN, calling(true)), 0, 0),
                 Step::Move("tu1".into()),
             ),
             (
                 "making its own request",
-                rested(waits(4 * MIN, Doing::Working), 0, 0, 0),
+                rested(waits(4 * MIN, Doing::Working), 0, 0),
                 Step::Wait,
             ),
         ];
         for (name, x, want) in cases {
             assert_eq!(&decide(&Settings::default(), x, T0), want, "{name}");
+        }
+    }
+
+    /// A wait with a known end is kept through whole, or not at all: five
+    /// refreshes last to 27 minutes after the request.
+    #[test]
+    fn a_wait_whose_end_is_known() {
+        const LATE: Ms = 4 * MIN + 30_000;
+        let long = Step::Let("what it waits on is known to outlast its refreshes");
+        for doing in [Doing::Job, Doing::Blocked, calling(false)] {
+            // When its last request was, its refreshes, and when the wait
+            // ends after that request.
+            for (ago, refreshed, n, until, want) in [
+                (4 * MIN, 0, 0, 27 * MIN, Step::Refresh),
+                (4 * MIN, 0, 0, 27 * MIN + 1, long.clone()),
+                (4 * MIN, 0, 0, 60 * MIN, long.clone()),
+                (22 * MIN, LATE, 4, 27 * MIN, Step::Refresh),
+                // It should have ended by now: nothing is known of it.
+                (13 * MIN, LATE, 2, 10 * MIN, Step::Refresh),
+            ] {
+                let x = Sub {
+                    until: T0 - ago + until,
+                    ..rested(sub(ago, FIVE, 100_000, doing.clone(), 0), refreshed, n)
+                };
+                assert_eq!(decide(&Settings::default(), &x, T0), want, "{ago} {until}");
+            }
+        }
+        // One that can move is moved, however long it takes.
+        let x = Sub {
+            until: T0 + HOUR,
+            ..sub(4 * MIN, FIVE, 100_000, calling(true), 0)
+        };
+        assert_eq!(
+            decide(&Settings::default(), &x, T0),
+            Step::Move("tu1".into())
+        );
+    }
+
+    #[test]
+    fn how_long_a_command_sleeps() {
+        for (cmd, want) in [
+            ("sleep 60", MIN),
+            (" sleep 1.5m; echo x", 90_000),
+            ("sleep 1h && sleep 30", HOUR + 30_000),
+            ("true; sleep 1m 1s", 61_000),
+            ("sleep $N", 0),
+            ("cargo test; sleep 60", 0),
+            ("while true; do sleep 60; done", 0),
+            ("sleepy 60", 0),
+            ("", 0),
+        ] {
+            assert_eq!(sleeps(cmd), want, "{cmd}");
+        }
+    }
+
+    /// Refreshes stop by what they cost, once that passes half the rewrite:
+    /// 57,500 tokens' worth of a 100k context.
+    #[test]
+    fn what_refreshes_cost() {
+        const LATE: Ms = 4 * MIN + 30_000;
+        let small = cost(100_000, 600, 10);
+        let big = cost(100_000, 20_000, 10);
+        assert_eq!((small, big), (10_800, 35_050));
+        let over = Step::Let("its refreshes cost more than half the rewrite");
+        for (costs, max, want) in [
+            (&[small; 4][..], 0, Step::Refresh),
+            (&[big][..], 0, over.clone()),
+            (&[small, small, big][..], 0, over),
+            (&[big, small][..], 0, Step::Refresh),
+            // As many as you set.
+            (&[big, big][..], 9, Step::Refresh),
+        ] {
+            let x = Sub {
+                spent: costs.iter().sum(),
+                last_cost: costs[costs.len() - 1],
+                ..rested(
+                    sub(20 * MIN, FIVE, 100_000, calling(false), 0),
+                    LATE,
+                    costs.len() as u32,
+                )
+            };
+            let s = Settings {
+                max_bumps: max,
+                ..Settings::default()
+            };
+            assert_eq!(decide(&s, &x, T0), want, "{costs:?}");
         }
     }
 
