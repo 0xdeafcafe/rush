@@ -58,9 +58,12 @@ const FILES: [(&str, &str); 3] = [
     ("hooks/register.ts", include_str!("submod/register.ts")),
 ];
 
-/// How long the module has to start a refresh (it looks every 5 seconds),
-/// and the refresh to end.
-const START_WITHIN: Duration = Duration::from_secs(25);
+/// The module begins a refresh until the time its ask names, and says when
+/// that has passed: how long after it the word is waited for (it looks every
+/// 5 seconds, and a loaded computer takes many to start a fork). A wait
+/// given up before would leave a fork that starts unheard, beside another
+/// one asked for. Then how long the refresh has to end.
+const START_GRACE: Duration = Duration::from_secs(30);
 const END_WITHIN: Duration = Duration::from_secs(120);
 
 /// How many of the last forks are known, for a line of one that comes late.
@@ -210,14 +213,15 @@ impl Refresher {
             st.asks.push(Ask {
                 n,
                 agent: agent.into(),
-                before: before.min(at + START_WITHIN.as_millis() as Ms),
+                before,
                 started: false,
                 tx,
             });
             self.write(&st).map_err(|e| e.to_string())?;
             n
         };
-        let mut r = rx.recv_timeout(START_WITHIN);
+        let left = u64::try_from(before.saturating_sub(now())).unwrap_or(0);
+        let mut r = rx.recv_timeout(Duration::from_millis(left).saturating_add(START_GRACE));
         if r.is_err() && self.lock().asks.iter().any(|a| a.n == n && a.started) {
             r = rx.recv_timeout(END_WITHIN);
         }
