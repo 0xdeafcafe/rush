@@ -270,9 +270,6 @@ impl Server {
             ["api", "sessions", id, "overview"] if !id.is_empty() => {
                 allow(get, "GET, HEAD").unwrap_or_else(|| self.overview(id))
             }
-            ["api", "sessions", id, "views"] if !id.is_empty() => {
-                allow(get, "GET, HEAD").unwrap_or_else(|| self.views(id))
-            }
             ["api", "sessions", id, "subagents"] if !id.is_empty() => {
                 allow(get, "GET, HEAD").unwrap_or_else(|| self.subagents(id))
             }
@@ -827,8 +824,13 @@ impl Server {
         let full = r.query_get("full").as_deref() == Some("1");
         let resume = r.query_get("resume").as_deref() == Some("1");
         let tail = resume && !full && r.query_get("tail").as_deref() == Some("1");
+        // Where it left off: the header is EventSource's own, sent when it
+        // reconnects by itself; ?after= is the app opening another.
         let mut after = if resume {
-            r.header("last-event-id").to_owned()
+            match r.header("last-event-id") {
+                "" => r.query_get("after").unwrap_or_default(),
+                id => id.to_owned(),
+            }
         } else {
             String::new()
         };
@@ -1057,15 +1059,6 @@ impl Server {
         } else {
             empty()
         }
-    }
-
-    /// The live panels its agent keeps beside the chat (rush view), the
-    /// one updated last first. Rust-only.
-    fn views(&self, id: &str) -> Response {
-        if !valid_id(id) || rush_host::read_info(id).is_err() {
-            return fail(404, "no such session");
-        }
-        write_json(&json!({ "views": rush_host::views::views(id).0 }))
     }
 
     /// The session's numbers at a glance — the TUI's Overview view: its
