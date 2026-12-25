@@ -1145,6 +1145,7 @@ fn send_once(
     if resumed {
         c.cause = woke;
     }
+    c.typed = std::env::var(rush_host::TYPED_ENV).ok();
     // The host replays the conversation first and ends the replay with
     // its info: what comes after that answers this send.
     let mut peer_proto = 0;

@@ -211,6 +211,8 @@ pub(crate) fn spawn_on(mut cfg: Config, exe: Option<&Path>) -> Result<Config> {
     } else {
         cfg.cause.clone()
     };
+    // Said of one message, not of the session it wakes.
+    cmd.env_remove(crate::TYPED_ENV);
     if !cause.is_empty() {
         cmd.env("RUSH_CAUSE", &cause);
     }
@@ -941,6 +943,9 @@ pub struct Client {
     /// The ev of what this client's ops come of, for the host's events;
     /// "" is this process's own cause.
     pub cause: String,
+    /// The user's own words in what's sent next, where there is more
+    /// around them (Op.typed); None when all of it is theirs.
+    pub typed: Option<String>,
     w: Mutex<UnixStream>,
 }
 
@@ -986,6 +991,7 @@ impl Client {
         let cl = Client {
             lines: rx,
             cause: String::new(),
+            typed: None,
             w: Mutex::new(c),
         };
         if proto > 0 {
@@ -1003,6 +1009,9 @@ impl Client {
         } else {
             self.cause.clone()
         };
+        if o.op == "send" && o.typed.is_none() {
+            o.typed = self.typed.clone();
+        }
         let mut b = crate::json::line(&o);
         b.push(b'\n');
         let mut w = self.w.lock().unwrap_or_else(|e| e.into_inner());

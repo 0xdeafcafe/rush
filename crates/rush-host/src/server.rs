@@ -25,7 +25,7 @@
 //! answers spawned agents report, the feed, plugins' tools) is part two of
 //! the port: each such point is marked "part two".
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufWriter, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -526,6 +526,9 @@ pub(crate) struct State {
     /// What rush, or another agent, last sent this one the way your
     /// messages go: not your words (note_asked).
     not_yours: String,
+    /// The last messages that held more than your words, and your words in
+    /// each (Op.typed): the queue keeps and joins only whole texts.
+    typed: VecDeque<(String, String)>,
     /// Where each queued image is read from, by its path.
     pics: HashMap<String, String>,
     /// The session's slash command list, kept apart from the ring.
@@ -998,6 +1001,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         after_ask: false,
         go_now: 0,
         not_yours: String::new(),
+        typed: VecDeque::new(),
         pics: HashMap::new(),
         commands: None,
         ctx_out: false,
@@ -3514,6 +3518,9 @@ impl Host {
             return r;
         }
         if o.op == "send" {
+            if let Some(yours) = &o.typed {
+                note_typed(&mut self.lock().typed, &o.text, yours);
+            }
             return self.once(&o.key, &o.text, || {
                 if o.guide {
                     self.guide_exchange(&o.text, &o.images, o.exchange.clone(), &o.cause)?;
@@ -5199,6 +5206,10 @@ impl Host {
         {
             return;
         }
+        let text = typed_in(&st.typed, text);
+        if text.trim().is_empty() {
+            return; // none of it is yours
+        }
         let turn = st.info.turn_began.to_ms();
         let same = st.info.state != "idle" && st.cfg.asked_turn == turn;
         let mut asked = if same {
@@ -5207,7 +5218,7 @@ impl Host {
             Vec::new()
         };
         let tiers = rush_state::Store::load().config.model_tiers;
-        for n in adapter::others::names_said(&tiers, text) {
+        for n in adapter::others::names_said(&tiers, &text) {
             if !asked.contains(&n) {
                 asked.push(n);
             }
@@ -5685,6 +5696,34 @@ fn same_conn(a: &Option<Arc<dyn Conn>>, b: &Option<Arc<dyn Conn>>) -> bool {
         (None, None) => true,
         _ => false,
     }
+}
+
+/// How many messages' own words are kept: more than ever wait at once.
+const TYPED_KEPT: usize = 32;
+
+/// Keeps which words of text its user typed (Op.typed), in place of what
+/// the same text said before.
+fn note_typed(kept: &mut VecDeque<(String, String)>, text: &str, yours: &str) {
+    kept.retain(|(t, _)| t != text);
+    if text.is_empty() || text == yours {
+        return;
+    }
+    kept.push_back((text.into(), yours.into()));
+    if kept.len() > TYPED_KEPT {
+        kept.pop_front();
+    }
+}
+
+/// text with each message kept in it cut down to its user's own words:
+/// one message, or several the queue joined.
+fn typed_in(kept: &VecDeque<(String, String)>, text: &str) -> String {
+    let mut text = text.to_string();
+    for (whole, yours) in kept {
+        if text.contains(whole.as_str()) {
+            text = text.replace(whole.as_str(), yours);
+        }
+    }
+    text
 }
 
 /// The answers a question's reply carries, by the question's words.

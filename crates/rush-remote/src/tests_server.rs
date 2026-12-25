@@ -685,6 +685,11 @@ fn web_controls_reach_the_host() {
             serde_json::json!({"op":"send","text":"turn left","guide":true}),
         ),
         (
+            "with whose words it holds",
+            r#"{"op":"send","text":"a note\n\ngo","typed":"go"}"#,
+            serde_json::json!({"op":"send","text":"a note\n\ngo","typed":"go"}),
+        ),
+        (
             "stop the turn",
             r#"{"op":"interrupt"}"#,
             serde_json::json!({"op":"interrupt"}),

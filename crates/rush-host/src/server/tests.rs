@@ -215,6 +215,73 @@ fn an_ask_for_a_model_ends_with_the_next_message() {
     assert!(!allowed("asks0004"), "its parent's next message");
 }
 
+/// A relay says which words of its message the user typed: only those ask,
+/// whatever it puts around them, queued, joined or sent at once, and the
+/// agent still gets the whole.
+#[test]
+fn a_relays_own_text_asks_for_no_model() {
+    let _home = Home::new();
+    let note = "[memory] the review ran on Fable last week";
+    let relayed = |words: &str, typed: Option<&str>, guide: bool| {
+        op("send", |o| {
+            o.text = format!("{note}\n\n{words}");
+            o.typed = typed.map(str::to_string);
+            o.guide = guide;
+        })
+    };
+    let host_for = |id: &str| {
+        let h = host(Config {
+            id: id.into(),
+            kind: "claude".into(),
+            ..Config::default()
+        });
+        let c = Arc::new(Kept::default());
+        with_conn(&h, c.clone());
+        h.lock().info.state = "idle".into();
+        (h, c)
+    };
+    let allowed = |id: &str| crate::byname::refusal(id, "fable").is_none();
+
+    for (i, (words, typed, want)) in [
+        ("review it", None, true), // an older relay
+        ("review it", Some("review it"), false),
+        ("have Fable review it", Some("have Fable review it"), true),
+        ("another agent says fable", Some(""), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (guide, busy) in [(false, false), (true, false), (false, true)] {
+            let id = format!("relay{i}{}{}", u8::from(guide), u8::from(busy));
+            let (h, c) = host_for(&id);
+            if busy {
+                h.lock().info.state = "working".into();
+            }
+            h.do_op(relayed(words, typed, guide)).unwrap();
+            // Another, queued behind it, is joined to it.
+            if busy {
+                h.do_op(relayed("and the docs", Some("and the docs"), guide))
+                    .unwrap();
+                turn_ends(&h);
+            }
+            assert_eq!(allowed(&id), want, "{words} {typed:?} {guide} {busy}");
+            let got = format!("{:?}", c.got.lock().unwrap());
+            assert!(got.contains(note) && got.contains(words), "{got}");
+        }
+    }
+
+    // None of it the user's: their ask goes on, as with rush's notes.
+    let (h, _) = host_for("relay900");
+    h.do_op(relayed("use fable", Some("use fable"), false))
+        .unwrap();
+    turn_ends(&h);
+    h.do_op(relayed("carry on", Some(""), false)).unwrap();
+    assert!(allowed("relay900"));
+    turn_ends(&h);
+    h.do_op(relayed("thanks", Some("thanks"), false)).unwrap();
+    assert!(!allowed("relay900"));
+}
+
 /// Only the user's own words let agents start a model that runs by name:
 /// a message, one edited in the queue, one told a subagent, an answer to a
 /// question. Never another agent's message, a result it sends back, rush's

@@ -2015,6 +2015,8 @@ pub struct RemoteOp {
     pub op: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -2069,6 +2071,7 @@ impl RemoteOp {
     fn to_op(&self) -> rush_host::Op {
         let mut o = rush_host::Op::named(&self.op);
         o.text = self.text.clone();
+        o.typed = self.typed.clone();
         o.id = self.id.clone();
         o.always = self.always;
         o.input = self.input.clone().filter(|r| r.get() != "null");

@@ -23,6 +23,12 @@ pub struct Op {
     pub exchange: Option<Box<Exchange>>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// send: the user's own words in text, where its sender put more
+    /// around them (a relay's notes, a recalled memory); empty when none
+    /// of it is theirs. Only these ask for a model by name (byname.rs).
+    /// None: all of text is. Rust-only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     #[serde(skip_serializing_if = "zero")]

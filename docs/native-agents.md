@@ -117,7 +117,11 @@ The host looks for the model's word (`fable`) in the user's newest message to th
 
 These never count, and never end an ask: tool results, the agent's own text, rush's notes, a question's wording, and messages from other agents (they carry an `Exchange`).
 
-A message that another program hands over with `rush session send` counts, if it runs outside any session or in the session's own shell. Text that a Claude Code hook or channel adds to the context doesn't go through the host, so it doesn't count. The refusal then tells the agent to ask the user to say the name in a message to the session or in answer to a question.
+A message that another program hands over with `rush session send` counts, if it runs outside any session or in the session's own shell. Text that a Claude Code hook or channel adds to the context doesn't go through the host, so it doesn't count.
+
+A program that relays messages often puts text of its own around the user's words: a header, earlier messages, a recalled memory. It says which words are the user's in the send op's `typed`, or in `RUSH_TYPED` for `rush session send`. Then only those are looked at. An empty value says none of the message is the user's: it neither asks nor ends an ask. The agent still gets the whole message. An older rush ignores both.
+
+The refusal then tells the agent to ask the user to say the name in a message to the session or in answer to a question.
 
 Limits:
 
