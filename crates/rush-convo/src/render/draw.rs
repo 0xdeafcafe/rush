@@ -2064,9 +2064,20 @@ impl<'a> Drawer<'a> {
             .iter()
             .filter(|j| j.running() && j.parent.is_empty())
             .min_by_key(|j| (j.background, j.start))?;
-        let cmd = s.job_command(j);
-        let what = command_words(if cmd.is_empty() { &j.label } else { &cmd }, 32);
+        let what = self.job_words(j, 32);
         (!what.is_empty()).then(|| (what, j.start, j.id.clone(), j.background))
+    }
+
+    /// A task in passing: what the agent said it's for, else its command's
+    /// first words. Go's took the command always, which for a script is
+    /// whatever its first line happens to be.
+    fn job_words(&self, j: &crate::model::Job, w: usize) -> String {
+        let said = one_line(self.s.job_description(j));
+        if !said.is_empty() {
+            return truncate_cells(&said, w);
+        }
+        let cmd = self.s.job_command(j);
+        command_words(if cmd.is_empty() { &j.label } else { &cmd }, w)
     }
 
     /// The command or job of this session that runs beside the turn, the
@@ -2087,8 +2098,7 @@ impl<'a> Drawer<'a> {
             .collect();
         jobs.sort_by_key(|j| j.start);
         let j = jobs.first()?;
-        let cmd = s.job_command(j);
-        let name = command_words(if cmd.is_empty() { &j.label } else { &cmd }, 28);
+        let name = self.job_words(j, 28);
         if name.is_empty() {
             return None;
         }
@@ -3120,7 +3130,13 @@ impl<'a> Drawer<'a> {
                     && !cmd.is_empty()
                     && (!self.peek || chain || shell_shape(self.p, cmd).kind == "write")
                 {
-                    drawn = self.shell_body(Some(id), cmd, indent);
+                    // A long script at a peek would push the conversation
+                    // off the screen: its row says what it's for and which
+                    // command runs, and enter opens it (Rust-only).
+                    let long = chain && self.peek && cmd.lines().count() > PEEK_LINES;
+                    if !long {
+                        drawn = self.shell_body(Some(id), cmd, indent);
+                    }
                     self.marks = echo_marks(cmd);
                     self.script_rows(id, indent);
                     self.chain_keys(id, indent);
@@ -4478,6 +4494,10 @@ pub(crate) fn waiting(s: &Session, t: &Turn) -> bool {
 }
 
 pub(crate) const SPAWN_SHOWN: usize = 4;
+
+/// The most lines of a running script drawn under its row before enter
+/// opens it.
+const PEEK_LINES: usize = 6;
 
 /// How long a turn that has produced nothing is quiet before it's said to
 /// wait on a task in the background.

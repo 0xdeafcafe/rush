@@ -10,6 +10,9 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
+
 use crate::ctx::Ctx;
 
 /// The most a request's body may be: an op's, its images base64 in it
@@ -379,6 +382,14 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
 /// Writes resp; whether the connection may carry another request.
 fn write_response(w: &mut TcpStream, req: &Request, mut resp: Response) -> bool {
     let _hold = resp.hold.take();
+    let zip = zips(req, &resp);
+    if zip {
+        resp.set("Content-Encoding", "gzip");
+        resp.add("Vary", "Accept-Encoding");
+        if let Body::Bytes(b) = &mut resp.body {
+            *b = gzip(b);
+        }
+    }
     let mut head = format!("HTTP/1.1 {} {}\r\n", resp.status, status_text(resp.status));
     let has = |n: &str| resp.headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(n));
     // In order of name, as Go writes them.
@@ -433,7 +444,13 @@ fn write_response(w: &mut TcpStream, req: &Request, mut resp: Response) -> bool 
             }
             let _end = End(req.ctx.clone());
             let mut fw = Flushing(w);
-            f(&mut fw);
+            if zip {
+                let mut z = Zipped(GzEncoder::new(fw, Compression::fast()));
+                f(&mut z);
+                let _ = z.0.finish();
+            } else {
+                f(&mut fw);
+            }
             false
         }
     }
@@ -451,6 +468,52 @@ impl Write for Flushing<'_> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.0.flush()
     }
+}
+
+/// A stream compressed as it goes: each write can be read once it's made.
+struct Zipped<'a>(GzEncoder<Flushing<'a>>);
+
+impl Write for Zipped<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.write_all(b)?;
+        self.0.flush()?;
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+fn gzip(b: &[u8]) -> Vec<u8> {
+    let mut z = GzEncoder::new(Vec::with_capacity(b.len() / 4), Compression::fast());
+    // Into memory: it can't fail.
+    let _ = z.write_all(b);
+    z.finish().unwrap_or_default()
+}
+
+/// Whether resp goes compressed: words, to one that reads gzip. A stream
+/// only to one that asks with ?zip=1, as not everything that reads gzip
+/// reads it as it comes.
+fn zips(req: &Request, resp: &Response) -> bool {
+    let kind = resp.get("Content-Type");
+    let kind = kind.split(';').next().unwrap_or_default();
+    let words = kind.starts_with("text/")
+        || matches!(
+            kind,
+            "application/json" | "image/svg+xml" | "application/manifest+json"
+        );
+    words
+        && req.method != "HEAD"
+        && !matches!(resp.status, 204 | 304)
+        && resp.get("Content-Encoding").is_empty()
+        && req
+            .header("accept-encoding")
+            .split(',')
+            .any(|e| e.trim().split(';').next() == Some("gzip"))
+        && match &resp.body {
+            Body::Bytes(b) => b.len() > 1024,
+            Body::Stream(_) => req.query_get("zip").as_deref() == Some("1"),
+        }
 }
 
 /// Now as HTTP's Date header has it.
@@ -510,6 +573,68 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(19_723), (2024, 1, 1));
         assert!(http_date().ends_with(" GMT"));
+    }
+
+    /// Words go compressed to one that reads gzip; a stream only to one that
+    /// asks, each write readable as it's made.
+    #[test]
+    fn compresses_words_for_those_who_read_it() {
+        use flate2::read::GzDecoder;
+        let long = "session ".repeat(500);
+        let whole = |kind: &str| {
+            let mut r = Response::new(200, long.clone());
+            r.set("Content-Type", kind);
+            r
+        };
+        let live = || {
+            let mut r = Response::stream(200, Box::new(|_: &mut dyn Write| {}));
+            r.set("Content-Type", "text/event-stream");
+            r
+        };
+        let mut done = whole("application/json");
+        done.set("Content-Encoding", "gzip");
+        for (name, path, reads, resp, want) in [
+            ("json", "/x", "gzip, br", whole("application/json"), true),
+            (
+                "a page",
+                "/x",
+                "br;q=1, gzip;q=0.8",
+                whole("text/html; charset=utf-8"),
+                true,
+            ),
+            (
+                "one that reads none",
+                "/x",
+                "",
+                whole("application/json"),
+                false,
+            ),
+            ("a picture", "/x", "gzip", whole("image/png"), false),
+            ("compressed already", "/x", "gzip", done, false),
+            ("a stream", "/x", "gzip", live(), false),
+            ("a stream asked for so", "/x?zip=1", "gzip", live(), true),
+        ] {
+            let r = Request::new("GET", path).with_header("Accept-Encoding", reads);
+            assert_eq!(zips(&r, &resp), want, "{name}");
+        }
+        let mut back = String::new();
+        GzDecoder::new(&gzip(long.as_bytes())[..])
+            .read_to_string(&mut back)
+            .unwrap();
+        assert_eq!(back, long);
+
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut conn = TcpStream::connect(ln.local_addr().unwrap()).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        let mut served = ln.accept().unwrap().0;
+        let mut z = Zipped(GzEncoder::new(Flushing(&mut served), Compression::fast()));
+        let mut d = GzDecoder::new(&mut conn);
+        for said in ["data: one\n\n", "data: two\n\n"] {
+            z.write_all(said.as_bytes()).unwrap();
+            let mut got = vec![0; said.len()];
+            d.read_exact(&mut got).unwrap();
+            assert_eq!(got, said.as_bytes(), "read before the next is written");
+        }
     }
 
     /// Serve ending answers what's being changed first.

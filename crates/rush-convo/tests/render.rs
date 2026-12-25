@@ -1851,3 +1851,37 @@ fn compaction_keeps_the_next_prompt_separate_from_after() {
     }
     assert!(!out.contains("50k → 47k"), "{out}");
 }
+
+// A background command with a description goes by it, not by its first
+// words or by the command its harness names the task by.
+#[test]
+fn a_background_command_goes_by_its_description() {
+    use rush_core::event::{Event, TaskKind, TaskStarted};
+    let mut s = Session::new();
+    s.cwd = "/work/app".into();
+    s.feed(sent("wait for it"), at(0));
+    let input = json!({"command": "D=1\nuntil nc -z host 1; do sleep 9; done", "description": "Wait for the port", "run_in_background": true});
+    s.feed(tool_use("b1", "Bash", input), at(1));
+    s.feed(
+        Event::TaskStarted(TaskStarted {
+            id: "j1".into(),
+            call_id: "b1".into(),
+            kind: TaskKind::Shell,
+            label: "/bin/bash -c 'D=1; until nc'".into(),
+            background: true,
+            ..TaskStarted::default()
+        }),
+        at(1),
+    );
+    s.feed(
+        tool_result("b1", "started in the background", false, None),
+        at(2),
+    );
+    s.feed(done(0.1), at(3));
+    s.feed(sent("and now?"), at(100));
+    let out = text(&Renderer::new().render(&s, &opts(120, at(105))));
+    assert!(
+        out.contains("Wait for the port still running 1m 44s"),
+        "{out}"
+    );
+}

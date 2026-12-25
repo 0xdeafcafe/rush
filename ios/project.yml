@@ -1,0 +1,50 @@
+name: Rush
+options:
+  bundleIdPrefix: red.forbes.rush
+  deploymentTarget:
+    iOS: "26.1"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: "6Z49PF6642"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Rush:
+    type: application
+    platform: iOS
+    sources:
+      - path: Rush
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: red.forbes.rush.app
+        PRODUCT_NAME: Rush
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Rush/Info.plist
+        SWIFT_STRICT_CONCURRENCY: complete
+        ENABLE_PREVIEWS: YES
+  RushTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: RushTests
+    dependencies:
+      - target: Rush
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: red.forbes.rush.tests
+schemes:
+  Rush:
+    build:
+      targets:
+        Rush: all
+        RushTests: [test]
+    test:
+      targets:
+        - RushTests

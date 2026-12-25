@@ -71,6 +71,14 @@ const ago = t => {
   return new Date(t).toLocaleDateString([], {day: 'numeric', month: 'short'});
 };
 const home = p => String(p || '').replace(/^\/(Users|home)\/[^/]+/, '~');
+// the project a folder is of, by name: a worktree is its repository's
+const repo = cwd => home(String(cwd || '').split(/\/\.(?:(?:claude|rush)\/)?worktrees\//)[0]).replace(/\/+$/, '');
+const project = cwd => { const p = repo(cwd); return p === '~' ? 'home' : p.split('/').pop(); };
+const icons = {
+  back: 'M15 5l-7 7 7 7', plus: 'M12 5v14M5 12h14', more: 'M5 12h.01M12 12h.01M19 12h.01', send: 'M12 19V5M5 12l7-7 7 7',
+  down: 'M12 5v14M5 12l7 7 7-7', line: 'M20 5v7a3 3 0 0 1-3 3H5M9 11l-4 4 4 4', stop: 'M8 8h8v8H8z', close: 'M6 6l12 12M18 6L6 18',
+};
+const icon = n => `<svg class="icon icon-${n}" viewBox="0 0 24 24" aria-hidden=true><path d="${icons[n]}"/></svg>`;
 const money = n => n ? '$' + n.toFixed(2) : '';
 const agentName = k => ({'': 'Claude', claude: 'Claude', codex: 'Codex', gemini: 'Gemini', kimi: 'Kimi',
   glm: 'GLM', 'glm-claude': 'GLM (Claude Code)', 'glm-pi': 'GLM (Pi)', antigravity: 'Antigravity'}[k || ''] || k);
@@ -78,16 +86,18 @@ const agentName = k => ({'': 'Claude', claude: 'Claude', codex: 'Codex', gemini:
 const modelName = id => { const x = String(id || '').match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/); return x ? x[1][0].toUpperCase() + x[1].slice(1) + ' ' + x[2] + (x[3] ? '.' + x[3] : '') + (/\[1m\]$/.test(id) ? ' · 1M' : '') : id || ''; };
 const marks = {blocked: '●', working: '✻', starting: '✻', idle: '◆', asleep: '◇', stopped: '·'};
 const stateWords = (st, needs) => st === 'blocked' ? 'needs ' + (needs || 'you') : st;
-const state = (st, needs) => `<span class="st-${esc(st)}">${marks[st] || '·'} ${esc(stateWords(st, needs))}</span>`;
+const state = (st, needs) => `<span class="st-${esc(st)}"><i>${marks[st] || '·'}</i> ${esc(stateWords(st, needs))}</span>`;
 const atWork = st => st === 'working' || st === 'starting';
 // md is the markdown agents write: fenced code, headings, lists, tables,
 // quotes, rules and paragraphs; inline code, bold, italic, strikethrough and
-// links. Everything is escaped first; only http(s) links become anchors.
+// links. Everything is escaped first; only http(s) links become anchors, and
+// a link to a file on the machine is its words, with the path on hover.
 const mdInline = t => {
   const codes = [];
   t = t.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
   t = t
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target=_blank rel=noopener>$1</a>')
+    .replace(/\[([^\]\n]+)\]\(((?:file:\/\/|~?\/|\.{0,2}\/)[^\s)]+)\)/g, '<span class=path title="$2">$1</span>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>')
     .replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<i>$2</i>')
@@ -199,8 +209,14 @@ function took(l, v) {
   (v.gone || []).forEach(id => l.rows.delete(id));
   const news = v.rows || v.changed || v.gone || l.status !== 'live';
   l.status = 'live'; l.at = Date.now(); l.tries = 0;
-  if (news) listsChanged();
+  if (news) { listsChanged(); keepSoon(l); }
 }
+// The newest rows are kept, so opening the app shows the list at once; what
+// serve says replaces them a moment later.
+const keepSoon = l => { l.keep ||= setTimeout(() => {
+  l.keep = 0;
+  if (lists.get(l.m.name) === l) kept.set('rows.' + l.m.name, [...l.rows.values()].sort((a, b) => (b.group === 'blocked') - (a.group === 'blocked') || (a.updatedAt < b.updatedAt ? 1 : -1)).slice(0, 60));
+}, 4e3); };
 // serve moves onto a newer rush by itself, and may have another app than
 // this page then: it's loaded again, once, when nothing of yours would be
 // lost or interrupted. Coming back to the page is the best time; otherwise
@@ -228,7 +244,7 @@ const deaf = l => { l.es?.close(); l.es = null; clearTimeout(l.timer); };
 function listen(l) {
   deaf(l);
   if (document.hidden) return; // opened again when you look
-  const es = l.es = new EventSource(baseOf(l.m) + '/api/sessions/stream?rows=1');
+  const es = l.es = new EventSource(baseOf(l.m) + '/api/sessions/stream?rows=1&zip=1');
   l.heard = Date.now();
   const again = async () => {
     if (l.es !== es) return;
@@ -252,6 +268,7 @@ function listenAll() {
   for (const [n, l] of lists) if (!machines.some(m => m.name === n)) { deaf(l); lists.delete(n); }
   for (const m of machines) if (!lists.has(m.name)) {
     const l = {m, rows: new Map(), status: 'loading', at: 0, tries: 0, heard: 0};
+    kept.get('rows.' + m.name, []).forEach(r => l.rows.set(r.id, place(l, r)));
     lists.set(m.name, l); listen(l);
   }
 }
@@ -288,9 +305,10 @@ function bar({title = 'Rush', sub = '', back = false, actions = []}) {
   set($('#title'), '', title, true);
   set($('#sub'), '', sub, true);
   const b = $('#back');
-  set(b, '', back ? '‹' : bottle(), true);
+  set(b, '', back ? icon('back') : bottle(), true);
   b.disabled = !back;
-  $('#actions').replaceChildren(...actions);
+  // null: those there stay as they are
+  if (actions) $('#actions').replaceChildren(...actions);
 }
 const action = (id, words, onclick, label) => { const b = el(`<button class="key key-plain" id="${id}"${label ? ` aria-label="${label}"` : ''}>${words}</button>`); b.onclick = onclick; return b; };
 const go = h => { if (location.hash === h) route(); else location.hash = h; };

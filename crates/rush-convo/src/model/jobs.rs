@@ -201,6 +201,16 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// What the agent said a task is for, from the call that started it:
+    /// a harness may name the task by its whole command, wrapper and all
+    /// (Rust-only). Empty when it said nothing.
+    pub fn job_description(&self, j: &Job) -> &str {
+        self.by_id
+            .get(&self.steps, j.tool_use_id.as_str())
+            .map(|sid| self.steps[sid as usize].call.input.description.trim())
+            .unwrap_or_default()
+    }
+
     /// The files a shell task's command sends its output to (> f, >> f,
     /// &> f, | tee f), a cd before them heeded: where its output is when
     /// the agent's own file has none (JobWrites).

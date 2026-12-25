@@ -460,3 +460,77 @@ fn skipping_a_pipeline_ends_every_stage() {
     let pids: Vec<i32> = rp.procs.iter().map(|p| p.pid).collect();
     assert_eq!(pids, [11, 12, 13]);
 }
+
+/// A turn whose Bash call runs cmd, its first command seen running.
+fn runs(cmd: &str, description: &str, args: &[&str]) -> Session {
+    let mut s = Session::new();
+    s.cwd = "/work/app".into();
+    s.feed(sent("check it all"), at(0));
+    s.feed(
+        tool_use(
+            "b1",
+            "Bash",
+            json!({"command": cmd, "description": description}),
+        ),
+        at(1),
+    );
+    let sh = Shell {
+        command: cmd.into(),
+        start: at(1),
+        kids: vec![ShellProc {
+            pid: 4242,
+            args: args.iter().map(|a| a.to_string()).collect(),
+            start: at(1),
+            kids: Vec::new(),
+        }],
+        ..Shell::default()
+    };
+    s.watch_shells(&[sh], at(2));
+    s
+}
+
+/// A long chain lists the few steps round the one running, and how many
+/// more there are.
+#[test]
+fn a_long_chain_lists_a_few_steps() {
+    let cmd = (1..=12)
+        .map(|n| format!("step{n} --go"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let got = draw(&runs(&cmd, "", &["step5", "--go"]), Preset::Normal, "");
+    let listed = |n: usize| {
+        got.lines()
+            .skip(1)
+            .filter(|l| !l.contains(", ") && l.contains(&format!("step{n} --go")))
+            .count()
+    };
+    assert_eq!(
+        (1..=12).map(listed).sum::<usize>(),
+        6,
+        "six steps, not twelve:\n{got}"
+    );
+    assert_eq!(listed(5), 1, "the one running is among them:\n{got}");
+    assert!(got.contains("⋯ 2 before"), "{got}");
+    assert!(got.contains("⋯ 4 to go"), "{got}");
+}
+
+/// A long script is one row and its keys until enter opens it.
+#[test]
+fn a_long_script_stays_folded_while_it_runs() {
+    let cmd =
+        "for n in 1 2 3; do\n  echo $n\n  echo a\n  echo b\n  echo c\ndone\nsleep 7\necho end";
+    let s = runs(cmd, "Count to three", &["sleep", "7"]);
+    let got = draw(&s, Preset::Normal, "");
+    assert!(got.contains("Count to three"), "{got}");
+    assert!(!got.contains("echo b"), "not its text:\n{got}");
+    assert!(got.contains("skip sleep 7"), "the keys stay:\n{got}");
+    let mut o = Options {
+        width: 100,
+        now: at(20),
+        preset: Preset::Normal,
+        ..Options::default()
+    };
+    o.open.insert("t1:s:b1".into(), true);
+    let got = plain(&Renderer::new().render(&s, &o));
+    assert!(got.contains("echo b"), "opened, all of it:\n{got}");
+}
