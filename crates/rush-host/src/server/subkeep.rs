@@ -2279,7 +2279,7 @@ mod tests {
             (|w| drop(w.can(Err("not loaded".into()))), NOT_READY),
             (|w| w.ids.clear(), "its task isn't known"),
             (
-                |w| drop(w.missed.insert("agent-1".into())),
+                |w| assert!(w.missed.insert("agent-1".into())),
                 "a refresh before missed its cache",
             ),
             (
