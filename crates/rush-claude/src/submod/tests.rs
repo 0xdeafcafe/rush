@@ -94,10 +94,10 @@ fn a_refresh_that_went_wrong_says_why() {
     let cases: [(Say, &str); 5] = [
         (
             |r, n| {
-                let l = READY.replace("ready", &format!("no {n} it waits on no call"));
+                let l = READY.replace("ready", &format!("no {n} it is gone"));
                 assert_eq!(take(r, &l), Sifted::Drop);
             },
-            "it waits on no call",
+            "it is gone",
         ),
         (
             |r, _| {

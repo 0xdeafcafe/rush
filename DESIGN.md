@@ -2905,7 +2905,7 @@ cache isn't an hour's. The module reads its asks every 5 seconds from the
 file `RUSH_SUBAGENT_KEEP` names (`.rush-subagents.json` in the session's
 temp folder), from a subagent's first sign of life to 40 minutes after its
 last. For each it checks the subagent stands as rush thinks (completed, or
-at a call), then `$.agent.spawn`s with `subagentType: "fork"` and
+running), then `$.agent.spawn`s with `subagentType: "fork"` and
 `parentAgentId`: a copy with the subagent's conversation, prompt, tools and
 model that answers "ok". Its request reads the whole cached context, which
 starts its 5 minutes over, and writes about 500 tokens. Neither the
