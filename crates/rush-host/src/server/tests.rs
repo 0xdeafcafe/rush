@@ -71,6 +71,140 @@ fn op(name: &str, f: impl FnOnce(&mut Op)) -> Op {
     o
 }
 
+/// Only the user's own words let agents start a model that runs by name:
+/// a message, one edited in the queue, one told a subagent, an answer to a
+/// question. Never another agent's message, a result it sends back, rush's
+/// notes, or what the question itself or a call's input says.
+#[test]
+fn only_the_users_words_ask_for_a_model_by_name() {
+    let _home = Home::new();
+    let answer = |v: Value| {
+        op("allow", |o| {
+            o.id = "q1".into();
+            o.input = RawJson::new(&v.to_string()).ok();
+        })
+    };
+    let send = |text: &str, from: Option<&str>| {
+        op("send", |o| {
+            o.text = text.into();
+            o.exchange = from.map(|kind| {
+                Box::new(Exchange {
+                    id: "x1".into(),
+                    text: text.into(),
+                    sender: Peer {
+                        kind: kind.into(),
+                        ..Peer::default()
+                    },
+                    ..Exchange::default()
+                })
+            });
+        })
+    };
+    let cases = [
+        ("a message", true, vec![send("have Fable review it", None)]),
+        (
+            "into the turn",
+            true,
+            vec![Op {
+                guide: true,
+                ..send("use fable", None)
+            }],
+        ),
+        ("said no to", true, vec![send("no fable", None)]),
+        ("another message", false, vec![send("review it", None)]),
+        ("an agent's", false, vec![send("use fable", Some("claude"))]),
+        ("rush's", false, vec![send("use fable", Some("rush"))]),
+        (
+            "rush's note",
+            false,
+            vec![send(
+                &format!("{} fable", crate::revive::CUT_AGENTS_NOTE),
+                None,
+            )],
+        ),
+        (
+            "told a subagent",
+            true,
+            vec![op("tell", |o| {
+                o.id = "a1".into();
+                o.text = "use fable".into();
+            })],
+        ),
+        (
+            "edited in the queue",
+            true,
+            vec![
+                send("use opus", None),
+                op("queue_edit", |o| o.text = "use fable".into()),
+            ],
+        ),
+        (
+            "an agent's, edited",
+            false,
+            vec![
+                send("use opus", Some("claude")),
+                op("queue_edit", |o| o.text = "use fable".into()),
+            ],
+        ),
+        (
+            "an answer",
+            true,
+            vec![answer(
+                json!({"questions": [], "answers": {"Which?": "Fable"}}),
+            )],
+        ),
+        (
+            "a question",
+            false,
+            vec![answer(
+                json!({"questions": [{"question": "Fable?"}], "answers": {"Fable?": "No"}}),
+            )],
+        ),
+    ];
+    for (i, (what, want, ops)) in cases.into_iter().enumerate() {
+        let id = format!("byname{i:02}");
+        let h = host(Config {
+            id: id.clone(),
+            kind: "claude".into(),
+            ..Config::default()
+        });
+        with_conn(&h, Arc::new(Kept::default()));
+        {
+            let mut st = h.lock();
+            st.info.state = "working".into();
+            st.pending.insert("q1".into(), Asked { question: true });
+        }
+        for o in &ops {
+            let _ = h.do_op(o.clone());
+        }
+        assert_eq!(h.lock().cfg.asked_models == ["fable"], want, "{what}");
+        // Kept in its config, which the refusal reads.
+        let refused = crate::byname::refusal(&id, "claude-fable-5-2").is_some();
+        assert_eq!(refused, !want, "{what}");
+    }
+    // A call allowed with fable in its input isn't an answer.
+    let h = host(Config {
+        id: "byname99".into(),
+        kind: "claude".into(),
+        ..Config::default()
+    });
+    with_conn(&h, Arc::new(Kept::default()));
+    h.lock()
+        .pending
+        .insert("q1".into(), Asked { question: false });
+    let _ = h.do_op(answer(json!({"answers": {"x": "fable"}})));
+    assert!(h.lock().cfg.asked_models.is_empty());
+    // /clear begins a conversation the user has asked nothing in; a
+    // compaction carries the one it had on.
+    h.lock().cfg.asked_models = vec!["fable".into()];
+    h.lock().info.state = "idle".into();
+    h.do_op(op("compacted", |o| o.text = "s2".into())).unwrap();
+    assert_eq!(h.lock().cfg.asked_models, ["fable"]);
+    h.lock().info.state = "idle".into();
+    h.do_op(op("rewind", |o| o.text = "s3".into())).unwrap();
+    assert!(h.lock().cfg.asked_models.is_empty());
+}
+
 #[test]
 fn turn_cost_takes_the_rise_in_a_running_total() {
     let mut spent = 0.0;

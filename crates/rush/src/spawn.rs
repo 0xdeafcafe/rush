@@ -632,6 +632,13 @@ fn host_run(
         r.mode = parent_mode(&r.kind);
     }
     let parent = std::env::var("RUSH_SESSION").unwrap_or_default();
+    // An agent's shell starts one as its spawn_agent does (Rust-only).
+    if !parent.is_empty()
+        && let Some(why) = rush_host::byname::refusal(&parent, &r.model)
+    {
+        let _ = writeln!(stderr, "rush: {why}");
+        return Some(1);
+    }
     let mut cfg = Config {
         cwd: cwd_s.clone(),
         model: r.model.clone(),
