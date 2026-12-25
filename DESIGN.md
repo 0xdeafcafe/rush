@@ -2944,7 +2944,10 @@ subagent's conversation nor its parent's gains a line. A fork's tool calls
 are denied, a fork is never forked, and your SubagentStart and
 SubagentStop hooks hear nothing of one (but where a managed plugin takes
 those events first, as Claude Code's own `cc-plugin-sec-default` does). Where
-it can't it says why in a `ui_log` line.
+it can't it says why in a `ui_log` line. rush waits for that word, or the
+fork's start, until the cache would lapse and 30 seconds more: a loaded
+computer took 44 seconds to start one, and a wait given up at 25 let two forks
+of one subagent start.
 **Changed instruction files.** Claude Code reads CLAUDE.md and all it imports
 once, and again after a compaction of the main conversation. Each agent run
 that begins after that is told of every file that differs from what its

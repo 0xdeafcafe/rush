@@ -61,7 +61,7 @@ fn a_refresh_is_read_and_goes_no_further() {
         assert_eq!(take(&r, &list(&[MINE])), Sifted::Pass);
         let got = asked(&r, |ask| {
             assert_eq!(ask["agent"], "a1");
-            assert!(ask["before"].as_i64().unwrap() <= now() + 25_000);
+            assert_eq!(ask["before"], Ms::MAX, "as long as its cache lives");
             for l in [
                 &list(&[MINE, ITS]),
                 started,
