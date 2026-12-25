@@ -220,7 +220,12 @@ fn an_ask_for_a_model_ends_with_the_next_message() {
 /// agent still gets the whole.
 #[test]
 fn a_relays_own_text_asks_for_no_model() {
-    let _home = Home::new();
+    let home = Home::new();
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"modelTiers":{"fable":"by-name"}}"#,
+    )
+    .unwrap();
     let note = "[memory] the review ran on Fable last week";
     let relayed = |words: &str, typed: Option<&str>, guide: bool| {
         op("send", |o| {
@@ -289,7 +294,12 @@ fn a_relays_own_text_asks_for_no_model() {
 /// Said again, it counts.
 #[test]
 fn a_queue_from_the_host_before_asks_for_no_model() {
-    let _home = Home::new();
+    let home = Home::new();
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"modelTiers":{"fable":"by-name"}}"#,
+    )
+    .unwrap();
     let start = |c: Config| {
         let h = host(c);
         with_conn(&h, Arc::new(Kept::default()));
