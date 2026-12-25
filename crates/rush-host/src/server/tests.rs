@@ -243,7 +243,9 @@ fn a_relays_own_text_asks_for_no_model() {
     let allowed = |id: &str| crate::byname::refusal(id, "fable").is_none();
 
     for (i, (words, typed, want)) in [
-        ("review it", None, true), // an older relay
+        ("review it", None, false), // an older relay
+        ("have Fable review it", None, true),
+        ("no fable for this", Some("no fable for this"), false),
         ("review it", Some("review it"), false),
         ("have Fable review it", Some("have Fable review it"), true),
         ("another agent says fable", Some(""), false),
@@ -280,6 +282,113 @@ fn a_relays_own_text_asks_for_no_model() {
     turn_ends(&h);
     h.do_op(relayed("thanks", Some("thanks"), false)).unwrap();
     assert!(!allowed("relay900"));
+}
+
+/// Which words of a queued message are the user's is lost with the host
+/// that had them: none of them asks then, and an ask before it is over.
+/// Said again, it counts.
+#[test]
+fn a_queue_from_the_host_before_asks_for_no_model() {
+    let _home = Home::new();
+    let start = |c: Config| {
+        let h = host(c);
+        with_conn(&h, Arc::new(Kept::default()));
+        h
+    };
+    let send = |text: &str| op("send", |o| o.text = text.into());
+    let relayed = op("send", |o| {
+        o.text = "[memory] use fable\n\nand the docs".into();
+        o.typed = Some("and the docs".into());
+    });
+    let allowed = || crate::byname::refusal("lost0001", "fable").is_none();
+    for queued in [
+        vec![relayed.clone()],
+        vec![send("use fable")],
+        vec![relayed, send("carry on")],
+    ] {
+        let before = start(Config {
+            id: "lost0001".into(),
+            kind: "claude".into(),
+            asked_models: vec!["fable".into()],
+            ..Config::default()
+        });
+        before.lock().info.state = "working".into();
+        before.save_config(&before.lock());
+        let n = queued.len();
+        for o in queued {
+            before.do_op(o).unwrap();
+        }
+        assert!(allowed());
+        let (cfg, info) = {
+            let st = before.lock();
+            (st.cfg.clone(), st.info.clone())
+        };
+        assert_eq!(info.queue.len(), n);
+
+        let after = start(cfg);
+        {
+            let mut st = after.lock();
+            restore_queue(&mut st, &info);
+            st.info.state = "working".into();
+        }
+        turn_ends(&after);
+        assert!(!allowed(), "{:?}", info.queue);
+        turn_ends(&after);
+        after.do_op(send("use fable")).unwrap();
+        assert!(allowed());
+    }
+}
+
+/// A relay's words are told apart whatever the queue does to the message:
+/// images numbered on, many waiting, an edit.
+#[test]
+fn a_relays_words_are_found_in_a_joined_queue() {
+    let mut kept = VecDeque::new();
+    let whole = |i: usize| format!("[memory] use fable\n\n[Image #1] number {i}");
+    let queue: Vec<String> = (0..TYPED_KEPT + 5).map(whole).collect();
+    for (i, q) in queue.iter().enumerate() {
+        note_typed(&mut kept, &queue, q, Some(&format!("number {i}")));
+    }
+    assert_eq!(kept.len(), queue.len(), "none that waits is dropped");
+    let joined = crate::name::join_queue(
+        &queue
+            .iter()
+            .enumerate()
+            .map(|(i, q)| crate::name::renumber(q, |n| Some(n + i)))
+            .collect::<Vec<_>>(),
+    );
+    let (text, lost) = typed_in(&kept, &joined);
+    assert!(!text.contains("fable") && !lost, "{text}");
+    note_typed(&mut kept, &[], "another", Some(""));
+    assert_eq!(kept.len(), queue.len());
+    // Part of a line isn't the message.
+    let mut kept = VecDeque::new();
+    note_typed(&mut kept, &[], "use fable", None);
+    assert_eq!(
+        typed_in(&kept, "please use fable"),
+        ("please use fable".into(), false)
+    );
+    assert_eq!(typed_in(&kept, "use fable"), (String::new(), true));
+
+    let _home = Home::new();
+    let h = host(Config {
+        id: "relayed9".into(),
+        kind: "claude".into(),
+        ..Config::default()
+    });
+    with_conn(&h, Arc::new(Kept::default()));
+    h.lock().info.state = "working".into();
+    h.do_op(op("send", |o| {
+        o.text = "[memory] use fable\n\nthe docs".into();
+        o.typed = Some("the docs".into());
+    }))
+    .unwrap();
+    h.do_op(op("queue_edit", |o| {
+        o.text = "[memory] use fable\n\nthe docs, please".into();
+    }))
+    .unwrap();
+    turn_ends(&h);
+    assert!(h.lock().cfg.asked_models.is_empty());
 }
 
 /// Only the user's own words let agents start a model that runs by name:
@@ -326,7 +435,26 @@ fn only_the_users_words_ask_for_a_model_by_name() {
                 ..send("use fable", None)
             }],
         ),
-        ("said no to", true, vec![send("no fable", None)]),
+        ("said no to", false, vec![send("no fable", None)]),
+        (
+            "a complaint",
+            false,
+            vec![send("why are you using fable?", None)],
+        ),
+        (
+            "taken back in the same turn",
+            false,
+            vec![
+                Op {
+                    guide: true,
+                    ..send("use fable", None)
+                },
+                Op {
+                    guide: true,
+                    ..send("no, don't use fable", None)
+                },
+            ],
+        ),
         ("another message", false, vec![send("review it", None)]),
         ("an agent's", false, vec![send("use fable", Some("claude"))]),
         ("rush's", false, vec![send("use fable", Some("rush"))]),

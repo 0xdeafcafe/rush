@@ -1,0 +1,235 @@
+use fable
+Use Fable for this
+use fable for this
+please use fable for this one
+can you use fable for this?
+could you use Fable here?
+can we use fable for this?
+you can use fable
+you can use fable for the review
+ok use fable
+yes, use fable
+No, use fable
+let's use fable for this
+I want you to use fable
+I want fable for this
+I want Fable to review it
+I'd like fable to review this
+I need fable on this
+have Fable review it
+let fable do this one
+ask fable to review the plan
+get fable to look at it
+spawn a fable subagent
+spawn a subagent on fable to review the diff
+run this on fable
+do it with fable
+review this PR with fable
+fix the login page using fable
+switch to fable
+go with fable
+switch from opus to fable
+use fable, not opus
+use fable not opus
+use opus and fable
+use fable but don't push
+use fable. Don't touch the database.
+Stop using opus. Use fable.
+use claude-fable-5-2
+use Fable 5.2 for this
+use "fable" for this
+run claude -p --model fable on it
+fable
+Fable please
+yes, fable
+fable for this
+@Scout use Fable for the review
+@Quick Bugfixes use fable here
+hey claude, use fable
+go ahead and use fable
+feel free to use fable
+I said use fable
+I told you to use fable
+keep going with fable
+for this one use fable
+try fable on this
+use two fable helpers
+use fable to find out why it fails
+use fable when you review
+Fable is expensive I know. Use fable for this anyway.
+usa o fable
+usa fable pra isso
+use o Fable nisso
+pode usar o fable
+pode usar o fable pra isso?
+você pode usar o fable
+quero que você use o fable
+quero o fable nisso
+queria que o fable revisasse isso
+roda isso no fable
+roda no fable
+faz isso com o fable
+revisa esse PR com o fable
+bota o fable pra revisar
+manda o fable revisar
+pede pro fable revisar
+troca pro fable
+muda pro fable
+vai de fable
+vamos de fable
+sim, fable
+não, usa o fable
+é pra usar o fable
+já falei pra usar o fable
+usa o fable, não o opus
+dessa vez usa o fable
+cara, usa o fable aí
+por favor, usa o Fable para essa revisãoCan you spawn a fable to review it?
+launch a fable agent for the design
+I want you to have fable check this
+use fable as the reviewer
+this is hard, use fable
+let's go with fable on this one
+I'd rather use fable here
+delegate this to fable
+send this to fable
+put fable on it
+start a fable helper to look into the crash
+use fable subagents
+ok now use fable to fix it
+for the final review, use Fable
+review it again, this time with fable
+please have fable take a look
+can you ask fable to double check it?
+i need fable for this one, please
+you should use fable for this
+write the spec with fable
+use the fable model
+usa o fable nessa revisão, por favor
+pode mandar o fable revisar
+coloca o fable nisso
+chama o fable pra ver isso
+prefiro o fable pra isso
+use o fable para revisar o PR
+beleza, pode usar fable então
+quero que o fable faça a revisão
+usa fable e opus nisso
+escreve isso usando o fable
+passa isso pro fable
+Dessa vez, pode ir de fable
+testa com o fableyes please, get a fable agent on this
+Could you spin up a fable to look at the architecture?
+hey, for this one I want fable, it's a hard problem
+review everything carefully, use fable for the final pass
+I'm asking for fable by name: use fable
+no, I meant fable, use fable
+let's have fable plan it, then opus does the work
+run the review on fable
+do this with claude fable
+start fable on the design doc
+use fable to plan and opus to build
+@Night Owl can you use fable for the plan
+ok you can start fable now
+assign fable to this
+bring in fable for this
+we should use fable for this one
+use a fable subagent. Keep it short.
+Pode chamar o fable pra planejar isso?
+faz o plano com o fable e depois executa com o opus
+usa o fable como revisor
+eu quero usar o fable nessa
+bora usar fable nisso
+tenta de novo com o fable
+abre um subagente no fable
+põe o fable pra fazer isso
+mano, usa o Fable pra planejarfable
+Fable!
+use fable.
+use Fable for this please
+just use fable for this one
+please use fable here
+OK let's use fable on this one
+hey can you run this with fable?
+could you ask fable to review the plan?
+get fable to check my design
+have a fable subagent do the migration
+I want you to use fable for the hard part
+I'd like to use fable for the review
+I would like fable to do it
+start a fable subagent and have it review the diff
+spawn two fable agents to compare the approaches
+launch fable on the parser rewrite
+run it with fable this time
+redo that with fable
+give this to fable
+hand it over to fable
+delegate the design to fable
+switch this session's helper to fable please
+try it with fable
+try fable
+let's try fable
+let fable do the design
+you can use fable for this
+you may use fable
+opus failed twice, use fable
+This is hard. Use fable.
+The build is broken again, can you use fable to find out why
+review this with fable and opus
+use claude-fable-5-2 for the reviewer
+use fable 5.2
+plan it with fable, then implement with sonnet
+usa fable nisso
+usa o Fable pra revisar o plano
+pode usar fable nessa
+usa o fable dessa vez
+roda com o fable
+chama o fable pra revisar
+quero o fable nessa
+quero que use o fable
+quero que você use o fable pra planejar
+manda pro fable
+pede pro fable analisar isso
+deixa o fable fazer
+bora de fable
+muda pra fable
+sim, usa o fable
+use o fable para isso
+utilize o fable nesta tarefa
+por favor, use o fable
+cria um subagente com fable
+refaz com o fableI want fable on this one
+could we try fable here
+please run the final review through fable
+let fable review it
+have fable check the numbers
+Use fable for planning. Use opus for coding.
+use fable, it's worth it here
+ok use fable then
+hey use fable to write the copy
+get fable on this
+fire up a fable subagent
+use a fable agent to review the PR, then merge it
+I want a fable subagent for this
+now use fable
+this time use fable
+for the copy, use fable
+for the review please use fable
+fable please
+fable, please review this
+with fable please
+do the review with fable please
+review the PR using fable
+agora usa o fable
+pra revisão usa o fable
+quero fable nisso
+bota o fable nisso
+coloca o fable pra revisar
+testa com o fable
+faz a revisão usando fable
+fable por favor
+chama um agente fable pra revisar
+pode chamar o fable
+pode rodar com fable
+usa um subagente fable pra isso
+bora com fable
+use fable to test the refusal

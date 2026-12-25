@@ -213,9 +213,10 @@ pub fn said_as(name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-/// The by-name models text names, as by_name names them. It looks for the
-/// word alone (said_as): "no fable" names it too.
-pub fn names_said(tiers: &BTreeMap<String, String>, text: &str) -> Vec<String> {
+/// The by-name models text names, as by_name names them, by their word
+/// (said_as), each with whether it asks for that model: "no fable" names
+/// it and doesn't (asked.rs).
+pub fn names_said(tiers: &BTreeMap<String, String>, text: &str) -> Vec<(String, bool)> {
     let said = id_words(text);
     let has = |w: &str| {
         said.iter()
@@ -228,8 +229,12 @@ pub fn names_said(tiers: &BTreeMap<String, String>, text: &str) -> Vec<String> {
             names.push(k);
         }
     }
-    names.retain(|n| has(&said_as(n)));
     names
+        .into_iter()
+        .map(|n| (said_as(&n), n))
+        .filter(|(word, _)| has(word))
+        .map(|(word, n)| (n, super::asked::asks(text, &word)))
+        .collect()
 }
 
 /// id's words, lower case: split at anything but letters and digits, and
@@ -381,7 +386,8 @@ mod tests {
         assert_eq!(tier_query("by-name"), None);
     }
 
-    /// A message names a by-name model by its word, whatever is around it.
+    /// A message names a by-name model by its word, whatever is around it,
+    /// and asks for it only when it says to use it.
     #[test]
     fn a_message_names_a_model_by_its_word() {
         let held = tiers(&[("fable", "by-name")]);
@@ -389,16 +395,22 @@ mod tests {
         let moved = tiers(&[("fable", "top")]);
         for (set, text, want) in [
             (&tiers(&[]), "have Fable review it", vec![]),
-            (&held, "have Fable review it", vec!["fable"]),
-            (&held, "use claude-fable-5-2.", vec!["fable"]),
-            (&held, "fable5.2 please", vec!["fable"]),
-            (&held, "no fable", vec!["fable"]),
+            (&held, "have Fable review it", vec![("fable", true)]),
+            (&held, "use claude-fable-5-2.", vec![("fable", true)]),
+            (&held, "fable5.2 please", vec![("fable", true)]),
+            (&held, "no fable", vec![("fable", false)]),
             (&held, "old fables and affable people", vec![]),
             (&held, "use astra", vec![]),
-            (&astra, "use astra, not Fable", vec!["fable", "gpt-6-astra"]),
+            (
+                &astra,
+                "use astra, not Fable",
+                vec![("fable", false), ("gpt-6-astra", true)],
+            ),
             (&moved, "have Fable review it", vec![]),
         ] {
-            assert_eq!(names_said(set, text), want, "{text}");
+            let got = names_said(set, text);
+            let got: Vec<(&str, bool)> = got.iter().map(|(n, a)| (n.as_str(), *a)).collect();
+            assert_eq!(got, want, "{text}");
         }
     }
 

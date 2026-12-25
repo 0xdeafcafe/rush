@@ -527,8 +527,9 @@ pub(crate) struct State {
     /// messages go: not your words (note_asked).
     not_yours: String,
     /// The last messages that held more than your words, and your words in
-    /// each (Op.typed): the queue keeps and joins only whole texts.
-    typed: VecDeque<(String, String)>,
+    /// each (Op.typed): the queue keeps and joins only whole texts. None:
+    /// which were yours isn't known any more, so none of it asks.
+    typed: VecDeque<(String, Option<String>)>,
     /// Where each queued image is read from, by its path.
     pics: HashMap<String, String>,
     /// The session's slash command list, kept apart from the ring.
@@ -1505,6 +1506,11 @@ fn restore_queue(st: &mut State, old: &Info) {
     st.info.queue_separate = old.queue_separate;
     if old.queue.is_empty() {
         return;
+    }
+    // Which words of them were yours isn't kept: none of them asks for a
+    // model by name.
+    for text in &old.queue {
+        note_typed(&mut st.typed, &old.queue, text, None);
     }
     st.info.limit = old.limit.clone();
     // The first message has already been submitted if later ones queued:
@@ -3518,10 +3524,19 @@ impl Host {
             return r;
         }
         if o.op == "send" {
-            if let Some(yours) = &o.typed {
-                note_typed(&mut self.lock().typed, &o.text, yours);
-            }
             return self.once(&o.key, &o.text, || {
+                {
+                    let mut st = self.lock();
+                    let State { typed, info, .. } = &mut *st;
+                    match &o.typed {
+                        Some(yours) => note_typed(typed, &info.queue, &o.text, Some(yours)),
+                        // All of it yours, unless the same text still waits.
+                        None if !info.queue.contains(&o.text) => {
+                            typed.retain(|(t, _)| *t != o.text);
+                        }
+                        None => {}
+                    }
+                }
                 if o.guide {
                     self.guide_exchange(&o.text, &o.images, o.exchange.clone(), &o.cause)?;
                 } else {
@@ -3996,6 +4011,10 @@ impl Host {
         let mut qe = queue_exchanges(&st.info);
         match o.op.as_str() {
             "queue_edit" => {
+                // Edited, a relay's own words can't be told from yours.
+                if st.typed.iter().any(|(t, _)| *t == q[i]) {
+                    note_typed(&mut st.typed, &q, &o.text, None);
+                }
                 st.taken.retext(&st.cfg.id, &q[i], &o.text);
                 q[i] = o.text.clone();
                 if let Some(e) = &mut qe[i] {
@@ -5195,9 +5214,10 @@ impl Host {
 
     /// Keeps which models run only by name your newest message names, so
     /// agents may start them until your next one (byname.rs): as it's
-    /// given to the agent, in place of what the one before named, or added
-    /// to it in the same turn. What rush or another agent says changes
-    /// nothing. Rust-only.
+    /// given to the agent, in place of what the one before asked for, or
+    /// added to it in the same turn. Naming one without asking for it, or a
+    /// message whose own words were lost, ends an ask. What rush or another
+    /// agent says changes nothing. Rust-only.
     fn note_asked(&self, st: &mut State, text: &str) {
         if text.is_empty()
             || text == st.not_yours
@@ -5206,20 +5226,21 @@ impl Host {
         {
             return;
         }
-        let text = typed_in(&st.typed, text);
-        if text.trim().is_empty() {
+        let (text, lost) = typed_in(&st.typed, text);
+        if text.trim().is_empty() && !lost {
             return; // none of it is yours
         }
         let turn = st.info.turn_began.to_ms();
         let same = st.info.state != "idle" && st.cfg.asked_turn == turn;
-        let mut asked = if same {
+        let mut asked = if same && !lost {
             st.cfg.asked_models.clone()
         } else {
             Vec::new()
         };
         let tiers = rush_state::Store::load().config.model_tiers;
-        for n in adapter::others::names_said(&tiers, &text) {
-            if !asked.contains(&n) {
+        for (n, asks) in adapter::others::names_said(&tiers, &text) {
+            asked.retain(|a| *a != n);
+            if asks {
                 asked.push(n);
             }
         }
@@ -5698,32 +5719,58 @@ fn same_conn(a: &Option<Arc<dyn Conn>>, b: &Option<Arc<dyn Conn>>) -> bool {
     }
 }
 
-/// How many messages' own words are kept: more than ever wait at once.
-const TYPED_KEPT: usize = 32;
+/// How many messages' own words are kept, besides those still queued.
+const TYPED_KEPT: usize = 64;
 
-/// Keeps which words of text its user typed (Op.typed), in place of what
-/// the same text said before.
-fn note_typed(kept: &mut VecDeque<(String, String)>, text: &str, yours: &str) {
+/// Keeps which words of text its user typed (Op.typed), None when that
+/// isn't known, in place of what the same text said before.
+fn note_typed(
+    kept: &mut VecDeque<(String, Option<String>)>,
+    queue: &[String],
+    text: &str,
+    yours: Option<&str>,
+) {
     kept.retain(|(t, _)| t != text);
-    if text.is_empty() || text == yours {
+    if text.is_empty() || yours == Some(text) {
         return;
     }
-    kept.push_back((text.into(), yours.into()));
-    if kept.len() > TYPED_KEPT {
-        kept.pop_front();
+    if kept.len() >= TYPED_KEPT
+        && let Some(i) = kept.iter().position(|(t, _)| !queue.contains(t))
+    {
+        kept.remove(i);
     }
+    kept.push_back((text.into(), yours.map(str::to_string)));
 }
 
-/// text with each message kept in it cut down to its user's own words:
-/// one message, or several the queue joined.
-fn typed_in(kept: &VecDeque<(String, String)>, text: &str) -> String {
-    let mut text = text.to_string();
+/// text with each message kept in it cut down to its user's own words, and
+/// whether those of one aren't known: one message, or several the queue
+/// joined, each on lines of its own and its images numbered on.
+fn typed_in(kept: &VecDeque<(String, Option<String>)>, text: &str) -> (String, bool) {
+    // An image's number, or that it's gone, tells no message from another.
+    let same = |t: &str| {
+        crate::name::renumber(t, |_| Some(0)).replace("[image no longer there]", "[Image #0]")
+    };
+    let (mut text, mut lost) = (same(text), false);
+    // The longest first: one message can hold the text of another.
+    let mut kept: Vec<_> = kept.iter().map(|(t, yours)| (same(t), yours)).collect();
+    kept.sort_by_key(|(t, _)| std::cmp::Reverse(t.len()));
     for (whole, yours) in kept {
-        if text.contains(whole.as_str()) {
-            text = text.replace(whole.as_str(), yours);
+        let mut from = 0;
+        while let Some(i) = text[from..].find(whole.as_str()).map(|i| from + i) {
+            let end = i + whole.len();
+            let alone = (i == 0 || text[..i].ends_with('\n'))
+                && (end == text.len() || text[end..].starts_with('\n'));
+            if alone {
+                let yours = yours.as_deref();
+                lost |= yours.is_none();
+                text.replace_range(i..end, yours.unwrap_or_default());
+                from = i + yours.map_or(0, str::len);
+            } else {
+                from = i + whole.chars().next().map_or(1, char::len_utf8);
+            }
         }
     }
-    text
+    (text, lost)
 }
 
 /// The answers a question's reply carries, by the question's words.

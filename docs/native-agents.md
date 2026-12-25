@@ -108,9 +108,9 @@ Agents don't choose some models on their own. They start one when the user asks 
 
 ### How rush knows the user asked
 
-The host looks for the model's word (`fable`) in the user's newest message to the session and keeps the match in the session's config (`askedModels`). These are messages: the first one, later ones, a message told to a subagent, an answer to a question, and the words of a refusal.
+The host looks for a plain request for the model (`use fable for this`, `have fable review it`, `usa o fable`, or just `fable`) in the user's newest message to the session, in English or Portuguese, and keeps the match in the session's config (`askedModels`). Saying the name isn't enough. "No fable", "why are you using fable?" and "I don't want fable" refuse it, one refusal outweighs a request in the same message, and a sentence the host can't place doesn't count. Quoted text, `>` lines and code blocks are not looked at. `asked.rs` in rush-core does this; `asked/yes.txt` and `asked/no.txt` beside it list the phrasings it is tested with. These are messages: the first one, later ones, a message told to a subagent, an answer to a question, and the words of a refusal.
 
-- **How long it lasts:** through that turn and the ones the agent takes up on its own after it (a background task or a subagent that ended), until the user's next message is given to the agent. If that one doesn't say the name, the ask is over. `/clear` ends it too. A compaction, a restart or an Emeritus handover doesn't.
+- **How long it lasts:** through that turn and the ones the agent takes up on its own after it (a background task or a subagent that ended), until the user's next message is given to the agent. If that one doesn't ask, the ask is over. `/clear` ends it too. A compaction, a restart or an Emeritus handover doesn't.
 - **Several messages in one turn:** any of them counts, until one in a later turn takes their place (`askedTurn`).
 - **Queued messages:** a message counts when it is given to the agent, not while it waits in the queue.
 - **Sessions rush started for another:** the parent's newest message counts too, by the same rule.
@@ -119,13 +119,13 @@ These never count, and never end an ask: tool results, the agent's own text, rus
 
 A message that another program hands over with `rush session send` counts, if it runs outside any session or in the session's own shell. Text that a Claude Code hook or channel adds to the context doesn't go through the host, so it doesn't count.
 
-A program that relays messages often puts text of its own around the user's words: a header, earlier messages, a recalled memory. It says which words are the user's in the send op's `typed`, or in `RUSH_TYPED` for `rush session send`. Then only those are looked at. An empty value says none of the message is the user's: it neither asks nor ends an ask. The agent still gets the whole message. An older rush ignores both.
+A program that relays messages often puts text of its own around the user's words: a header, earlier messages, a recalled memory. It says which words are the user's in the send op's `typed`, or in `RUSH_TYPED` for `rush session send`. Then only those are looked at. An empty value says none of the message is the user's: it neither asks nor ends an ask. The agent still gets the whole message. An older rush ignores both. The host keeps which words are the user's in memory only: a message still queued when the host restarts, or edited in the queue, has lost them, so it asks for nothing and ends an earlier ask.
 
-The refusal then tells the agent to ask the user to say the name in a message to the session or in answer to a question.
+The refusal then tells the agent to ask the user to say "use fable" in a message to the session or in answer to a question.
 
 Limits:
 
-- It is a word match. "no fable", or a pasted log or recalled note with the word in it, also counts as asking, until the user's next message.
+- It reads words, not meaning. An unusual request is refused ("model: fable", "get a second opinion from fable"), and so is one in another language: the user says "use fable". A pasted log or recalled note with a line such as "use fable" in it, unquoted and with no `typed`, counts as asking until the user's next message.
 - An agent that sends its own session a message from its shell passes for the user.
 - Sessions that were already open when rush was upgraded have no record of earlier messages. The user has to name the model once more.
 - A custom agent type whose definition says `model: fable` runs, as the user wrote that definition. So does a model named inside a Claude Code `Workflow` script, which makes no `Agent` call.

@@ -70,7 +70,7 @@ pub fn refusal(id: &str, model: &str) -> Option<String> {
         "Use opus"
     };
     Some(format!(
-        "Not started: {model} runs only when the user asks for it by name, and their latest message to this session doesn't say \"{say}\". An earlier ask doesn't count. {other}, or leave the model out to run on your own. If they do want it, or asked somewhere rush can't tell it was them (a hook, a channel, another agent's message), ask them to say \"{say}\" in a message to this session or in answer to a question of yours, then try again. They can also give it a tier in Models › Config."
+        "Not started: {model} runs only when the user asks for it by name, and their latest message to this session doesn't plainly ask for it. An earlier ask doesn't count, nor does a message that turns {say} down, complains about it or only mentions it. {other}, or leave the model out to run on your own. If they do want it, or asked somewhere this session can't tell it was them (a hook, a channel, another agent's message), ask them to say \"use {say}\" in a message to this session or in answer to a question of yours, then try again."
     ))
 }
 
@@ -123,7 +123,10 @@ mod tests {
         let why = refusal("plain001", "fable").unwrap();
         assert!(
             why.contains("Use opus")
-                && why.contains(r#"latest message to this session doesn't say "fable""#),
+                && why.contains("doesn't plainly ask for it")
+                && why.contains(r#"say "use fable" in a message to this session"#)
+                // Sessions run for someone with no such page.
+                && !why.contains("Settings"),
             "{why}"
         );
         // Settings lets Fable go and holds another back.
