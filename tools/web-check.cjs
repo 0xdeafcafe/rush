@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const web = path.join(__dirname, '../crates/rush-remote/web');
 const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-const ago = m => new Date(Date.now() - m * 6e4).toISOString();
+const started = Date.now(), ago = m => new Date(started - m * 6e4).toISOString();
 const row = (id, o = {}) => ({id, sessionId: 's-' + id, name: id, cwd: '/Users/x/src/reader', kind: 'claude', model: 'claude-opus-5-6', state: 'idle', updatedAt: ago(5), alive: true, ...o});
 const desk = [
   row('first', {name: 'Index the library', state: 'working', detail: 'Reading files'}),
@@ -295,6 +295,16 @@ const checks = {
     });
     assert.deepEqual(low, []);
     await page.tap('#info'); await page.waitForSelector('[data-set=mode]'); await page.waitForTimeout(350); await x.shot('settings-light');
+    return x;
+  },
+  async signin(b) {
+    let ok = false;
+    const x = await open(b, PHONE, '', {'/api/machines': (r, send) => ok ? send([{name: 'desk', self: true}]) : send({error: 'sign in'}, 401), '/api/login': (r, send, req) => { ok = req.postDataJSON().token === 'right'; return send({}, ok ? 200 : 401); }}), {page} = x;
+    await page.fill('#tok', 'wrong'); await page.press('#tok', 'Enter');
+    await page.waitForSelector('.toast[data-kind=bad]');
+    await page.fill('#tok', 'right'); await page.press('#tok', 'Enter');
+    await page.waitForSelector('#list .row');
+    assert.equal(await page.isVisible('.machs'), false, 'one machine needs no picking');
     return x;
   },
   async gone(b) {

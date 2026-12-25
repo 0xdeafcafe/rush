@@ -436,9 +436,17 @@ impl Server {
             .collect();
         // What a session starts with when none of these is picked.
         let d = rush_state::Store::load().config.dispatch.resolved_for(kind);
+        // With none set, the agent's own, so it's named before you start.
+        let model = if d.model.is_empty() {
+            a.default_modeler()
+                .map(|m| m.default_model())
+                .unwrap_or_default()
+        } else {
+            d.model
+        };
         write_json(
             &json!({"models": models, "efforts": efforts, "modes": modes,
-            "defaults": {"model": d.model, "effort": d.effort, "mode": d.mode}}),
+            "defaults": {"model": model, "effort": d.effort, "mode": d.mode}}),
         )
     }
 
@@ -855,9 +863,16 @@ impl Server {
                         if let Ok(c) = rush_host::Client::dial(&id) {
                             let mut replay = Replay::begin(w, resume, &after, tail);
                             if !info.replay_from.is_zero() {
-                                history_events(&reg, &info, info.replay_from, full, &mut |t, b| {
-                                    replay.event(w, t, &b);
-                                });
+                                history_events(
+                                    &reg,
+                                    &info,
+                                    info.replay_from,
+                                    full,
+                                    resume,
+                                    &mut |t, b| {
+                                        replay.event(w, t, &b);
+                                    },
+                                );
                             }
                             let ok = pump(&ctx, &c, w, &mut replay);
                             after = replay.last;
@@ -874,7 +889,7 @@ impl Server {
                         if !resume {
                             send(w, "info", &data);
                         }
-                        history_events(&reg, &info, Time::default(), full, &mut |t, b| {
+                        history_events(&reg, &info, Time::default(), full, resume, &mut |t, b| {
                             replay.event(w, t, &b);
                         });
                         if !replay.finish(w) || (resume && !send(w, "info", &data)) {
@@ -945,7 +960,7 @@ impl Server {
             } else {
                 Time::default()
             };
-            history_events(&self.reg, info, before, false, &mut |t, b| {
+            history_events(&self.reg, info, before, false, true, &mut |t, b| {
                 if !found {
                     found = page.scan(&mut hash, end, limit, t, b);
                 }
@@ -1740,6 +1755,11 @@ fn sse_data(w: &mut dyn Write, id: Option<&str>, data: &[u8]) -> bool {
 const BROWSER_RECORDS: usize = 80;
 const BROWSER_BYTES: usize = 256 << 10;
 
+/// Whether a message between agents is from a host's journal, not told now.
+fn archived(data: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(data).is_ok_and(|v| v["e"]["Archived"] == true)
+}
+
 /// What tells one message between agents from another.
 fn exchange_key(data: &[u8]) -> Option<String> {
     let v = serde_json::from_slice::<Value>(data).ok()?;
@@ -1773,6 +1793,11 @@ struct BrowserPage {
     sequence: usize,
     position: usize,
     partial: String,
+    /// When each of records was said, by the stamps between them (0 when
+    /// nothing said), the last left out's, and the clock as it stands.
+    times: VecDeque<i64>,
+    gone: i64,
+    now: i64,
 }
 
 impl BrowserPage {
@@ -1790,7 +1815,7 @@ impl BrowserPage {
             self.cut(&data);
         }
         let Some(id) = checkpoint(hash, t, &data) else {
-            if t == "exchange" {
+            if matches!(t, "exchange" | "stamp") {
                 self.state(t, &data);
             }
             return false;
@@ -1805,15 +1830,39 @@ impl BrowserPage {
         self.bytes += data.len();
         self.position += 1;
         self.records.push_back((id, data));
+        self.times.push_back(self.now);
         while self.records.len() > 1 && (self.records.len() > limit || self.bytes > BROWSER_BYTES) {
             let (id, data) = self.records.pop_front().unwrap();
             self.bytes -= data.len();
+            self.gone = self.times.pop_front().unwrap_or_default();
             self.cursor = format!("replay-{id}");
             self.more = true;
         }
     }
 
+    /// Where in the page something a host's journal tells of goes, by
+    /// when it came: the host sends them all once its replay is over,
+    /// however old. None when it's from before this page; at the end when
+    /// nothing says when.
+    fn place(&self, data: &[u8]) -> Option<usize> {
+        let v = serde_json::from_slice::<Value>(data).ok()?;
+        let at = serde_json::from_value::<Time>(v["e"]["At"].clone())
+            .map(|t| if t.is_zero() { 0 } else { t.to_ms() })
+            .unwrap_or_default();
+        let known = self.times.iter().find(|t| **t != 0);
+        let Some(&oldest) = known.filter(|_| at != 0) else {
+            return Some(self.position);
+        };
+        let start = if self.gone != 0 { self.gone } else { oldest };
+        if self.more && at < start {
+            return None;
+        }
+        let after = self.times.iter().rposition(|t| *t != 0 && *t <= at);
+        Some(self.position - self.times.len() + after.map_or(0, |i| i + 1))
+    }
+
     fn state(&mut self, t: &str, data: &[u8]) {
+        let mut position = self.position;
         let key = match t {
             "cut" => {
                 self.cut(data);
@@ -1831,9 +1880,28 @@ impl BrowserPage {
             // a reconnect counts, since a host waking tells of old ones
             // again.
             "exchange" => match exchange_key(data) {
-                Some(k) => (t.to_owned(), k),
+                Some(k) => {
+                    // The journal's copy of one already told in its place.
+                    let key = (t.to_owned(), k);
+                    if self.state.contains_key(&key) {
+                        return;
+                    }
+                    match self.place(data) {
+                        Some(p) => position = p,
+                        None => return,
+                    }
+                    key
+                }
                 None => return,
             },
+            "stamp" => {
+                if let Ok(v) = serde_json::from_slice::<Value>(data)
+                    && let Ok(t) = serde_json::from_value::<Time>(v["e"]["At"].clone())
+                {
+                    self.now = t.to_ms();
+                }
+                return;
+            }
             "plan" | "background" | "error" => (t.to_owned(), String::new()),
             "question" | "approval" | "answered" | "approval_cancelled" | "task_started"
             | "task_updated" | "task_progress" | "task_done" | "call_updated" => {
@@ -1861,11 +1929,11 @@ impl BrowserPage {
                     _ => (t.to_owned(), id),
                 }
             }
-            _ => return, // stamps and other events the browser never draws
+            _ => return, // other events the browser never draws
         };
         self.sequence += 1;
         self.state
-            .insert(key, (self.position, self.sequence, data.to_vec()));
+            .insert(key, (position, self.sequence, data.to_vec()));
     }
 
     fn send(self, w: &mut dyn Write) -> bool {
@@ -1883,7 +1951,7 @@ impl BrowserPage {
                 Some((pos, seq, data))
             })
             .collect();
-        state.sort_by_key(|(_, seq, _)| *seq);
+        state.sort_by_key(|(pos, seq, _)| (*pos, *seq));
         let mut state = state.into_iter().peekable();
         for (n, (id, b)) in self.records.into_iter().enumerate() {
             while state.peek().is_some_and(|(pos, _, _)| *pos <= first + n) {
@@ -1915,7 +1983,7 @@ impl BrowserPage {
             .filter(|((kind, _), (pos, _, _))| kind == "exchange" && *pos >= first)
             .map(|(_, v)| v)
             .collect();
-        between.sort_by_key(|(_, seq, _)| *seq);
+        between.sort_by_key(|(pos, seq, _)| (*pos, *seq));
         let mut between = between.into_iter().peekable();
         let mut lines = Vec::new();
         for (n, (_, b)) in self.records.into_iter().enumerate() {
@@ -1995,6 +2063,9 @@ impl Replay {
                 self.after.clear();
                 self.failed = !sse(w, Some(br#"{"t":"resume"}"#));
             }
+        } else if self.replaying && t == "exchange" && archived(data) {
+            // Carrying on: what came since is in the host's replay itself,
+            // and the rest of its journal is already on the page.
         } else {
             self.failed = !sse_data(w, checkpoint.then_some(self.last.as_str()), data);
         }
@@ -2127,6 +2198,29 @@ fn parse_cursor(c: &str) -> Option<(u64, u64)> {
     (at <= end).then_some((end, at))
 }
 
+/// ev from a saved transcript as the web app is told it. Claude Code's
+/// text in your name all comes as put there by it, since a live host says
+/// what you sent itself; read back, there's no host to, so what isn't a
+/// wrapper of the agent's own is yours, as the terminal has it.
+pub(crate) fn as_told(ev: &Event) -> Result<String, event::CodecError> {
+    if let Event::Message(m) = ev
+        && m.injected
+        && m.role == "user"
+    {
+        let own = |p: &rush_core::event::Part| {
+            p.kind == rush_core::event::PartKind::Text
+                && (p.text.trim().starts_with("[Request interrupted by user")
+                    || rush_convo::injected(&p.text).is_some())
+        };
+        if !m.parts.iter().any(own) {
+            let mut m = m.clone();
+            m.injected = false;
+            return event::marshal(&Event::Message(m));
+        }
+    }
+    event::marshal(ev)
+}
+
 /// The answer of a page: its events as the wire's own {"t":…,"e":…}, the
 /// first cut of them skipped, with the next cursor and whether there's
 /// more before it.
@@ -2140,7 +2234,7 @@ fn page_json(groups: &[(u64, Vec<Event>)], cut: usize, cursor: &str, more: bool)
                 skipped += 1;
                 continue;
             }
-            if let Ok(e) = event::marshal(ev) {
+            if let Ok(e) = as_told(ev) {
                 if !first {
                     b.push(',');
                 }
@@ -2235,14 +2329,16 @@ pub fn send_history(
     full: bool,
     emit: &mut dyn FnMut(Vec<u8>),
 ) {
-    history_events(reg, info, before, full, &mut |_, b| emit(b))
+    history_events(reg, info, before, full, false, &mut |_, b| emit(b))
 }
 
+/// browser says which prompts are yours (as_told).
 fn history_events(
     reg: &Registry,
     info: &Info,
     before: Time,
     full: bool,
+    browser: bool,
     emit: &mut dyn FnMut(&str, Vec<u8>),
 ) {
     let Some((a, s)) = history_parts(reg, info) else {
@@ -2313,8 +2409,24 @@ fn history_events(
             emit("cut", br#"{"t":"cut"}"#.to_vec());
         }
     }
+    let mut told = 0;
     for ev in &evs {
-        if let Ok(b) = event::marshal(ev) {
+        // When it was said, for what agents told each other to go between.
+        if let Event::Message(m) = ev
+            && browser
+            && m.recorded_at != 0
+            && m.recorded_at != told
+        {
+            told = m.recorded_at;
+            let at = json!({ "At": Time::from_ms(told) });
+            emit("stamp", tagged("stamp", &at));
+        }
+        let b = if browser {
+            as_told(ev)
+        } else {
+            event::marshal(ev)
+        };
+        if let Ok(b) = b {
             emit(ev.name().unwrap_or_default(), b.into_bytes());
         }
     }
