@@ -84,7 +84,8 @@ já falei pra usar o fable
 usa o fable, não o opus
 dessa vez usa o fable
 cara, usa o fable aí
-por favor, usa o Fable para essa revisãoCan you spawn a fable to review it?
+por favor, usa o Fable para essa revisão
+Can you spawn a fable to review it?
 launch a fable agent for the design
 I want you to have fable check this
 use fable as the reviewer
@@ -197,7 +198,8 @@ use o fable para isso
 utilize o fable nesta tarefa
 por favor, use o fable
 cria um subagente com fable
-refaz com o fableI want fable on this one
+refaz com o fable
+I want fable on this one
 could we try fable here
 please run the final review through fable
 let fable review it
