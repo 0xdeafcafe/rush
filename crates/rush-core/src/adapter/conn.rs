@@ -218,6 +218,33 @@ pub trait CacheKeeper {
 /// crate::subkeep for when.
 pub trait SubagentKeeper {
     fn move_call(&self, call_id: &str) -> Result<bool>;
+
+    /// Whether it can also refresh a subagent's cache outside the
+    /// subagent's own turn ([`SubagentKeeper::refresh`]); why not, when it
+    /// can't.
+    fn refresher(&self) -> std::result::Result<(), String> {
+        Err("its agent has no way to".into())
+    }
+
+    /// Refreshes the cache of the subagent whose task this is, waiting on
+    /// a call of its own or ended: one small request that reads its whole
+    /// context and adds nothing to its conversation, or to its parent's.
+    /// The agent refuses it for a subagent that is neither. It returns once
+    /// the request is answered, which may take a while: not on a thread
+    /// that has other work.
+    fn refresh(&self, task: &str, ended: bool) -> Result<Refreshed> {
+        let _ = (task, ended);
+        Err(self.refresher().err().unwrap_or_default().into())
+    }
+}
+
+/// A subagent's cache refreshed: when the request began, and its tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refreshed {
+    pub at: Ms,
+    pub read: i64,
+    pub wrote: i64,
+    pub output: i64,
 }
 
 /// A running agent as its host passes it to itself, exec'd onto a newer

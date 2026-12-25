@@ -186,6 +186,43 @@ fn tap_sees_every_line_and_skip_keeps_them_from_the_handler() {
 }
 
 #[test]
+fn a_sift_reads_every_line_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, _) = fake_claude(
+        dir.path(),
+        &format!("echo '{INIT}'\necho '{TOOL_USE}'\necho '{DELTA}'\n"),
+    );
+    let tapped = Arc::new(Mutex::new(Vec::new()));
+    let t = tapped.clone();
+    let (_s, rx) = run(&Options {
+        binary: bin.display().to_string(),
+        tap: Some(Arc::new(move |l: &[u8]| {
+            lock(&t).push(String::from_utf8_lossy(l).into_owned())
+        })),
+        sift: Some(Arc::new(|l: &[u8]| {
+            if l == TOOL_USE.as_bytes() {
+                Sifted::Drop
+            } else if l == DELTA.as_bytes() {
+                Sifted::Instead(RESULT.into())
+            } else {
+                Sifted::Pass
+            }
+        })),
+        ..Options::default()
+    });
+    let mut kinds = Vec::new();
+    while let Ok(Got::Ev(ev)) = rx.recv_timeout(WAIT) {
+        kinds.push(match ev {
+            Event::Init(_) => "init",
+            Event::Result(_) => "result",
+            _ => "other",
+        });
+    }
+    assert_eq!(kinds, ["init", "result"]);
+    assert_eq!(*lock(&tapped), [INIT, RESULT]);
+}
+
+#[test]
 fn stop_ends_one_that_wont_go() {
     let dir = tempfile::tempdir().unwrap();
     // Ignores its stdin closing, and TERM.

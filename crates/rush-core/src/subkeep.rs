@@ -17,13 +17,32 @@
 //! is that request, against the rewrite it saves, and the rule spends no
 //! more than half that rewrite on step-ins in a row.
 //!
+//! Where no call can be moved, and once the subagent has ended its turn,
+//! its agent may still be able to refresh the cache by itself: a fork of
+//! the subagent makes one small request that reads its whole context and
+//! adds nothing to it ([`Step::Refresh`]; Claude Code, through a plugin
+//! module rush gives it). A subagent that waits is sure to need its cache;
+//! one that ended is kept for [`REST`], as it may be sent another message.
+//! Only a 5-minute cache is refreshed: an hour's outlasts nearly every
+//! wait.
+//!
 //! [`ahead`] is the same rule a step earlier: a command that took longer
 //! than the cache lives the last time it ran in this project runs in the
 //! background from the start. The numbers are in DESIGN.md, "Subagents'
 //! cache".
 
 use crate::cachekeep::{LEAD, READ, Settings, most_bumps, penalty};
+use crate::subcache::SHORT;
 use crate::time::Ms;
+
+/// How long a subagent that ended its turn has its cache refreshed for.
+pub const REST: Ms = 30 * 60_000;
+
+/// How long before the cache would lapse a second refresh in a row goes:
+/// the one before began when rush saw it begin, so only the time to start
+/// one is needed. After a request of the subagent's own it is [`LEAD`]: its
+/// first words may come many seconds after the cache was read.
+pub const REFRESH_LEAD: Ms = 30_000;
 
 /// What one step-in costs beside the subagent's read of its context: its
 /// call's new result written to the cache, and the few words it says
@@ -61,6 +80,14 @@ pub struct Sub {
     pub doing: Doing,
     /// Times in a row rush has stepped in for it already.
     pub steps: u32,
+    /// Whether its agent can refresh its cache outside its own turn now.
+    pub can_refresh: bool,
+    /// When the last refresh since its last request began, and how many
+    /// there were; 0 with none.
+    pub refreshed: Ms,
+    pub refreshes: u32,
+    /// When it ended its turn; 0 while it works.
+    pub ended: Ms,
 }
 
 /// What to do for a subagent's cache now.
@@ -68,6 +95,8 @@ pub struct Sub {
 pub enum Step {
     /// Move this call to the background now.
     Move(String),
+    /// Have its agent refresh its cache now.
+    Refresh,
     /// Not yet: it isn't about to lapse, or it's making its own request.
     Wait,
     /// It lapses, and why.
@@ -79,30 +108,35 @@ pub enum Step {
 /// max_bumps, the most step-ins (0: half a rewrite). Its other settings
 /// are the idle sessions'.
 pub fn decide(s: &Settings, x: &Sub, now: Ms) -> Step {
-    if x.doing == Doing::Finished {
+    if x.doing == Doing::Finished && !x.can_refresh {
         return Step::Let("it has finished");
     }
     if x.ttl <= 2 * LEAD || x.last_request == 0 {
         return Step::Let("how long its cache lives isn't known");
     }
-    let warm_until = x.last_request + x.ttl;
+    let warm_until = x.last_request.max(x.refreshed) + x.ttl;
     if now >= warm_until {
         return Step::Let("its cache has lapsed already");
     }
-    if warm_until - now > LEAD {
+    if warm_until - now > lead(x.refreshed) {
         return Step::Wait;
     }
     let call = match &x.doing {
         Doing::Working => return Step::Wait,
         Doing::Idle => return Step::Let("nothing can refresh an idle subagent's cache"),
         Doing::Calling { movable: false, .. } => {
-            return Step::Let("its call can't be moved to the background");
+            return refresh(s, x, now, "its call can't be moved to the background");
         }
         Doing::Blocked => {
-            return Step::Let("another call it waits on can't be moved to the background");
+            return refresh(
+                s,
+                x,
+                now,
+                "another call it waits on can't be moved to the background",
+            );
         }
         Doing::Calling { call, .. } => call,
-        Doing::Finished => unreachable!(),
+        Doing::Finished => return refresh(s, x, now, "it has finished"),
     };
     if x.context < s.min_context {
         return Step::Let("its context is too small to be worth it");
@@ -115,6 +149,41 @@ pub fn decide(s: &Settings, x: &Sub, now: Ms) -> Step {
         return Step::Let("its step-ins would cost more than the rewrite");
     }
     Step::Move(call.clone())
+}
+
+/// How long before the lapse to look, by when the last refresh began (0:
+/// none since its own request).
+pub fn lead(refreshed: Ms) -> Ms {
+    if refreshed > 0 { REFRESH_LEAD } else { LEAD }
+}
+
+/// Whether to refresh the cache of x, whose turn nothing can give back;
+/// cant is why it would lapse without.
+fn refresh(s: &Settings, x: &Sub, now: Ms, cant: &'static str) -> Step {
+    if !x.can_refresh || x.ttl > SHORT {
+        return Step::Let(cant);
+    }
+    if x.context < s.min_context {
+        return Step::Let("its context is too small to be worth it");
+    }
+    if x.ended > 0 && now - x.ended >= REST {
+        return Step::Let("it ended longer ago than its cache is kept for");
+    }
+    if x.refreshes >= most_bumps(s.max_bumps, x.ttl) {
+        return Step::Let("its refreshes would cost more than half the rewrite");
+    }
+    let (step, lapse) = worth(x.ttl, x.context);
+    if f64::from(x.refreshes + 1) * step >= lapse {
+        return Step::Let("its refreshes would cost more than the rewrite");
+    }
+    Step::Refresh
+}
+
+/// Whether a refresh that read and wrote these tokens missed the cache of
+/// a context this big: it wrote the context again rather than read it,
+/// and kept nothing.
+pub fn missed(context: i64, read: i64, wrote: i64) -> bool {
+    read < context / 2 && wrote > read
 }
 
 /// What one step-in costs and what a lapse would add, in the context's
@@ -161,6 +230,116 @@ mod tests {
             context,
             doing,
             steps,
+            ..Sub::default()
+        }
+    }
+
+    /// One its agent can refresh: refreshed that long ago (0: not since
+    /// its last request), that many times, ended that long ago (0: at
+    /// work).
+    fn rested(x: Sub, refreshed: Ms, refreshes: u32, ended: Ms) -> Sub {
+        let ago = |d: Ms| if d > 0 { T0 - d } else { 0 };
+        Sub {
+            can_refresh: true,
+            refreshed: ago(refreshed),
+            refreshes,
+            ended: ago(ended),
+            ..x
+        }
+    }
+
+    #[test]
+    fn when_to_refresh() {
+        const LATE: Ms = 4 * MIN + 30_000;
+        let done = |ago, ctx| sub(ago, FIVE, ctx, Doing::Finished, 0);
+        let waits = |ago, doing| sub(ago, FIVE, 100_000, doing, 0);
+        let cases: &[(&str, Sub, Step)] = &[
+            (
+                "ended, about to lapse",
+                rested(done(4 * MIN, 100_000), 0, 0, 4 * MIN),
+                Step::Refresh,
+            ),
+            (
+                "ended, not about to",
+                rested(done(4 * MIN - 1, 100_000), 0, 0, 4 * MIN - 1),
+                Step::Wait,
+            ),
+            (
+                "refreshed, 4 minutes on",
+                rested(done(8 * MIN, 100_000), 4 * MIN, 1, 8 * MIN),
+                Step::Wait,
+            ),
+            (
+                "refreshed, 4 and a half on",
+                rested(done(9 * MIN, 100_000), LATE, 1, 9 * MIN),
+                Step::Refresh,
+            ),
+            (
+                "ended, five refreshes had",
+                rested(done(27 * MIN, 100_000), LATE, 5, 27 * MIN),
+                Step::Let("its refreshes would cost more than half the rewrite"),
+            ),
+            (
+                "ended half an hour ago",
+                rested(done(31 * MIN, 100_000), LATE, 3, 30 * MIN),
+                Step::Let("it ended longer ago than its cache is kept for"),
+            ),
+            (
+                "ended, small",
+                rested(done(4 * MIN, 19_999), 0, 0, 4 * MIN),
+                Step::Let("its context is too small to be worth it"),
+            ),
+            (
+                "ended, an hour's cache",
+                rested(
+                    sub(59 * MIN, HOUR, 100_000, Doing::Finished, 0),
+                    0,
+                    0,
+                    59 * MIN,
+                ),
+                Step::Let("it has finished"),
+            ),
+            (
+                "waiting on a call that can't move, three moves before",
+                rested(sub(4 * MIN, FIVE, 100_000, calling(false), 3), 0, 0, 0),
+                Step::Refresh,
+            ),
+            (
+                "waiting on one that can beside one that can't",
+                rested(waits(4 * MIN, Doing::Blocked), 0, 0, 0),
+                Step::Refresh,
+            ),
+            (
+                "waiting past half an hour",
+                rested(waits(40 * MIN, calling(false)), LATE, 4, 0),
+                Step::Refresh,
+            ),
+            (
+                "a call that can move is moved",
+                rested(waits(4 * MIN, calling(true)), 0, 0, 0),
+                Step::Move("tu1".into()),
+            ),
+            (
+                "making its own request",
+                rested(waits(4 * MIN, Doing::Working), 0, 0, 0),
+                Step::Wait,
+            ),
+        ];
+        for (name, x, want) in cases {
+            assert_eq!(&decide(&Settings::default(), x, T0), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_miss() {
+        for (read, wrote, want) in [
+            (100_000, 500, false),
+            (61_000, 40_000, false),
+            (23_000, 77_000, true),
+            (0, 100_000, true),
+            (0, 0, false),
+        ] {
+            assert_eq!(missed(100_000, read, wrote), want, "{read} {wrote}");
         }
     }
 

@@ -145,6 +145,10 @@ pub struct StartOptions {
     /// harness lets rush say; empty leaves the harness's own
     /// (Feature::SubagentModelAll).
     pub subagent_model: String,
+    /// Whether its subagents' caches are to be kept from lapsing: what its
+    /// harness needs in place for SubagentKeeper::refresh is put there as
+    /// it starts. Rust-only.
+    pub subagent_keep: bool,
     /// MCP servers rush serves in process for the session.
     pub tools: Vec<ToolServer>,
     /// Subagents to offer it, by name, each defined in its agent's own
