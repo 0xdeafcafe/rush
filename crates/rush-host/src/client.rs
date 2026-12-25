@@ -1396,7 +1396,10 @@ pub(crate) fn ensure_with(id: &str, prompt: &str, cause: &str) -> Result<()> {
     let w = rush_sys::fswait::Watcher::new();
     w.watch(&[dir(id)]);
     while let Ok(info) = read_info(id) {
-        if !crate::alive(info.host_pid) {
+        // A saved pid can be another process's by now, which would never
+        // answer.
+        let own = info.host_pid == std::process::id() as i64;
+        if !(own || running(&info)) || !crate::alive(info.host_pid) {
             break;
         }
         if !info.sleeping && UnixStream::connect(sock_path(id)).is_ok() {

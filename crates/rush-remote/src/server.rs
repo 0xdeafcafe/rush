@@ -216,6 +216,11 @@ impl Server {
             return fail(401, "sign in");
         };
         let live = self.live.add(&dev.id, r.ctx.clone());
+        // Unpaired between the look and the count, it was missed by what
+        // ends the rest.
+        if !dev.id.is_empty() && !self.devs.has(&dev.id) {
+            return fail(401, "sign in");
+        }
         let mut resp = self.api(r, Some(c));
         // Till it's written: a stream is open long after this returns.
         resp.hold = Some(Box::new(live));
@@ -293,7 +298,7 @@ impl Server {
             }
             ["api", "push"] => match m {
                 "GET" | "HEAD" => self.push_key(),
-                "POST" => self.push_subscribe(r),
+                "POST" => self.push_subscribe(r, cookie),
                 _ => allow(false, "GET, HEAD, POST").unwrap_or_else(|| fail(405, "")),
             },
             _ => text(404, "404 page not found\n"),
@@ -625,6 +630,11 @@ impl Server {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
+            // A machine that's asleep says nothing at all. The body has no
+            // limit: a stream's is as long as it's open.
+            .timeout_resolve(Some(Duration::from_secs(5)))
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
             .build()
             .into();
         let mut b = ureq::http::Request::builder()
@@ -757,6 +767,9 @@ impl Server {
             return fail(404, "no such device");
         }
         self.live.drop_device(id);
+        if let Some(p) = &self.push {
+            p.drop_device(id);
+        }
         write_json(&json!({}))
     }
 
@@ -767,16 +780,26 @@ impl Server {
         }
     }
 
-    fn push_subscribe(&self, r: &Request) -> Response {
+    fn push_subscribe(&self, r: &Request, cookie: Option<String>) -> Response {
         let Some(p) = &self.push else {
             return fail(404, "notifications aren't set up here");
         };
-        let sub = match read_json::<Subscription>(r, 1 << 20) {
+        let mut sub = match read_json::<Subscription>(r, 1 << 20) {
             Ok(s) => s,
             Err(e) => return fail(400, &e),
         };
-        if let Err(e) = p.add(sub) {
-            return fail(400, &e);
+        let dev = cookie.and_then(|c| self.devs.web(&c)).map(|d| d.id);
+        sub.device = dev.clone().unwrap_or_default();
+        let new = match p.add(sub) {
+            Ok(new) => new,
+            Err(e) => return fail(400, &e),
+        };
+        if let Some(id) = dev.filter(|id| !self.devs.has(id)) {
+            p.drop_device(&id);
+            return fail(401, "sign in");
+        }
+        if !new {
+            return Response::new(204, Vec::new());
         }
         let p = p.clone();
         std::thread::spawn(move || {
@@ -1724,6 +1747,14 @@ fn sse_data(w: &mut dyn Write, id: Option<&str>, data: &[u8]) -> bool {
 const BROWSER_RECORDS: usize = 80;
 const BROWSER_BYTES: usize = 256 << 10;
 
+/// What tells one message between agents from another.
+fn exchange_key(data: &[u8]) -> Option<String> {
+    let v = serde_json::from_slice::<Value>(data).ok()?;
+    let e = &v["e"];
+    let s = |k: &str| e[k].as_str().unwrap_or_default();
+    Some(format!("{}:{}:{}", s("Direction"), s("Phase"), s("ID")))
+}
+
 fn checkpoint(hash: &mut Sha256, kind: &str, data: &[u8]) -> Option<String> {
     if !matches!(kind, "message" | "turn_end" | "sent") {
         return None;
@@ -1766,6 +1797,9 @@ impl BrowserPage {
             self.cut(&data);
         }
         let Some(id) = checkpoint(hash, t, &data) else {
+            if t == "exchange" {
+                self.state(t, &data);
+            }
             return false;
         };
         let found = id == end;
@@ -1800,6 +1834,13 @@ impl BrowserPage {
                 }
                 return;
             }
+            // Between agents: drawn where it came, not one of the records
+            // a reconnect counts, since a host waking tells of old ones
+            // again.
+            "exchange" => match exchange_key(data) {
+                Some(k) => (t.to_owned(), k),
+                None => return,
+            },
             "plan" | "background" | "error" => (t.to_owned(), String::new()),
             "question" | "approval" | "answered" | "approval_cancelled" | "task_started"
             | "task_updated" | "task_progress" | "task_done" | "call_updated" => {
@@ -1827,7 +1868,7 @@ impl BrowserPage {
                     _ => (t.to_owned(), id),
                 }
             }
-            _ => return, // stamps, archived exchanges and other events the browser never draws
+            _ => return, // stamps and other events the browser never draws
         };
         self.sequence += 1;
         self.state
@@ -1843,7 +1884,7 @@ impl BrowserPage {
             .state
             .into_iter()
             .filter_map(|((kind, _), (pos, seq, data))| {
-                if pos < first && matches!(kind.as_str(), "call_updated" | "error") {
+                if pos < first && matches!(kind.as_str(), "call_updated" | "error" | "exchange") {
                     return None;
                 }
                 Some((pos, seq, data))
@@ -1874,10 +1915,26 @@ impl BrowserPage {
     }
 
     fn json(self) -> Response {
-        let events: Vec<Value> = self
-            .records
+        let first = self.position - self.records.len();
+        let mut between: Vec<_> = self
+            .state
             .into_iter()
-            .filter_map(|(_, b)| serde_json::from_slice(&b).ok())
+            .filter(|((kind, _), (pos, _, _))| kind == "exchange" && *pos >= first)
+            .map(|(_, v)| v)
+            .collect();
+        between.sort_by_key(|(_, seq, _)| *seq);
+        let mut between = between.into_iter().peekable();
+        let mut lines = Vec::new();
+        for (n, (_, b)) in self.records.into_iter().enumerate() {
+            while let Some((_, _, x)) = between.next_if(|(pos, _, _)| *pos <= first + n) {
+                lines.push(x);
+            }
+            lines.push(b);
+        }
+        lines.extend(between.map(|(_, _, x)| x));
+        let events: Vec<Value> = lines
+            .iter()
+            .filter_map(|b| serde_json::from_slice(b).ok())
             .collect();
         write_json(&json!({"events":events, "more":self.more, "cursor":self.cursor}))
     }

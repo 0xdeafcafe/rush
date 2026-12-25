@@ -1791,3 +1791,54 @@ fn browser_tail_keeps_outstanding_requests_and_the_latest_large_record() {
     assert!(got.contains(&"z".repeat(270_000)));
     assert!(got.contains(r#""t":"ready""#));
 }
+
+#[test]
+fn what_agents_tell_each_other_is_replayed_where_it_came() {
+    let _h = home();
+    let s = server(vec![]);
+    let mut replay = Vec::new();
+    let mut append = |event| {
+        replay.extend(rush_host::lines::event_line(&event).unwrap());
+        replay.push(b'\n');
+    };
+    for n in 0..100 {
+        if n == 10 || n == 95 {
+            append(Event::Exchange(Box::new(rush_core::event::Exchange {
+                archived: true,
+                id: format!("x{n}"),
+                direction: "received".into(),
+                phase: "result".into(),
+                text: format!("result {n}"),
+                ..Default::default()
+            })));
+        }
+        append(line_message(format!("line {n:03}").as_bytes()));
+    }
+    let _host = fake_host_with_replay("aa11aa16", "live", "", replay);
+    let get = |suffix: &str| {
+        call(
+            &s,
+            "GET",
+            &format!("/api/sessions/aa11aa16/events{suffix}"),
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        )
+    };
+    let got = stream(get("?resume=1&tail=1"), 84);
+    let at = |t: &str| got.find(t).unwrap_or_else(|| panic!("no {t}"));
+    assert!(at("line 094") < at("result 95") && at("result 95") < at("line 095"));
+    assert!(!got.contains("result 10"), "its page isn't this one");
+    let cursor = got
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .find(|v| v["t"] == "cut")
+        .unwrap()["e"]["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let older = page_json(get(&format!("/before?cursor={cursor}&limit=100")));
+    let events = older["events"].as_array().unwrap();
+    assert_eq!(events.len(), 21, "{older}");
+    assert_eq!(events[10]["e"]["Text"], "result 10");
+}

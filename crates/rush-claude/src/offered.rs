@@ -35,9 +35,9 @@ fn path() -> PathBuf {
     rush_state::dir().join("claude-models.json")
 }
 
-/// The models in an initialize reply; none unless each is Claude's own: a
-/// provider riding Claude Code maps its short names to other models, which
-/// say nothing of Claude's.
+/// The models in an initialize reply that are Claude's own; none when a
+/// short name runs another's, as a provider riding Claude Code maps them:
+/// they say nothing of Claude's.
 fn of(reply: &ControlReply) -> Vec<Offered> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
@@ -50,14 +50,17 @@ fn of(reply: &ControlReply) -> Vec<Offered> {
         .and_then(|b| serde_json::from_str::<R>(b.get()).ok())
         .unwrap_or_default()
         .models;
-    if ms
-        .iter()
-        .all(|m| !m.value.is_empty() && m.resolved_model.starts_with("claude-"))
-    {
-        ms
-    } else {
-        Vec::new()
+    let own = |m: &Offered| m.resolved_model.starts_with("claude-");
+    let short = |m: &Offered| {
+        let v = m.value.trim_end_matches("[1m]");
+        ["default", "opus", "sonnet", "haiku", "fable"].contains(&v)
+    };
+    if ms.iter().any(|m| short(m) && !own(m)) {
+        return Vec::new();
     }
+    ms.into_iter()
+        .filter(|m| !m.value.is_empty() && own(m))
+        .collect()
 }
 
 /// Keeps what an initialize reply offers, when it says and it's news.
@@ -94,11 +97,13 @@ pub fn offered() -> Arc<Vec<Offered>> {
     ms
 }
 
-/// The id short name m runs, as Claude Code last said.
+/// The id short name m runs, as Claude Code last said. An account may be
+/// offered one only with its long context.
 pub fn resolved(m: &str) -> Option<String> {
-    offered()
-        .iter()
+    let all = offered();
+    all.iter()
         .find(|o| o.value == m)
+        .or_else(|| all.iter().find(|o| o.value.strip_suffix("[1m]") == Some(m)))
         .map(|o| o.resolved_model.trim_end_matches("[1m]").to_string())
 }
 
@@ -132,6 +137,7 @@ mod tests {
             r#"{"models":[
                 {"value":"default","resolvedModel":"claude-opus-5-7","description":"Opus 5.7 · x"},
                 {"value":"opus","resolvedModel":"claude-opus-5-7","description":"Opus 5.7 · x"},
+                {"value":"their-own","resolvedModel":"glm-5.3"},
                 {"value":"saga","resolvedModel":"claude-saga-6","description":"Saga 6 · For sagas"}]}"#,
         ));
         assert_eq!(named("opus[1m]"), "Opus 5.7");
@@ -147,6 +153,11 @@ mod tests {
         // Another process reads it from the file.
         *LAST.lock().unwrap() = None;
         assert_eq!(offered().len(), 3);
+        // An account offered it only with the long context.
+        keep(&reply(
+            r#"{"models":[{"value":"opus[1m]","resolvedModel":"claude-opus-5-8[1m]"}]}"#,
+        ));
+        assert_eq!(named("opus"), "Opus 5.8");
         rush_state::set_thread_dir(None);
     }
 }

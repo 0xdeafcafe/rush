@@ -390,6 +390,14 @@ fn write_response(w: &mut TcpStream, req: &Request, mut resp: Response) -> bool 
                         let _ = s.shutdown(Shutdown::Both);
                     });
             }
+            // However f ends, a panic included, its socket is let go.
+            struct End(Ctx);
+            impl Drop for End {
+                fn drop(&mut self) {
+                    self.0.cancel();
+                }
+            }
+            let _end = End(req.ctx.clone());
             let mut fw = Flushing(w);
             f(&mut fw);
             false

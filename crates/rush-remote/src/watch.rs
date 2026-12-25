@@ -69,7 +69,15 @@ impl Seen {
         let mut out = Vec::new();
         for (m, l) in lists {
             for s in l {
-                let a = attention(&s.info);
+                // A run's end is told to the session that started it. All
+                // it can want of you is an answer.
+                let m_ = |k: &str| s.info.meta.get(k).map(String::as_str);
+                let run = rush_core::agent::subagent_of(m_("spawnedBy"), m_("startedFrom"));
+                let a = match run {
+                    Some(_) if s.alive && !s.info.needs.is_empty() => "needs you",
+                    Some(_) => "",
+                    None => attention(&s.info),
+                };
                 let key = format!("{m}/{}", s.info.id);
                 let mut mark = a.to_string();
                 if a == "finished" {
@@ -110,7 +118,10 @@ impl Server {
         };
         let mut seen = Seen::new();
         loop {
-            let mut lists = vec![(self.config.name.clone(), self.sessions())];
+            let marks = rows::marks();
+            let mut mine = self.sessions();
+            mine.retain(|s| !marks.hid(&s.info.id));
+            let mut lists = vec![(self.config.name.clone(), mine)];
             for p in &self.peers() {
                 if let Ok(l) = peer_sessions(p) {
                     lists.push((p.name.clone(), l));
@@ -156,17 +167,15 @@ impl Server {
                 if slim {
                     loop {
                         let (marks, now) = (rows::marks(), rush_state::Time::now().to_ms());
-                        let rows = l
-                            .list_shared()
-                            .iter()
-                            .filter_map(|i| rows::row(i, rows::up(i), &marks, now))
-                            .collect();
+                        let rows = rows::list(&l.list_shared(), rows::up, &marks, now);
                         let ok = match sent.next(rows) {
                             Some(b) => {
                                 n = 0;
                                 sse(w, Some(&b))
                             }
-                            None if n % 15 == 14 => sse(w, None),
+                            // A message, not a comment: the browser can
+                            // tell a machine that's gone quiet by it.
+                            None if n % 15 == 14 => sse(w, Some(b"{}")),
                             None => true,
                         };
                         if !ok || !ctx.sleep(Duration::from_secs(1)) {
@@ -246,6 +255,36 @@ mod tests {
         i.needs.clear();
         i.lost = true;
         assert_eq!(attention(&i), "stopped with an error");
+    }
+
+    #[test]
+    fn a_run_notifies_only_for_an_answer() {
+        let run = |f: fn(&mut Info)| {
+            vec![(
+                "mac".to_string(),
+                vec![s("r", |i| {
+                    i.meta.insert("spawnedBy".into(), "p".into());
+                    f(i);
+                })],
+            )]
+        };
+        for (what, f, want) in [
+            (
+                "finished",
+                (|i| {
+                    i.state = "idle".into();
+                    i.idle_since = Time::from_ms(1_000_000);
+                }) as fn(&mut Info),
+                0,
+            ),
+            ("failed", |i| i.error = "x".into(), 0),
+            ("decisions", |i| i.decisions = Some(Default::default()), 0),
+            ("approval", |i| i.needs = "approval".into(), 1),
+        ] {
+            let mut seen = Seen::new();
+            seen.look(&run(|_| {}));
+            assert_eq!(seen.look(&run(f)).len(), want, "{what}");
+        }
     }
 
     #[test]
