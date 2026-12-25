@@ -238,7 +238,7 @@ impl Step {
 }
 
 /// What a compaction left: what set it off (manual, auto, "by …") and the
-/// context's tokens before and after.
+/// context's tokens before and after, each 0 where it isn't known.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compacted {
     pub trigger: Box<str>,
@@ -732,7 +732,7 @@ impl Session {
                 Compacted {
                     trigger: e.trigger.as_str().into(),
                     before: e.before,
-                    after: e.after,
+                    after: e.after.unwrap_or_default(),
                     next_prompt: None,
                 },
                 now,

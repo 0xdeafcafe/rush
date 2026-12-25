@@ -1098,6 +1098,39 @@ mod tests {
         );
     }
 
+    /// A compaction says the size Claude Code counted, and none where it
+    /// gave none.
+    #[test]
+    fn a_compaction_says_the_size_it_left() {
+        let after = |meta: &str| {
+            let line = format!(
+                r#"{{"type":"system","subtype":"compact_boundary","session_id":"s-1","compact_metadata":{meta}}}"#
+            );
+            let evs = n(&mut Neutral::new(), &line);
+            let [Event::Compacted(c)] = &evs[..] else {
+                panic!("{evs:?}")
+            };
+            (c.trigger.clone(), c.before, c.after)
+        };
+        for (meta, want) in [
+            (
+                r#"{"trigger":"manual","pre_tokens":61196,"post_tokens":1522,"cumulative_dropped_tokens":59674,"duration_ms":2478}"#,
+                ("manual", 61_196, Some(1_522)),
+            ),
+            (
+                r#"{"trigger":"auto","pre_tokens":367459}"#,
+                ("auto", 367_459, None),
+            ),
+            (
+                r#"{"trigger":"auto","pre_tokens":367459,"post_tokens":0}"#,
+                ("auto", 367_459, None),
+            ),
+        ] {
+            let (trigger, before, size) = want;
+            assert_eq!(after(meta), (trigger.into(), before, size), "{meta}");
+        }
+    }
+
     /// Resumed with a background task its last process left running,
     /// Claude Code takes up the task's notice first, on the next message,
     /// in a turn of its own that runs nothing and says nothing: no turn's

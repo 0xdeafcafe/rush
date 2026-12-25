@@ -3826,8 +3826,8 @@ impl Host {
         }
         if let Event::Compacted(e) = &ev {
             let mut fields = json!({"trigger": e.trigger, "before": e.before});
-            if e.after > 0 {
-                fields["after"] = json!(e.after);
+            if let Some(after) = e.after {
+                fields["after"] = json!(after);
             }
             self.event(st, "compacted", fields);
         }

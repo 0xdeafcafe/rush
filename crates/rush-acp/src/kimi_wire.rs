@@ -409,7 +409,7 @@ impl Lines for WireLines {
                 self.turns.push(
                     Event::Compacted(event::Compacted {
                         before: rec.tokens_before,
-                        after: rec.tokens_after,
+                        after: Some(rec.tokens_after).filter(|&n| n > 0),
                         ..event::Compacted::default()
                     }),
                     out,
