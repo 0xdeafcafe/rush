@@ -938,7 +938,7 @@ impl BinStamp {
 
     /// The stamp of the rush that's running: a host's exe.
     pub fn exe() -> BinStamp {
-        std::env::current_exe()
+        rush_sys::selfexe::exe()
             .map(|p| BinStamp::of(&p))
             .unwrap_or_default()
     }
