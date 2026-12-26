@@ -76,7 +76,7 @@ pub(crate) fn set_ssh_exe(p: Option<PathBuf>) {
 fn ssh_exe() -> io::Result<PathBuf> {
     match SSH_EXE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         Some(p) => Ok(p),
-        None => std::env::current_exe(),
+        None => rush_sys::selfexe::exe(),
     }
 }
 
