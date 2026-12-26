@@ -549,6 +549,8 @@ pub(crate) struct State {
     /// Asked to move onto a newer rush once between turns, and a move
     /// being tried (server/upgrade.rs).
     upgrade_due: bool,
+    /// The rush that move is onto (Op::exe).
+    upgrade_to: String,
     upgrading: bool,
     /// Its agent's last start failed as the system had no room for one
     /// more process, and a new try is on the timers.
@@ -904,6 +906,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         inbox,
         exe: BinStamp::exe(),
         upgrades: crate::upgrade::adopts(&reg, &cfg.kind),
+        upgrades_to: true,
         workspace: cfg.workspace.clone(),
         generation: 1,
         emeritus: cfg.emeritus.as_ref().map_or("", Emeritus::word).into(),
@@ -981,6 +984,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         sk: SubWatch::default(),
         em: Em::default(),
         upgrade_due: false,
+        upgrade_to: String::new(),
         upgrading: false,
         no_room: false,
         room_due: false,
@@ -3448,7 +3452,7 @@ impl Host {
                 return Ok(());
             }
             "upgrade" => {
-                self.want_upgrade(&mut st);
+                self.want_upgrade(&mut st, &o.exe);
                 return Ok(());
             }
             "decisions_dismiss" => {

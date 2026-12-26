@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -145,23 +145,75 @@ pub fn can_adopt(exe: &Path, id: &str) -> Result<(), String> {
     Err(out.err_text())
 }
 
-/// Asks session id's host to move onto the installed rush, once it's
-/// between turns: at once when it is.
-pub fn ask(id: &str) -> crate::client::Result<()> {
+/// Asks session id's host to move onto the rush at exe, once it's between
+/// turns: at once when it is. It's the session's info as it was asked,
+/// for [`went`].
+pub fn ask(id: &str, exe: &Path) -> crate::client::Result<Info> {
+    let was = crate::client::read_info_file(id)?;
     let c = crate::client::Client::dial(id)?;
-    c.send_op(Op::named("upgrade"))?;
+    let mut o = Op::named("upgrade");
+    o.exe = exe.to_string_lossy().into_owned();
+    c.send_op(o)?;
     c.close();
-    Ok(())
+    Ok(was)
 }
 
-/// Whether info's host can be asked to move: alive, awake, on this
-/// machine, and of a build that moves in place.
-pub fn movable(i: &Info) -> bool {
-    i.upgrades && !i.is_remote() && i.state != "stopped" && !i.sleeping
+/// How long [`went`] waits for hosts to move.
+const WENT_WITHIN: Duration = Duration::from_secs(15);
+
+/// Waits for the hosts asked between turns to move onto the rush at exe,
+/// was as [`ask`] said: for each whether it did, or why it stays. One
+/// still at it in the end hasn't.
+pub fn went(was: &[Info], exe: &Path) -> Vec<Result<bool, String>> {
+    let want = BinStamp::of(exe);
+    let end = Instant::now() + WENT_WITHIN;
+    let one = |was: &Info| loop {
+        let i = crate::client::read_info(&was.id).map_err(|e| e.to_string())?;
+        if i.state == "stopped" {
+            return Err("its host ended".into());
+        }
+        if i.updated_at != was.updated_at {
+            if let Some(why) = i.upgrade.strip_prefix("failed: ") {
+                return Err(why.into());
+            }
+            if i.upgrade.is_empty() && i.exe == want {
+                return Ok(true);
+            }
+        }
+        if Instant::now() > end {
+            return if i.upgrade == "due" {
+                Ok(false)
+            } else {
+                Err("it didn't get onto this rush".into())
+            };
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    was.iter().map(one).collect()
 }
+
+/// Why info's host stays on the rush it runs, asked to move onto the one
+/// at exe; None when it moves. One in exe's own folder takes what's there,
+/// older or not: it was put there. From another folder a host moves only
+/// onto a newer rush, and only once it can be told where that is
+/// (Info.upgrades_to).
+pub fn why_stays(i: &Info, exe: &Path) -> Option<String> {
+    if let Some(why) = why_not(i) {
+        return Some(why.into());
+    }
+    let elsewhere = rush_sys::selfexe::of_pid(i.host_pid).is_some_and(|p| p != exe);
+    if elsewhere && i.exe.mod_.after(BinStamp::of(exe).mod_) {
+        return Some(NEWER.into());
+    }
+    (elsewhere && !i.upgrades_to)
+        .then(|| "its rush is too old to move to one in another folder · /restart it".into())
+}
+
+/// Why a host on a newer rush than the one asking stays.
+pub const NEWER: &str = "it runs a newer rush than this one";
 
 /// Why info's host can't be asked to move, in a few words; None when it
-/// can (see [`movable`]).
+/// can: alive, awake, on this machine, and of a build that moves in place.
 pub fn why_not(i: &Info) -> Option<&'static str> {
     if i.is_remote() {
         Some("it runs on another machine")
@@ -203,7 +255,7 @@ pub fn tree<'a>(infos: &'a [Info], id: &str) -> Vec<&'a Info> {
 pub struct Rehost {
     /// The sessions asked to move, the one named first when it was.
     pub asked: Vec<String>,
-    /// How many of those were between turns, so move now.
+    /// How many of those were between turns, and have moved.
     pub now: usize,
     /// The ones left where they are, each with why.
     pub left: Vec<(String, String)>,
@@ -212,23 +264,23 @@ pub struct Rehost {
 /// Asks session id's host and those of every agent it spawned, theirs
 /// too, to move onto the installed rush in place, stale or not: each once
 /// it's between turns, its agent running on (the same process, pipes and
-/// conversation). by says who asked, for the events. Rust-only.
+/// conversation). It waits for those that move now. by says who asked,
+/// for the events. Rust-only.
 pub fn ask_tree(id: &str, by: &str) -> Result<Rehost, String> {
     let infos = crate::client::list();
     let tree = tree(&infos, id);
     if tree.is_empty() {
         return Err(format!("session {id} not found"));
     }
+    let exe = crate::reload::installed_exe().map_err(|e| e.to_string())?;
     let mut r = Rehost::default();
+    let mut now = Vec::new();
     for i in tree {
-        let why =
-            why_not(i)
-                .map(str::to_string)
-                .or_else(|| match crate::client::read_config(&i.id) {
-                    Ok(c) if c.owner == 0 => None,
-                    Ok(_) => Some("its host ends with the program that started it".into()),
-                    Err(e) => Some(e.to_string()),
-                });
+        let why = why_stays(i, &exe).or_else(|| match crate::client::read_config(&i.id) {
+            Ok(c) if c.owner == 0 => None,
+            Ok(_) => Some("its host ends with the program that started it".into()),
+            Err(e) => Some(e.to_string()),
+        });
         if let Some(why) = why {
             r.left.push((i.id.clone(), why));
             continue;
@@ -236,21 +288,31 @@ pub fn ask_tree(id: &str, by: &str) -> Result<Rehost, String> {
         if rush_core::dryrun::would("upgrade-host", &i.id, "asked to restart its rush") {
             continue;
         }
-        if let Err(e) = ask(&i.id) {
-            let err = e.to_string();
-            log_event(&i.id, "upgrade-ask-failed", serde_json::json!({"err": err}));
-            r.left.push((i.id.clone(), err));
-            continue;
+        match ask(&i.id, &exe) {
+            Ok(was) if i.quiet() => now.push(was),
+            Ok(_) => {}
+            Err(e) => {
+                let err = e.to_string();
+                log_event(&i.id, "upgrade-ask-failed", serde_json::json!({"err": err}));
+                r.left.push((i.id.clone(), err));
+                continue;
+            }
         }
         log_event(
             &i.id,
             "rehost-asked",
             serde_json::json!({"by": by, "root": id, "quiet": i.quiet()}),
         );
-        if i.quiet() {
-            r.now += 1;
-        }
         r.asked.push(i.id.clone());
+    }
+    for (was, went) in now.iter().zip(went(&now, &exe)) {
+        match went {
+            Ok(moved) => r.now += usize::from(moved),
+            Err(why) => {
+                r.asked.retain(|id| *id != was.id);
+                r.left.push((was.id.clone(), why));
+            }
+        }
     }
     Ok(r)
 }
@@ -337,7 +399,36 @@ mod tests {
         ];
         for (i, want) in &cases {
             assert_eq!(why_not(i), *want, "{i:?}");
-            assert_eq!(movable(i), want.is_none(), "{i:?}");
+        }
+    }
+
+    // From another folder a host moves only onto a newer rush, and only
+    // once it takes the rush's path; in its own folder, onto what's there.
+    #[test]
+    fn says_why_a_host_stays_on_its_own_rush() {
+        let d = tempfile::tempdir().unwrap();
+        let other = d.path().join("rush");
+        std::fs::write(&other, "rush").unwrap();
+        let own = rush_sys::selfexe::resolved().unwrap();
+        let host = |to: bool, secs: i64| Info {
+            upgrades: true,
+            upgrades_to: to,
+            state: "working".into(),
+            host_pid: std::process::id() as i64,
+            exe: BinStamp {
+                mod_: rush_state::Time::from_unix(secs, 0),
+                size: 1,
+            },
+            ..Info::default()
+        };
+        let (old, new) = (1_700_000_000, 4_000_000_000);
+        assert_eq!(why_stays(&host(true, old), &other), None);
+        let why = why_stays(&host(false, old), &other).unwrap();
+        assert!(why.contains("too old to move"), "{why}");
+        for to in [true, false] {
+            assert_eq!(why_stays(&host(to, new), &other).unwrap(), NEWER);
+            assert_eq!(why_stays(&host(to, new), &own), None);
+            assert_eq!(why_stays(&host(to, old), &own), None);
         }
     }
 
@@ -417,18 +508,30 @@ mod tests {
             state: "working".into(),
             ..Info::default()
         };
-        assert!(movable(&i), "mid-turn: asked, it moves once the turn ends");
-        assert!(!movable(&Info {
-            upgrades: false,
-            ..i.clone()
-        }));
-        assert!(!movable(&Info {
-            remote: "mac".into(),
-            ..i.clone()
-        }));
-        assert!(!movable(&Info {
-            sleeping: true,
-            ..i.clone()
-        }));
+        assert!(
+            why_not(&i).is_none(),
+            "mid-turn: asked, it moves once the turn ends"
+        );
+        assert!(
+            why_not(&Info {
+                upgrades: false,
+                ..i.clone()
+            })
+            .is_some()
+        );
+        assert!(
+            why_not(&Info {
+                remote: "mac".into(),
+                ..i.clone()
+            })
+            .is_some()
+        );
+        assert!(
+            why_not(&Info {
+                sleeping: true,
+                ..i.clone()
+            })
+            .is_some()
+        );
     }
 }

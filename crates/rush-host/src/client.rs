@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use rush_core::event::Exchange;
@@ -413,6 +413,9 @@ pub struct Lister {
     /// A sweep asks again a host whose last move failed: you asked.
     /// Rust-only.
     pub retry: bool,
+    /// The sessions the last sweep found staying on the rush they run,
+    /// each with why. Rust-only.
+    pub left: Vec<(String, String)>,
     /// The last listing for the list (list_hosts): every session as a
     /// HostInfo, where each is by id, and the Infos of those awake.
     hosts: Option<Arc<Vec<HostInfo>>>,
@@ -759,11 +762,12 @@ impl Lister {
     /// installed, how many of those it moved onto it (when restart_due is
     /// set) because they were between turns, and how many can't be moved:
     /// a host from before moves (Info.upgrades), one on another machine,
-    /// or one whose move failed. A host is moved in place, its agent
-    /// running on (upgrade.rs); one in a turn is asked too, and moves once
-    /// it ends. None is restarted: a restart would stop its agent. A
-    /// session whose folder is gone is counted gone, never asked. It's
-    /// (stale, moved, failed, gone). It reads every session's info and
+    /// one in another folder that can't (upgrade::why_stays), or one whose
+    /// move failed; left names them. A host is moved in place, its agent
+    /// running on (upgrade.rs), and counted once it has; one in a turn is
+    /// asked too, and moves once it ends. None is restarted: a restart
+    /// would stop its agent. A session whose folder is gone is counted
+    /// gone, never asked. It's (stale, moved, failed, gone). It reads every session's info and
     /// asks hosts, so never on the UI thread (stale.go:59-101, Rust-only
     /// from the restart on).
     pub fn sweep(
@@ -774,8 +778,10 @@ impl Lister {
         // Those stopped or asleep are passed over: a Lister that sweeps
         // needn't keep them.
         self.awake = true;
-        let retry = self.retry;
-        sweep_over(&self.list_shared(), false, installed, restart_due, retry)
+        let infos = self.list_shared();
+        let (n, left) = sweep_over(&infos, false, installed, restart_due, self.retry);
+        self.left = left;
+        n
     }
 
     /// [`Lister::sweep`] over the list's own last listing when there is
@@ -789,7 +795,11 @@ impl Lister {
     ) -> (usize, usize, usize, usize) {
         let last = LISTED.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match last {
-            Some(infos) => sweep_over(&infos, true, installed, restart_due, self.retry),
+            Some(infos) => {
+                let (n, left) = sweep_over(&infos, true, installed, restart_due, self.retry);
+                self.left = left;
+                n
+            }
             None => self.sweep(installed, restart_due),
         }
     }
@@ -817,11 +827,19 @@ fn sweep_over(
     installed: BinStamp,
     restart_due: bool,
     retry: bool,
-) -> (usize, usize, usize, usize) {
-    let (mut stale, mut moved, mut failed, mut gone) = (0, 0, 0, 0);
+) -> ((usize, usize, usize, usize), Vec<(String, String)>) {
+    let (mut stale, mut moved, mut gone) = (0, 0, 0);
+    let (mut left, mut now, mut newer) = (Vec::new(), Vec::new(), Vec::new());
+    let exe = LazyLock::new(|| crate::reload::installed_exe().map_err(|e| e.to_string()));
     for i in infos {
         // A sleeping one wakes on the new binary anyway.
-        if i.state == "stopped" || i.sleeping || !i.stale(installed) {
+        if i.state == "stopped" || i.sleeping {
+            continue;
+        }
+        if !i.stale(installed) {
+            if i.exe.mod_.after(installed.mod_) {
+                newer.push((i.id.clone(), crate::upgrade::NEWER.to_string()));
+            }
             continue;
         }
         if alive && !crate::alive(i.host_pid) {
@@ -836,15 +854,17 @@ fn sweep_over(
             continue;
         }
         stale += 1;
-        if !crate::upgrade::movable(i) {
-            failed += 1; // stays on the rush it runs, its agent untouched
+        // Stays on the rush it runs, its agent untouched.
+        let why = match &*exe {
+            Ok(exe) => crate::upgrade::why_stays(i, exe),
+            Err(e) => Some(e.clone()),
+        };
+        let failed = i.upgrade.strip_prefix("failed: ").filter(|_| !retry);
+        if let Some(why) = why.or(failed.map(String::from)) {
+            left.push((i.id.clone(), why));
             continue;
         }
-        if i.upgrade.starts_with("failed") && !retry {
-            failed += 1;
-            continue;
-        }
-        if !restart_due || i.upgrade == "due" {
+        if !restart_due || i.upgrade == "due" && !retry {
             continue; // asked already: it moves once its turn ends
         }
         match cfg {
@@ -858,18 +878,29 @@ fn sweep_over(
         ) {
             continue;
         }
-        if let Err(e) = crate::upgrade::ask(&i.id) {
-            failed += 1;
-            log_event(&i.id, "upgrade-ask-failed", json!({"err": e.to_string()}));
-            continue;
-        }
-        // Between turns it moves now; in one, once it's over.
-        if i.quiet() {
-            moved += 1;
-            stale -= 1;
+        let Ok(exe) = &*exe else { continue };
+        match crate::upgrade::ask(&i.id, exe) {
+            // Between turns it moves now; in one, once it's over.
+            Ok(was) if i.quiet() => now.push(was),
+            Ok(_) => {}
+            Err(e) => {
+                log_event(&i.id, "upgrade-ask-failed", json!({"err": e.to_string()}));
+                left.push((i.id.clone(), e.to_string()));
+            }
         }
     }
-    (stale, moved, failed, gone)
+    if let (false, Ok(exe)) = (now.is_empty(), &*exe) {
+        for (was, went) in now.iter().zip(crate::upgrade::went(&now, exe)) {
+            match went {
+                Ok(true) => (moved, stale) = (moved + 1, stale - 1),
+                Ok(false) => {}
+                Err(why) => left.push((was.id.clone(), why)),
+            }
+        }
+    }
+    let failed = left.len();
+    left.extend(newer);
+    ((stale, moved, failed, gone), left)
 }
 
 /// A session's info as its file says; with awake, only one neither

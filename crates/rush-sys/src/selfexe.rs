@@ -45,9 +45,29 @@ pub fn path() -> std::io::Result<PathBuf> {
 /// link (see [`installed`]), which a `brew upgrade` keeps. None when the
 /// running program can't be found.
 pub fn resolved() -> Option<PathBuf> {
-    let exe = exe().ok()?;
-    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
-    Some(installed(&exe))
+    exe().ok().map(named)
+}
+
+/// The rush process pid runs, named as [`resolved`] names this one; None
+/// when that can't be told.
+pub fn of_pid(pid: i64) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let exe = {
+        let mut b = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: b is as long as the call is told.
+        let n = unsafe { libc::proc_pidpath(pid as i32, b.as_mut_ptr().cast(), b.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        PathBuf::from(OsStr::from_bytes(&b[..n as usize]))
+    };
+    Some(named(replaced(exe)))
+}
+
+fn named(exe: PathBuf) -> PathBuf {
+    installed(&std::fs::canonicalize(&exe).unwrap_or(exe))
 }
 
 /// exe (links resolved) as its installer keeps naming it. Homebrew puts
@@ -172,6 +192,10 @@ mod tests {
         if std::env::var_os(STAND_IN).is_some() {
             let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
             println!("\nat {}", resolved().unwrap().display());
+            println!(
+                "pid at {}",
+                of_pid(std::process::id() as i64).unwrap().display()
+            );
         }
     }
 
@@ -200,8 +224,9 @@ mod tests {
         std::fs::rename(&new, &rush).unwrap();
         let out = child.wait_with_output().unwrap(); // closes its stdin
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let at = rush.display();
         assert!(
-            said.contains(&format!("\nat {}\n", rush.display())),
+            said.contains(&format!("\nat {at}\npid at {at}\n")),
             "{said}"
         );
     }

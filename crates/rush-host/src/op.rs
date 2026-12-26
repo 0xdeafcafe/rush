@@ -44,6 +44,10 @@ pub struct Op {
     /// send: into the turn under way, not stopping it.
     #[serde(skip_serializing_if = "zero")]
     pub guide: bool,
+    /// upgrade: the rush to move onto, by path; "" for the one in the
+    /// host's own folder.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub exe: String,
     /// send: a name of the client's own for this message. Sent again under
     /// it, a message the session has is answered as taken and not done
     /// twice (server/taken.rs).
