@@ -581,6 +581,8 @@ pub(crate) struct State {
     /// The agent's task list as its calls leave it, and how long it has
     /// left it alone (taskwatch).
     task_watch: crate::taskwatch::Watch,
+    /// When the list its agent keeps was last counted (tasks_long).
+    task_counted: Option<Instant>,
     /// The files its edits changed, for the list's WORK column (work.rs,
     /// Rust-only).
     work_files: crate::work::Files,
@@ -1031,6 +1033,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         views_armed: false,
         views_told: HashMap::new(),
         task_watch: crate::taskwatch::Watch::default(),
+        task_counted: None,
         work_files: crate::work::Files::default(),
         quit: false,
         info_key: Vec::new(),
@@ -2435,6 +2438,42 @@ impl Host {
         }
         if crate::inbox::tell(&st.cfg.id, crate::inbox::MAIN_NOTICE, &note).is_ok() {
             self.event(st, "tasks-stale", json!({"note": note}));
+        }
+    }
+
+    /// Tells the agent, as a notice at the call m makes, once its task list
+    /// is long with finished tasks in it (taskwatch::Watch::long). The list
+    /// is counted as its agent keeps it, not by the calls seen: a script's
+    /// calls and a subagent's change it too.
+    fn tasks_long(&self, st: &mut State, m: &event::Message) {
+        let calls = m.role == "assistant"
+            && m.parent.is_empty()
+            && m.parts.iter().any(|p| p.kind == event::PartKind::ToolCall);
+        if !calls
+            || !st.info.inbox
+            || st
+                .task_counted
+                .is_some_and(|t| t.elapsed() < crate::taskwatch::COUNT_EVERY)
+        {
+            return;
+        }
+        st.task_counted = Some(Instant::now());
+        let Some(n) = st
+            .conn
+            .as_ref()
+            .and_then(|c| c.task_counts(&st.info.session_id))
+        else {
+            return;
+        };
+        let Some(note) = st.task_watch.long(n) else {
+            return;
+        };
+        if crate::inbox::tell(&st.cfg.id, crate::inbox::MAIN_NOTICE, &note).is_ok() {
+            self.event(
+                st,
+                "tasks-long",
+                json!({"tasks": n.total, "finished": n.finished}),
+            );
         }
     }
 
@@ -4173,6 +4212,7 @@ impl Host {
                 }
                 self.shell_calls(st, &m);
                 self.tasks_stale(st, &m);
+                self.tasks_long(st, &m);
                 Self::work_saw(st, &m);
                 self.sub_message(st, &m);
                 self.on_message(st, &m);

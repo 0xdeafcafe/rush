@@ -140,6 +140,20 @@ pub trait Conn: Send + Sync {
     fn end_tasks(&self) -> Vec<String> {
         Vec::new()
     }
+    /// How long session's task list is, when its agent keeps one and
+    /// repeats all of it to the model time and again (Claude Code). None
+    /// for no list, or an agent without one. Rust-only.
+    fn task_counts(&self, session: &str) -> Option<TaskCounts> {
+        let _ = session;
+        None
+    }
+}
+
+/// A session's task list, counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaskCounts {
+    pub total: usize,
+    pub finished: usize,
 }
 
 /// Takes a new reasoning effort live, without a restart (Go's

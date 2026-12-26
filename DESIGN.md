@@ -5635,6 +5635,32 @@ event for `rush why`. The prompt's words on the task list are unchanged
 (they are cached). Not yet: the open tasks given back after a
 compaction; a turn that ends with tasks still in progress.
 
+### A task list grown long (Rust-only)
+
+Claude Code's own reminder repeats the whole task list, a line a task,
+finished ones too, once 10 requests have gone by without a task tool. An
+agent kept for weeks that never deletes a task pays for all of them each
+time: one with 618 tasks, 444 finished, was sent about 100,000 characters
+96 times in a day. rush deletes nothing. Once the list is over 50 tasks
+(`taskwatch::LONG`) with at least 10 finished (`FINISHED`), it tells the
+agent, as a notice at the call it is making (the inbox: appended to that
+call's result, so it costs no turn and the cached conversation before it
+stays), how many there are, to set the finished ones to deleted with
+TaskUpdate, and to delete a task when it's finished from then on. A long
+list of open work isn't mentioned. It is told once
+(`taskwatch::Watch::long`), and again only when 50 more have finished
+(`MORE`, from the fewest there were since) or the list was at 50 or under
+in between; what it was told is in work.json, so a new host doesn't tell
+it again. Each notice is a `tasks-long` event.
+
+The list is counted from Claude Code's files (`rush-claude`
+`tasklist.rs`: the config folder's `tasks/<session id>/`, a JSON file a
+task, which the reminder reads afresh each time) and not from the calls
+the host hears: a Code Mode script's calls don't reach it. It's counted
+at a tool call of the main conversation, at most every 5 minutes. Subagents
+share their session's list, so only the session is told. No other harness
+keeps such a list (`Conn::task_counts` is None).
+
 ### What rush adds to an agent's context, word for word (Rust-only)
 
 A provider caches the prompt in order: tools, system prompt, then the
@@ -5677,7 +5703,7 @@ The cached parts, and what's done to keep them stable:
 At the end of the conversation (fine as they are): the inbox's
 messages and rush's notices (`inbox.rs` `TELL_NOTE`, `NOTICE_NOTE`: a
 view clicked, views gone stale, a stuck command stopped, the gate
-stopping or pausing a run), reminders (their id and times), the away
+stopping or pausing a run, a task list stale or long), reminders (their id and times), the away
 check-in, long background tasks, a child agent's answer, revive, retry
 and limit messages, pull request news, rush's own tools'
 results (show, view, spawn_agent, agent_result, remind, contact_sheet), the gate's

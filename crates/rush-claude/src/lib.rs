@@ -70,6 +70,7 @@ pub mod stats;
 mod submod;
 pub mod subruns;
 pub mod summary;
+pub mod tasklist;
 pub mod timeline;
 pub mod tools;
 pub mod transcript;

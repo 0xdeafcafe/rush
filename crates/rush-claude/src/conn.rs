@@ -1010,6 +1010,10 @@ impl Conn for ClaudeConn {
     fn taps(&self) -> bool {
         self.0.taps
     }
+
+    fn task_counts(&self, session: &str) -> Option<adapter::TaskCounts> {
+        crate::tasklist::counts(&self.0.acct.config_dir, session)
+    }
 }
 
 impl Responder for ClaudeConn {

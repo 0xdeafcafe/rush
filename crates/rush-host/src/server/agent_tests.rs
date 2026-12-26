@@ -1097,6 +1097,86 @@ fn a_limit_asks_you_but_not_of_a_subagent() {
     }
 }
 
+/// A conn whose agent keeps a task list of so many tasks.
+struct Lists(Mutex<adapter::TaskCounts>);
+
+impl Conn for Lists {
+    fn send(&self, _: Input) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn answer(&self, _: &str, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn set_model(&self, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn set_mode(&self, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn close(&self) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn task_counts(&self, session: &str) -> Option<adapter::TaskCounts> {
+        (session == "claude-1").then(|| *self.0.lock().unwrap())
+    }
+}
+
+// A task list grown long with finished tasks: its agent is told at its own
+// next call, not at a subagent's, nor again by the next host. One that
+// takes no notices isn't told. Rust-only.
+#[test]
+fn a_long_task_list_is_told_once_across_hosts() {
+    let _home = Home::new();
+    std::fs::create_dir_all(dir("longlist")).unwrap();
+    let notice = crate::inbox::inbox_dir("longlist").join(crate::inbox::MAIN_NOTICE);
+    let call = |parent: &str| event::Message {
+        role: "assistant".into(),
+        parent: parent.into(),
+        parts: vec![event::Part {
+            kind: event::PartKind::ToolCall,
+            call: Some(Box::default()),
+            ..event::Part::default()
+        }],
+        ..event::Message::default()
+    };
+    let start = |inbox: bool| {
+        let h = host(cfg("longlist"));
+        let n = adapter::TaskCounts {
+            total: 60,
+            finished: 45,
+        };
+        with_conn(&h, Arc::new(Lists(Mutex::new(n))));
+        let mut st = h.lock();
+        st.info.inbox = inbox;
+        st.info.session_id = "claude-1".into();
+        st.task_watch = crate::work::load("longlist").0;
+        drop(st);
+        h
+    };
+    let says = |h: &Host, m: &event::Message| {
+        let mut st = h.lock();
+        h.tasks_long(&mut st, m);
+        Host::work_saw(&mut st, m);
+        drop(st);
+        let said = std::fs::read_to_string(&notice).unwrap_or_default();
+        let _ = std::fs::remove_file(&notice);
+        said
+    };
+    assert_eq!(says(&start(false), &call("")), "", "it takes no notices");
+    let h = start(true);
+    assert_eq!(says(&h, &call("agent-call")), "", "a subagent's call");
+    let said = says(&h, &call(""));
+    assert!(
+        said.starts_with("Your task list has 60 tasks and 45 of them are finished."),
+        "{said}"
+    );
+    assert_eq!(says(&h, &call("")), "", "again at its next call");
+    assert_eq!(says(&start(true), &call("")), "", "again by the next host");
+}
+
 /// A conn whose agent never answers an interrupt: it only says when it's
 /// closed.
 struct Unanswering(Mutex<std::sync::mpsc::Sender<()>>);
