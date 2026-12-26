@@ -41,6 +41,8 @@ struct Inner {
     /// The registered agents by program name, made again when one is
     /// registered: program_kind is asked of every shell step a session ran.
     programs: Mutex<Option<Arc<HashMap<String, Kind>>>>,
+    /// The models you added, by provider.
+    more: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     env: Option<Env>,
 }
 
@@ -211,9 +213,42 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// What agent k says a new session can start with.
+    /// What agent k says a new session can start with, the models you added
+    /// to its provider first.
     pub fn choices_of(&self, k: &str) -> Option<Choices> {
-        self.get(k).and_then(|a| a.chooser().map(|c| c.choices()))
+        let own = self.get(k)?.chooser().map(|c| c.choices());
+        let p = self.provider_of(k);
+        let more = lock(&self.0.more).get(&p).cloned().unwrap_or_default();
+        if more.is_empty() {
+            return own;
+        }
+        let mut c = own.unwrap_or_default();
+        let (mut models, rest): (Vec<Choice>, Vec<Choice>) = (Vec::new(), c.models);
+        for id in more {
+            models.push(
+                rest.iter()
+                    .find(|m| m.id == id)
+                    .cloned()
+                    .unwrap_or_else(|| Choice {
+                        id,
+                        note: "added by you".into(),
+                        ..Choice::default()
+                    }),
+            );
+        }
+        let added = models.len();
+        for m in rest {
+            if !models[..added].iter().any(|x| x.id == m.id) {
+                models.push(m);
+            }
+        }
+        c.models = models;
+        Some(c)
+    }
+
+    /// Sets the models you added, by provider (config.json's moreModels).
+    pub fn set_more_models(&self, more: std::collections::BTreeMap<String, Vec<String>>) {
+        *lock(&self.0.more) = more;
     }
 
     /// Where agent k keeps session sid's conversation in cwd, in profile p;
@@ -505,10 +540,22 @@ impl Registry {
     // Claude Code, in Pi and in Codex are each an adapter of their own, all
     // of provider "ollama".
 
+    /// The adapter that answers for provider p: its own, else the first
+    /// that runs it, for one with no program of its own (an API you added,
+    /// Rust-only).
+    fn provider_adapter(&self, p: &str) -> Option<AdapterRef> {
+        self.get(p).or_else(|| {
+            self.all()
+                .iter()
+                .find(|a| a.provided().is_some_and(|x| x.provider() == p))
+                .cloned()
+        })
+    }
+
     /// Provider p by the company behind its models, else empty: the caller
     /// names it as the agent.
     pub fn provider_name(&self, p: &str) -> String {
-        self.get(p)
+        self.provider_adapter(p)
             .and_then(|a| a.made().map(|m| m.maker()))
             .unwrap_or_default()
     }
@@ -638,14 +685,14 @@ impl Registry {
     /// Where provider p's programs read its API key from; "" when it takes
     /// none.
     pub fn key_env(&self, p: &str) -> String {
-        self.get(p)
+        self.provider_adapter(p)
             .and_then(|a| a.keyed().map(|k| k.key_env()))
             .unwrap_or_default()
     }
 
     /// What provider p's key is called: "API key" unless p names it.
     pub fn key_name(&self, p: &str) -> String {
-        self.get(p)
+        self.provider_adapter(p)
             .and_then(|a| a.keyed().map(|k| k.key_name()))
             .unwrap_or_else(|| "API key".into())
     }
