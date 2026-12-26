@@ -277,6 +277,7 @@ pub fn adopt_with(reg: Registry, hooks: Hooks, id: &str, state: &Path) -> Result
         info.host_pid = std::process::id() as i64;
         info.exe = st.info.exe;
         info.upgrades = st.info.upgrades;
+        info.proto = st.info.proto;
         info.upgrade.clear();
         info.claude_pid = 0;
         st.info = info;
@@ -556,6 +557,7 @@ mod tests {
             }
             replay.push(String::from_utf8(l).unwrap());
         };
+        assert_eq!(i.proto, crate::wire::PROTO, "it says what it now knows");
         assert!(
             replay.iter().any(|l| l.contains("before the move")),
             "{replay:?}"
