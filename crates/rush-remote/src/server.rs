@@ -37,6 +37,7 @@ use crate::ctx::Ctx;
 use crate::devices::{Device, Devices, LiveConns, device_name, same};
 use crate::expose::{Log, Up, expose, fields, say};
 use crate::http::{self, Request, Response};
+use crate::oidc::SignIns;
 use crate::pair::{PairCodes, Pairing};
 use crate::push::{Notice, Push, Subscription};
 use crate::rows;
@@ -131,6 +132,7 @@ pub struct Server {
     pub(crate) pairs: PairCodes,
     pub(crate) devs: Devices,
     pub(crate) live: LiveConns,
+    signins: SignIns,
     /// Each SSH device's rush.
     pub(crate) tuis: crate::sshd::Tuis,
 }
@@ -149,6 +151,7 @@ impl Server {
             pairs: PairCodes::default(),
             devs: Devices::default(),
             live: LiveConns::default(),
+            signins: SignIns::default(),
             tuis: crate::sshd::Tuis::default(),
         }
     }
@@ -173,6 +176,9 @@ impl Server {
         let p = r.path.as_str();
         if p == "/api/login" && r.method == "POST" {
             return self.login(r);
+        }
+        if p.starts_with("/api/oidc") {
+            return self.oidc(r);
         }
         if p == "/api/logout" && r.method == "POST" {
             return self.logout(r);
@@ -392,11 +398,16 @@ impl Server {
             return fail(401, "that isn't this machine's token");
         }
         let name = parsed.map(|i| i.name).unwrap_or_default();
-        match self.sign_in(r, &name) {
+        self.let_in(r, &name, "code")
+    }
+
+    /// Signs r in, as a device called name; how is what it showed.
+    fn let_in(&self, r: &Request, name: &str, how: &str) -> Response {
+        match self.sign_in(r, name) {
             Ok((d, set)) => {
                 rush_events::log(
                     "device-paired",
-                    fields(json!({ "id": d.id, "name": d.name })),
+                    fields(json!({ "id": d.id, "name": d.name, "how": how })),
                 );
                 let mut resp = write_json(&json!({ "name": self.config.name }));
                 resp.add("Set-Cookie", &set);
@@ -406,16 +417,46 @@ impl Server {
         }
     }
 
+    /// Signing in with your own provider (oidc.rs): none of it is there
+    /// unless remote.json names one, as it is now.
+    fn oidc(&self, r: &Request) -> Response {
+        let Some(c) = current().oidc.filter(crate::oidc::Oidc::on) else {
+            return fail(404, "not found");
+        };
+        let asked = r.method == "POST"
+            && self.same_origin(r)
+            && r.header("content-type").starts_with("application/json");
+        match (r.path.as_str(), r.method.as_str()) {
+            ("/api/oidc", "GET") => write_json(&json!({ "on": true })),
+            ("/api/oidc/start", "POST") if asked => match read_json(r, 8 << 10)
+                .and_then(|q: crate::oidc::Start| self.signins.begin(&c, q))
+            {
+                Ok(s) => write_json(&s),
+                Err(e) => fail(400, &e),
+            },
+            ("/api/oidc/callback", "GET") => match self.signins.back(&c, r) {
+                Ok(page) => page,
+                Err(e) => text(403, &format!("Not signed in: {e}\n")),
+            },
+            ("/api/oidc/finish", "POST") if asked => {
+                let q = read_json::<crate::oidc::Got>(r, 8 << 10).unwrap_or_default();
+                if self.signins.finish(&c, &q.code, &q.verifier) {
+                    self.let_in(r, &q.name, "oidc")
+                } else {
+                    // No pause: nobody guesses 256 bits, and a stranger's
+                    // wait would hold a connection.
+                    fail(401, "that sign-in ran out, or was used: start again")
+                }
+            }
+            _ => fail(404, "not found"),
+        }
+    }
+
     /// Makes this browser a device of its own; the cookie that says so.
     /// named is what another machine's rush says it's called.
     fn sign_in(&self, r: &Request, named: &str) -> Result<(Device, String), String> {
         let kind = device_name(r.header("user-agent"));
-        let named: String = named
-            .chars()
-            .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
-            .take(40)
-            .collect();
-        let (tok, dev) = self.devs.add_web(&match named.trim() {
+        let (tok, dev) = self.devs.add_web(&match device_word(named).as_str() {
             "" => kind,
             n => format!("{n} · {kind}"),
         })?;
@@ -859,13 +900,7 @@ impl Server {
     /// The address phones reach this serve at: remote.json's origin, else
     /// the tailnet's name for it while it's reached over Tailscale.
     fn reached_at(&self) -> String {
-        if !self.config.origin.is_empty() {
-            return self.config.origin.trim_end_matches('/').to_string();
-        }
-        if current().reach != crate::config::REACH_TAILSCALE {
-            return String::new();
-        }
-        crate::expose::tailnet_url(&self.config)
+        crate::expose::reached_at(&self.config)
     }
 
     fn list_devices(&self) -> Response {
@@ -1668,6 +1703,17 @@ fn secure(r: &mut Response) {
     );
     r.set("X-Content-Type-Options", "nosniff");
     r.set("Referrer-Policy", "no-referrer");
+}
+
+/// What a machine says it's called, safe to show: letters, digits and a
+/// few marks.
+pub(crate) fn device_word(s: &str) -> String {
+    let s: String = s
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+        .take(40)
+        .collect();
+    s.trim().into()
 }
 
 /// Whether the browser reached serve over HTTPS, itself or through what's

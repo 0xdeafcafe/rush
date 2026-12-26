@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::config::{Peer, current, hostname, update_config};
+use crate::oidc::Got;
 use crate::server::ErrorBody;
 
 /// How long the machine has to answer.
@@ -35,9 +36,9 @@ pub fn parse_link(s: &str) -> (String, String) {
     (at, code)
 }
 
-/// The machine at url as a peer, signed in with a one-time code. The name
-/// is what it calls itself.
-fn sign_in(url: &str, code: &str) -> Result<Peer, String> {
+/// The machine at url as a peer, signed in by posting what (a one-time
+/// code) to path. The name is what it calls itself.
+fn sign_in(url: &str, path: &str, what: &str) -> Result<Peer, String> {
     // The code is for this address, and no other it might point to.
     let agent: ureq::Agent = crate::client::agent_for(&Peer {
         url: url.into(),
@@ -52,10 +53,10 @@ fn sign_in(url: &str, code: &str) -> Result<Peer, String> {
         "RushApp/1.0 (Linux)"
     };
     let mut r = agent
-        .post(&format!("{url}/api/login"))
+        .post(&format!("{url}{path}"))
         .header("Content-Type", "application/json")
         .header("User-Agent", me)
-        .send(serde_json::json!({ "code": code, "name": here() }).to_string())
+        .send(what)
         .map_err(|e| format!("couldn't reach it: {e}"))?;
     let status = r.status().as_u16();
     let token = r
@@ -87,7 +88,9 @@ fn sign_in(url: &str, code: &str) -> Result<Peer, String> {
                 ..Peer::default()
             })
         }
-        (401, _) => Err("that code was used, or ran out: get a new one there".into()),
+        (401, _) if path == "/api/login" => {
+            Err("that code was used, or ran out: get a new one there".into())
+        }
         (200, None) | (404, _) => Err("something answers there, but it isn't rush".into()),
         (s, _) => {
             let e: ErrorBody = serde_json::from_slice(&raw).unwrap_or_default();
@@ -136,7 +139,23 @@ pub fn connect(url: &str, code: &str) -> Result<(String, bool), String> {
     if code.is_empty() {
         return Err("it needs the code Pair a device shows there".into());
     }
-    let mut p = sign_in(url, code)?;
+    let what = serde_json::json!({ "code": code, "name": here() });
+    keep(sign_in(url, "/api/login", &what.to_string())?)
+}
+
+/// connect, with what your provider's sign-in there came to in place of a
+/// code (oidc.rs).
+pub fn connect_signed(url: &str, got: Got) -> Result<(String, bool), String> {
+    let got = Got {
+        name: here(),
+        ..got
+    };
+    let what = serde_json::to_string(&got).map_err(|e| e.to_string())?;
+    keep(sign_in(url, "/api/oidc/finish", &what)?)
+}
+
+/// Keeps the machine just signed in to.
+fn keep(mut p: Peer) -> Result<(String, bool), String> {
     let here = here();
     if is_here(&p) {
         sign_out(&p);
@@ -194,7 +213,7 @@ fn is_here(p: &Peer) -> bool {
 }
 
 /// What this machine is called.
-fn here() -> String {
+pub(crate) fn here() -> String {
     let c = current();
     if c.name.is_empty() {
         hostname()

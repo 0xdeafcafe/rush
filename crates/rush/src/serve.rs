@@ -31,6 +31,9 @@ pub const REMOTE_USAGE: &str = "rush serve [--listen ADDR]
                                        answer, stop) until it ends; start them with rush session --on NAME start
   rush remote remove NAME
   rush remote list
+  rush remote oidc                     your own sign-in provider (OpenID Connect), if you run one, in
+                                       place of pairing codes to this machine: ISSUER CLIENT_ID sets it,
+                                       allow WHO and deny WHO say who's let in, off ends it
   rush session --on NAME list|info|start|send|interrupt|stop|watch …
         the session commands, run on machine NAME
 ";
@@ -187,7 +190,11 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
         }
         ("connect", 2) => {
             let (at, code) = rush_remote::connect::parse_link(&args[1]);
-            let (name, left) = rush_remote::connect::connect(&at, &code)?;
+            let (name, left) = if code.is_empty() && rush_remote::oidc::has(&at) {
+                by_provider(&at)?
+            } else {
+                rush_remote::connect::connect(&at, &code)?
+            };
             let _ = writeln!(stdout, "connected to {name}");
             if left {
                 let _ = writeln!(
@@ -229,6 +236,7 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
             }
             return Ok(());
         }
+        ("oidc", _) => return oidc_cmd(&cfg, &args[1..], stdout),
         ("attach", 2) => {
             let Some(p) = cfg.peer(&args[1]) else {
                 return Err(format!(
@@ -264,6 +272,110 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
     Ok(())
 }
 
+/// Signs in at url with your own provider, in your browser on this machine.
+fn by_provider(url: &str) -> Result<(String, bool), String> {
+    let Some(asked) = rush_remote::oidc::start(url)? else {
+        return Err("it needs the code Pair a device shows there".into());
+    };
+    eprintln!("sign in in a browser on this machine:\n{}", asked.page);
+    if cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open").arg(&asked.page).status();
+    }
+    let got = asked.wait(&Ctx::new())?;
+    rush_remote::connect::connect_signed(url, got)
+}
+
+/// rush remote oidc: this machine's sign-in provider, and who it lets in.
+fn oidc_cmd(
+    cfg: &rush_remote::Config,
+    args: &[String],
+    stdout: &mut dyn Write,
+) -> Result<(), String> {
+    use rush_remote::config::update_config;
+    use rush_remote::oidc::{Oidc, try_provider};
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let none = "no provider is set: rush remote oidc ISSUER CLIENT_ID";
+    let now = match args[..] {
+        [] => cfg.oidc.clone(),
+        ["off"] => {
+            update_config(|c| c.oidc = None)?;
+            let _ = writeln!(
+                stdout,
+                "off: devices that signed in with it stay until you unpair them"
+            );
+            return Ok(());
+        }
+        ["allow" | "deny", who] => {
+            // Made to remote.json as it is then: another's change stays.
+            let (mut now, mut was) = (None, false);
+            update_config(|c| {
+                if let Some(o) = &mut c.oidc {
+                    was = o.deny(who);
+                    if args[0] == "allow" {
+                        o.allow.push(who.into());
+                    }
+                }
+                now.clone_from(&c.oidc);
+            })?;
+            if now.is_none() {
+                return Err(none.into());
+            }
+            if args[0] == "deny" {
+                if !was {
+                    return Err(format!("{who} isn't on the list"));
+                }
+                let _ = writeln!(
+                    stdout,
+                    "their devices stay until you unpair them: Settings › Remote › Devices"
+                );
+            }
+            now
+        }
+        [issuer, client] if issuer.contains("://") => {
+            let at = rush_remote::expose::reached_at(cfg);
+            if rush_remote::client::unsafe_url(&at).is_some() {
+                return Err("no other machine can reach this one's rush over https yet: Settings › Remote sets that up, or \"origin\" in remote.json".into());
+            }
+            try_provider(issuer)?;
+            let mut now = Oidc {
+                issuer: issuer.into(),
+                client_id: client.into(),
+                at,
+                allow: Vec::new(),
+            };
+            update_config(|c| {
+                // Another provider's names aren't this one's.
+                if let Some(o) = c.oidc.take().filter(|o| o.issuer == issuer) {
+                    now.allow = o.allow;
+                }
+                c.oidc = Some(now.clone());
+            })?;
+            Some(now)
+        }
+        _ => {
+            let _ = write!(stdout, "{REMOTE_USAGE}");
+            return Ok(());
+        }
+    };
+    let Some(o) = now else {
+        let _ = writeln!(stdout, "{none}");
+        return Ok(());
+    };
+    let _ = writeln!(
+        stdout,
+        "provider  {}\nclient    {}, a public one with PKCE and no secret\ncallback  {}, to add there\nlets in   {}",
+        o.issuer,
+        o.client_id,
+        o.callback(),
+        if o.allow.is_empty() {
+            "nobody yet: rush remote oidc allow YOUR@EMAIL".into()
+        } else {
+            o.allow.join(", ")
+        }
+    );
+    Ok(())
+}
+
 /// rush session --on NAME …: the session commands, run through that
 /// machine's serve. Its exit status.
 pub fn session_on(
@@ -283,7 +395,7 @@ pub fn session_on(
             if as_json {
                 let _ = writeln!(stdout, "{}", json!({ "error": e }));
             } else {
-                let _ = writeln!(stderr, "rush: {e}");
+                let _ = writeln!(stderr, "rush: {}", rush_core::text::tame(&e));
             }
             1
         }
@@ -295,7 +407,8 @@ fn show(s: &Session, as_json: bool, stdout: &mut dyn Write) {
     if as_json {
         let _ = writeln!(stdout, "{}", serde_json::to_string(s).unwrap_or_default());
     } else {
-        let _ = writeln!(stdout, "{}  {:<8} {}", s.info.id, s.info.state, s.info.name);
+        let l = format!("{}  {:<8} {}", s.info.id, s.info.state, s.info.name);
+        let _ = writeln!(stdout, "{}", rush_core::text::tame(&l));
     }
 }
 

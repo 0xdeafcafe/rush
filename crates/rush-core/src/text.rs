@@ -354,6 +354,18 @@ pub fn graphemes_width(s: &str) -> usize {
     graphemes(s).map(|(_, _, w)| w).sum()
 }
 
+/// s with nothing in it a terminal would act on: for what another machine
+/// said, printed.
+pub fn tame(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
+}
+
 /// Whether url is a web page's. An agent writes the links it shows, and
 /// `open` would as soon start an app or mount a disk (Rust-only).
 pub fn web_url(url: &str) -> bool {
@@ -364,6 +376,15 @@ pub fn web_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tame_text_moves_no_terminal() {
+        assert_eq!(tame("a\tb\nc é"), "a\tb\nc é");
+        assert_eq!(
+            tame("\x1b]52;c;eA==\x07 \u{9b}2J\r"),
+            "\u{fffd}]52;c;eA==\u{fffd} \u{fffd}2J\u{fffd}"
+        );
+    }
 
     /// A link of rush's own scheme reads back as any other, the same
     /// one each time it's made, and is never one the terminal is told

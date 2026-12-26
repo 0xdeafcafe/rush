@@ -162,6 +162,22 @@ fn connecting_asks_for_what_is_missing() {
     // Nothing typed yet: it waits for the code, sending nothing.
     m.sheet_key(&enter);
     assert!(!m.sheet_as::<ConnectSheet>().unwrap().busy);
+    // One with a provider of yours says so, and only it.
+    let shown = |m: &mut Model| {
+        let f: Vec<String> = m.frame().iter().map(Line::plain).collect();
+        f.join("\n")
+    };
+    assert!(!shown(&mut m).contains("browser"));
+    let s = m.sheet_as::<ConnectSheet>().unwrap();
+    s.signs_in = "https://other.test".into();
+    assert!(!shown(&mut m).contains("browser"), "another address's");
+    let s = m.sheet_as::<ConnectSheet>().unwrap();
+    s.signs_in = "https://box.test:8443".into();
+    assert!(shown(&mut m).contains("or press enter to sign in in your browser"));
+    let s = m.sheet_as::<ConnectSheet>().unwrap();
+    s.site = ("login.test".into(), "https://login.test/x".into());
+    assert!(shown(&mut m).contains("sign in at login.test in your browser"));
+    m.sheet_as::<ConnectSheet>().unwrap().site = Default::default();
     // Backspace goes back to the address.
     m.sheet_key(&Press::of("backspace").unwrap());
     assert_eq!(at(&mut m).1, "https://box.test:8443");

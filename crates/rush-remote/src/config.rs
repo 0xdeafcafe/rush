@@ -69,6 +69,10 @@ pub struct Config {
         skip_serializing_if = "String::is_empty"
     )]
     pub cloudflared: String,
+    /// Your own provider's sign-in, in place of a pairing code: absent
+    /// unless you set one up (oidc.rs; Rust-only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oidc: Option<crate::oidc::Oidc>,
 }
 
 fn zero(n: &i64) -> bool {

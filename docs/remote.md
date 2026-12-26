@@ -331,6 +331,20 @@ server in front of those hosts. This is the simpler plan that replaced
   - *Through a hub.* A machine's answer comes from the hub's address, so only
     its content headers pass, as JSON, events, plain text or bytes: it sets no
     cookie there and is no page. A path with a step up in it is refused.
+  - *Your own sign-in provider (optional).* Pairing is how machines are let in,
+    and most need no more. If you run an OpenID Connect provider (Pocket ID,
+    Authelia, Authentik, Keycloak…), a machine can take its sign-in, so its
+    passkey, in place of a code. On the machine to be let into:
+    `rush remote oidc ISSUER CLIENT_ID` checks the provider and prints the
+    callback to add there, for a public client with PKCE and no secret;
+    `rush remote oidc allow YOU@EMAIL` (an address it has checked, or its id
+    for you) says who's let in: nobody till you do. `#connect` with that
+    machine's address alone then says enter signs you in in your browser,
+    where that machine asks whether to let yours in; a code still works. Without it set, none of it is there or shown.
+    serve asks the provider itself and keeps nothing of it: what comes out is a
+    device of its own, listed and unpaired as any, and unpairing is what
+    ends it, not the provider. Each step holds the next to the rush, the
+    machine and the sign-in it began with (`oidc.rs` says how).
   - *What's left.* A program running as you can ask the keychain as rush does,
     and read what you can. And a machine you connect to sees what you send it.
 - **Which machine you're on.** With a machine connected, the rule under the

@@ -6,7 +6,9 @@
 use std::rc::Rc;
 
 use rush_core::text::Line;
-use rush_remote::connect::{connect, disconnect, parse_link};
+use rush_remote::Ctx;
+use rush_remote::connect::{connect, connect_signed, disconnect, parse_link};
+use rush_remote::oidc;
 
 use super::State;
 use super::form::{Section, Setting};
@@ -35,6 +37,24 @@ pub struct ConnectSheet {
     pub busy: bool,
     #[doc(hidden)]
     pub err: String,
+    /// The address that signs you in with your own provider too: enter
+    /// with no code does. Most have none, and it's never said.
+    #[doc(hidden)]
+    pub signs_in: String,
+    /// The site your browser is on for it, and the page there.
+    #[doc(hidden)]
+    pub site: (String, String),
+    /// Ends the wait for your browser, as the sheet goes.
+    going: Going,
+}
+
+/// A wait for the browser, ended when it's dropped.
+struct Going(Ctx);
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 /// #connect [link]: adds the machine it's for, or asks for it.
@@ -55,6 +75,9 @@ pub fn open(m: &mut Model) {
         at: String::new(),
         busy: false,
         err: String::new(),
+        signs_in: String::new(),
+        site: Default::default(),
+        going: Going(Ctx::new()),
     }));
 }
 
@@ -64,14 +87,77 @@ fn send(m: &mut Model) {
     let Some(s) = m.sheet_as::<ConnectSheet>() else {
         return;
     };
-    if let Some((at, code)) = s.take() {
-        m.later(
+    let next = s.take();
+    go(m, next);
+}
+
+/// What enter does next.
+enum Next {
+    /// Nothing to send yet.
+    Wait,
+    /// An address by itself: whether it has a provider is asked meanwhile.
+    Look(String),
+    Code(String, String),
+    /// Your browser, at the address's provider.
+    Browser(String, Ctx),
+}
+
+fn go(m: &mut Model, next: Next) {
+    match next {
+        Next::Wait => {}
+        Next::Look(at) => {
+            // With no loop (tests, --render) nothing is asked of anyone.
+            if m.sender().is_some() {
+                m.later(
+                    move || oidc::has(&at).then_some(at),
+                    |m, at| match (m.sheet_as::<ConnectSheet>(), at) {
+                        (Some(s), Some(at)) => {
+                            s.signs_in = at;
+                            Out::Draw
+                        }
+                        _ => Out::Idle,
+                    },
+                );
+            }
+        }
+        Next::Code(at, code) => m.later(
             move || {
                 let r = connect(&at, &code);
                 (at, r)
             },
             |m, (at, r)| came(m, &at, r),
-        );
+        ),
+        Next::Browser(at, ctx) => m.later(
+            move || {
+                let r = oidc::start(&at);
+                (at, ctx, r)
+            },
+            |m, (at, ctx, r)| match r {
+                // Closed meanwhile: no browser opens.
+                _ if ctx.done() => Out::Idle,
+                Ok(Some(asked)) => {
+                    if let Some(s) = m.sheet_as::<ConnectSheet>() {
+                        s.site = (asked.site(), asked.page.clone());
+                    }
+                    crate::plugins::open_url(&asked.page);
+                    m.later(
+                        move || {
+                            let r = asked.wait(&ctx).and_then(|got| connect_signed(&at, got));
+                            (at, ctx, r)
+                        },
+                        |m, (at, ctx, r)| {
+                            if ctx.done() && r.is_err() {
+                                return Out::Idle;
+                            }
+                            came(m, &at, r)
+                        },
+                    );
+                    Out::Draw
+                }
+                Ok(None) => came(m, &at, Err("it needs the code shown there".into())),
+                Err(e) => came(m, &at, Err(e)),
+            },
+        ),
     }
 }
 
@@ -97,6 +183,7 @@ fn came(m: &mut Model, at: &str, r: Result<(String, bool), String>) -> Out {
             // for again.
             Some(s) => {
                 (s.busy, s.at, s.err) = (false, at.into(), e);
+                s.site = Default::default();
             }
             None => m.flash_err(&format!("not connected: {e}")),
         },
@@ -105,10 +192,9 @@ fn came(m: &mut Model, at: &str, r: Result<(String, bool), String>) -> Out {
 }
 
 impl ConnectSheet {
-    /// The address and the code to send, once there are both.
-    fn take(&mut self) -> Option<(String, String)> {
+    fn take(&mut self) -> Next {
         if self.busy {
-            return None;
+            return Next::Wait;
         }
         let typed: String = self.text.iter().collect();
         let (at, code) = if self.at.is_empty() || typed.contains("://") {
@@ -119,15 +205,20 @@ impl ConnectSheet {
         self.err.clear();
         if at.is_empty() {
             self.err = "paste the link first".into();
-            return None;
+            return Next::Wait;
         }
         self.at.clone_from(&at);
         self.text.clear();
-        if code.is_empty() {
-            return None;
+        if !code.is_empty() {
+            self.busy = true;
+            return Next::Code(at, code);
         }
-        self.busy = true;
-        Some((at, code))
+        // Only what was offered: never a browser out of nowhere.
+        if typed.is_empty() && self.signs_in == at {
+            self.busy = true;
+            return Next::Browser(at, self.going.0.clone());
+        }
+        Next::Look(at)
     }
 }
 
@@ -152,9 +243,18 @@ impl Sheet for ConnectSheet {
             ("link  ", "paste it here")
         } else {
             out.push(line([sp("at    ", SUB), plain(self.at.clone())]));
-            ("code  ", "the code shown there")
+            if !self.signs_in.is_empty() && self.signs_in == self.at {
+                ("code  ", "or press enter to sign in in your browser")
+            } else {
+                ("code  ", "the code shown there")
+            }
         };
-        if self.busy {
+        if !self.site.0.is_empty() {
+            out.push(line([sp(
+                format!("sign in at {} in your browser…", self.site.0),
+                DIM,
+            )]));
+        } else if self.busy {
             out.push(line([sp("signing in…", DIM)]));
         } else {
             let mut l = line([sp(label, SUB)]);
@@ -169,7 +269,11 @@ impl Sheet for ConnectSheet {
             out.extend(wrap(&self.err, w).into_iter().map(|l| line([sp(l, RED)])));
         }
         out.push(Line::new());
-        out.push(keys_fit(w, &[("enter", "connect"), ("esc", "close")]));
+        out.push(if self.site.0.is_empty() {
+            keys_fit(w, &[("enter", "connect"), ("esc", "close")])
+        } else {
+            keys_fit(w, &[("ctrl+y", "copy the page's link"), ("esc", "stop")])
+        });
         out
     }
 
@@ -178,16 +282,10 @@ impl Sheet for ConnectSheet {
             "esc" | "ctrl+c" => return Out::Close,
             "enter" => {
                 // The sheet is out of the model while it has the key.
-                if let Some((at, code)) = self.take() {
-                    m.later(
-                        move || {
-                            let r = connect(&at, &code);
-                            (at, r)
-                        },
-                        |m, (at, r)| came(m, &at, r),
-                    );
-                }
+                let next = self.take();
+                go(m, next);
             }
+            "ctrl+y" if !self.site.1.is_empty() => m.copy_text(self.site.1.clone()),
             "backspace" if !self.busy => {
                 if self.text.pop().is_none() {
                     // Back to the address, to put it right.

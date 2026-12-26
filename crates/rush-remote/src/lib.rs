@@ -21,6 +21,7 @@ pub mod devices;
 pub mod expose;
 pub mod git;
 pub mod http;
+pub mod oidc;
 pub mod others;
 pub mod pair;
 pub mod plugins;
