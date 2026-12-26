@@ -260,9 +260,15 @@ mod tests {
         }
     }
 
-    // spawn returns once the child has exec'd, so its arguments are its own.
+    // spawn returns once the child has exec'd, which on Linux is a moment
+    // before its arguments can be read.
     fn sleep(secs: &str) -> Child {
-        Child(Command::new("sleep").arg(secs).spawn().unwrap())
+        let c = Child(Command::new("sleep").arg(secs).spawn().unwrap());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while proc_args(c.0.id() as i32).len() != 2 && std::time::Instant::now() < end {
+            std::thread::yield_now();
+        }
+        c
     }
 
     fn list(pid: u32, args: &[&str]) -> PathBuf {
