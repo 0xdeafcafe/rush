@@ -250,9 +250,14 @@ fn loads_jobs_sessions_and_past() {
     // A copy of this test binary, run as stand_in, waits for its stdin to
     // close. Not a copy of /bin/sleep: macOS kills a copied system
     // program moments after it starts, so the test failed whenever it ran
-    // slower than that.
+    // slower than that. Copied by another process: a test starting a
+    // program while this one had the copy open to write would keep it from
+    // running.
     let fake = d.0.join("claude");
-    std::fs::copy(std::env::current_exe().unwrap(), &fake).unwrap();
+    let cp = std::process::Command::new("cp")
+        .args([&std::env::current_exe().unwrap(), &fake])
+        .status();
+    assert!(cp.unwrap().success());
     let mut worker = std::process::Command::new(&fake)
         .args(["tests::stand_in", "--exact", "--quiet"])
         .env(STAND_IN, "1")
