@@ -226,6 +226,28 @@ server in front of those hosts. This is the simpler plan that replaced
   - The page's Content-Security-Policy allows no inline styles: what's sized
     at run time (the box's height, the dock over a keyboard) is set through
     the CSSOM, and the rest are classes in `app.css`.
+- **The terminal app in the browser** (`src/term.rs`, `web/term.js`, since
+  2026-12-26). With a keyboard and 760px of width the web app is rush
+  itself: `POST /api/term {cols,rows,open?,text,ground}` starts one on a pty
+  (`rush`, or `rush open <id>` from a session's address) and gives its id,
+  `GET /api/term/<id>` streams its screen as `{"o": text}` (`{"end": true}`
+  once it's closed), and a `POST` there has `{keys}` or `{size}`. The page
+  draws the cells on a canvas and sends keys, pastes and the mouse as a
+  terminal does, so its words, keys, settings, accounts and usage are the
+  terminal app's own. serve answers what rush asks its terminal as it starts
+  (the page's colours). Attaching has it draw a whole frame, so nothing is
+  kept between streams; one nobody looks at ends after 60s, and there are at
+  most eight. Phones and touch screens have the pages, as does a machine
+  whose rush is older (404) or that is kept to `workspaces` (403);
+  `#/pages` asks for them anywhere and `#/app` goes back. Measured on this
+  Mac over loopback, a debug build: painted in 113ms, 8-9ms from a key to its
+  cells.
+- **Accounts** (`src/accounts.rs`). `GET /api/accounts` lists each agent's
+  sign-ins with their limits, `POST /api/accounts/use {kind,id}` switches
+  (its running sessions sign in again, as from the terminal), `…/forget`
+  removes one, and `…/signin` runs the agent's own sign-in, giving the page
+  its address and taking back its code. No credential is ever in an answer.
+  A session that failed for its account has a button that switches it.
 - **The iPhone and iPad app** (`ios/`, SwiftUI, iOS 26.1+) is a native
   client of the same API, with no inference of its own. It pairs from the
   same QR code (or `rush://pair?url=…&code=…`), trading the code at
@@ -341,6 +363,9 @@ server in front of those hosts. This is the simpler plan that replaced
   Settings › Remote. SSH takes no passwords: a key must prove itself before a
   code is even asked for. Serve's SSH and its tailnet mapping are tailnet only,
   like the app.
+- The terminal app in the browser gives a paired browser what an SSH device
+  has: rush as you, a shell included. It isn't given where `workspaces` keeps
+  remote clients to some folders, and unpairing the browser ends its.
 - Resuming takes only a session id from the machine's own listing of others,
   never a path.
 - A remote client can't start a session in rush's own folder (tokens, push

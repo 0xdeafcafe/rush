@@ -1958,3 +1958,312 @@ fn what_you_said_is_yours_when_a_transcript_is_read_back() {
         assert_eq!(v["e"]["Injected"] == true, !yours, "{text}");
     }
 }
+
+/// Accounts: which there are, switching, signing in and forgetting one,
+/// with no credential in any answer.
+mod accounts {
+    use super::*;
+    use rush_core::adapter::{
+        self, Account, Accounts, Adapter, Conn, Driver, Features, Kind, Level, Loginer, Profile,
+        SignInDone, Sink, StartOptions,
+    };
+    use rush_core::usage::Reading;
+    use rush_state::vault::{FoundLogins, LoginKeeper};
+    use rush_state::{Config as State, Login, Store};
+    use serde_json::json;
+    use std::process::Command;
+
+    static USING: Mutex<String> = Mutex::new(String::new());
+
+    struct Fake;
+
+    impl Adapter for Fake {
+        fn kind(&self) -> Kind {
+            Kind::from("claude")
+        }
+        fn name(&self) -> String {
+            "Claude Code".into()
+        }
+        fn features(&self) -> Features {
+            Features::default()
+        }
+        fn level(&self) -> Level {
+            Level::default()
+        }
+        fn profiles(&self) -> Vec<Profile> {
+            vec![Profile::default()]
+        }
+        rush_core::has!(driver: Driver, accounts: Accounts, loginer: Loginer);
+    }
+    impl Driver for Fake {
+        fn start(&self, _: StartOptions, _: Arc<dyn Sink>) -> adapter::Result<Box<dyn Conn>> {
+            panic!("no session is started")
+        }
+    }
+    impl Loginer for Fake {
+        fn login(&self, _: &Profile) -> Command {
+            let mut c = Command::new("sh");
+            c.args([
+                "-c",
+                "echo open https://sign.test/in; printf 'Paste code here: '; read x; [ \"$x\" = good ] || { echo wrong code; exit 1; }",
+            ]);
+            c
+        }
+    }
+    impl Accounts for Fake {
+        fn current(&self, _: &Profile) -> adapter::Result<Account> {
+            Ok(Account {
+                id: USING.lock().unwrap().clone(),
+                ..Account::default()
+            })
+        }
+        fn switch(&self, _: &Profile, _: &Account) -> adapter::Result<()> {
+            panic!("the keeper switches these")
+        }
+        fn sign_in(&self, _: &Profile) -> adapter::Result<(Command, SignInDone)> {
+            panic!("the keeper signs these in")
+        }
+        fn forget(&self, _: &Account) -> adapter::Result<()> {
+            panic!("the keeper forgets these")
+        }
+    }
+
+    impl LoginKeeper for Fake {
+        fn find_logins(&self, _: &State) -> FoundLogins {
+            FoundLogins::default()
+        }
+        fn refresh_login(&self, _: &str, _: &State, _: &Login, _: bool) -> Reading {
+            Reading::default()
+        }
+        fn renew_login(&self, _: &State, _: &Login) -> Result<(), String> {
+            Ok(())
+        }
+        fn using_login(&self, _: &State) -> String {
+            USING.lock().unwrap().clone()
+        }
+        fn use_login(&self, _: &State, l: &Login) -> std::io::Result<()> {
+            *USING.lock().unwrap() = l.id.clone();
+            Ok(())
+        }
+        fn adopt_login(&self, _: &Profile) -> std::io::Result<Login> {
+            Ok(login("c", "c@x.test"))
+        }
+        fn forget_login(&self, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn login(id: &str, name: &str) -> Login {
+        Login {
+            id: id.into(),
+            name: name.into(),
+            email: format!("{id}@x.test"),
+            ..Login::default()
+        }
+    }
+
+    #[test]
+    fn are_switched_signed_in_and_forgotten() {
+        let _h = home();
+        let mut st = Store::load();
+        st.config.logins = vec![login("a", "home"), login("b", "work")];
+        st.save_config().unwrap();
+        *USING.lock().unwrap() = "a".into();
+        rush_state::health::failed(
+            &rush_state::health::key("claude", "a"),
+            "401 plan ended",
+            rush_state::Time::now(),
+        );
+
+        let moved = Arc::new(Mutex::new(0));
+        let mut s = Arc::into_inner(server(vec![])).unwrap();
+        s.reg.register(Fake);
+        s.logins = Some(Arc::new(Fake));
+        let n = moved.clone();
+        s.moved = Some(Arc::new(move |_| {
+            *n.lock().unwrap() += 1;
+            (0, 2)
+        }));
+        let s = Arc::new(s);
+        let b = bearer(TOKEN);
+        let h = [("Authorization", b.as_str())];
+        let post = |p: &str, v: Value| {
+            let r = call(&s, "POST", p, &v.to_string(), &h);
+            let code = r.status;
+            let Body::Bytes(b) = r.body else {
+                panic!("a stream")
+            };
+            (code, serde_json::from_slice::<Value>(&b).unwrap())
+        };
+        let names = || {
+            let v = page_json(call(&s, "GET", "/api/accounts", "", &h));
+            v[0]["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| {
+                    (
+                        a["name"].as_str().unwrap().to_string(),
+                        a["current"] == true,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let own = |l: &[(&str, bool)]| -> Vec<(String, bool)> {
+            l.iter().map(|(n, c)| (n.to_string(), *c)).collect()
+        };
+
+        for p in [
+            "/api/accounts",
+            "/api/accounts/use",
+            "/api/accounts/signin/x",
+        ] {
+            assert_eq!(call(&s, "POST", p, "{}", &[]).status, 401, "{p}");
+        }
+        assert_eq!(call(&s, "GET", "/api/accounts/use", "", &h).status, 405);
+        assert_eq!(names(), own(&[("home", true), ("work", false)]));
+
+        // to another, and the sessions running are told
+        for bad in ["nobody", ""] {
+            let q = json!({"kind": "claude", "id": bad});
+            assert_eq!(post("/api/accounts/use", q).0, 404);
+        }
+        let (code, v) = post("/api/accounts/use", json!({"kind": "claude", "id": "b"}));
+        assert_eq!(
+            (code, &v["name"], &v["waiting"]),
+            (200, &json!("work"), &json!(2))
+        );
+        assert_eq!(*moved.lock().unwrap(), 1);
+        assert_eq!(names(), own(&[("work", true), ("home", false)]));
+
+        // never the one in use
+        let (code, _) = post("/api/accounts/forget", json!({"kind": "claude", "id": "b"}));
+        assert_eq!(code, 409);
+        let (code, _) = post("/api/accounts/forget", json!({"kind": "claude", "id": "a"}));
+        assert_eq!(code, 200);
+        assert_eq!(names(), own(&[("work", true)]));
+
+        // the page's link comes here, its code goes back
+        let until = |id: &str, f: &dyn Fn(&Value) -> bool| {
+            let p = format!("/api/accounts/signin/{id}");
+            loop {
+                let v = page_json(call(&s, "GET", &p, "", &h));
+                if f(&v) {
+                    return v;
+                }
+                std::thread::yield_now();
+            }
+        };
+        for (code, name, error) in [("bad", "", "wrong code"), ("good", "third", "")] {
+            let q = json!({"kind": "claude", "name": "third"});
+            let id = post("/api/accounts/signin", q).1["id"].clone();
+            let id = id.as_str().unwrap();
+            let v = until(id, &|v| v["asks"] == true);
+            assert_eq!(v["url"], "https://sign.test/in");
+            let p = format!("/api/accounts/signin/{id}");
+            assert_eq!(post(&p, json!({"code": "a\nb"})).0, 400);
+            assert_eq!(post(&p, json!({"code": code})).0, 200);
+            let v = until(id, &|v| v["ended"] == true);
+            assert_eq!(v["name"], name);
+            assert!(v["error"].as_str().unwrap().contains(error), "{v}");
+        }
+        assert_eq!(names(), own(&[("work", true), ("third", false)]));
+        assert_eq!(post("/api/accounts/signin/gone", json!({})).0, 404);
+    }
+}
+
+/// The terminal app for a browser: a rush of its own that's told the page's
+/// colours, its screen sent whole characters at a time, keys and a new size
+/// passed on, and the end said once. Not given where remote devices are
+/// kept to some folders.
+#[test]
+fn the_terminal_app_in_a_browser() {
+    use std::os::unix::fs::PermissionsExt;
+    let _h = home();
+    let d = tempfile::tempdir().unwrap();
+    let exe = d.path().join("rush");
+    std::fs::write(
+        &exe,
+        // draws it all on a resize, as rush does; what's written before a
+        // page looks isn't kept
+        r#"#!/bin/sh
+stty raw -echo
+printf '\033[c'
+c=$(dd bs=1 count=59 2>/dev/null | tr -d '\033')
+trap 'printf "args[%s] via[%s] colours[%s] size[%s] " "$*" "$RUSH_VIA" "$c" "$(stty size)"' WINCH
+while [ "$l" != q ]; do
+  l=
+  read l && printf 'key[%s] \342\234\223 ' "$l"
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&exe, PermissionsExt::from_mode(0o755)).unwrap();
+    crate::sshd::set_ssh_exe(Some(exe));
+    std::fs::create_dir_all(rush_host::root().join("abc")).unwrap();
+    let s = server(vec![]);
+    let tok = bearer(TOKEN);
+    let hdr = [("Authorization", tok.as_str())];
+    let new = r##"{"cols":100,"rows":30,"open":"abc","text":"#e2ddd3","ground":"#16181c"}"##;
+    assert_eq!(call(&s, "POST", "/api/term", new, &[]).status, 401);
+    let odd = r#"{"cols":100,"rows":30,"open":"../x"}"#;
+    assert_eq!(call(&s, "POST", "/api/term", odd, &hdr).status, 404);
+    assert_eq!(call(&s, "GET", "/api/term/nope", "", &hdr).status, 404);
+
+    let v = page_json(call(&s, "POST", "/api/term", new, &hdr));
+    let at = format!("/api/term/{}", v["id"].as_str().unwrap());
+    let out: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let r = call(&s, "GET", &at, "", &hdr);
+    assert_eq!(r.status, 200);
+    let to = out.clone();
+    let reads = std::thread::spawn(move || {
+        if let Body::Stream(f) = r.body {
+            f(&mut Until {
+                out: to,
+                want: usize::MAX,
+            });
+        }
+    });
+    // what was drawn, put together from its events
+    let drawn = || -> String {
+        String::from_utf8_lossy(&out.lock().unwrap())
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|v| v["o"].as_str().map(String::from))
+            .collect()
+    };
+    let post = |b: &str| call(&s, "POST", &at, b, &hdr).status;
+    let size = r#"{"size":{"cols":100,"rows":30}}"#;
+    until("a whole frame", || {
+        drawn().contains("size[30 100]") || post(size) != 204
+    });
+    assert!(drawn().contains("args[open abc] via[ssh]"), "{}", drawn());
+    assert!(drawn().contains("rgb:e2e2/dddd/d3d3"), "{}", drawn());
+    assert!(drawn().contains("rgb:1616/1818/1c1c"), "{}", drawn());
+    assert_eq!(post(r#"{"keys":"a\n"}"#), 204);
+    until("the key", || drawn().contains("key[a] ✓"));
+    assert_eq!(post(r#"{"size":{"cols":120,"rows":40},"keys":"b\n"}"#), 204);
+    until("the new size", || drawn().contains("size[40 120]"));
+    assert!(!drawn().contains('\u{fffd}'), "{}", drawn());
+    assert_eq!(post(r#"{"keys":"q\n"}"#), 204);
+    until("the end", || {
+        String::from_utf8_lossy(&out.lock().unwrap()).contains(r#"{"end":true}"#)
+    });
+    reads.join().unwrap();
+    assert_eq!(post(r#"{"keys":"a"}"#), 410);
+    assert_eq!(call(&s, "GET", &at, "", &hdr).status, 410);
+
+    let mut kept = Server::new(
+        Config {
+            workspaces: vec!["/somewhere".into()],
+            ..Config::default()
+        },
+        TOKEN.into(),
+        rush_core::adapter::Registry::new(),
+    );
+    kept.bad_guess = Duration::ZERO;
+    let kept = Arc::new(kept);
+    assert_eq!(call(&kept, "POST", "/api/term", new, &hdr).status, 403);
+    crate::sshd::set_ssh_exe(None);
+}

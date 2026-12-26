@@ -5,6 +5,12 @@ function route() {
   if (!machines.length) return;
   const h = location.hash, part = s => { try { return decodeURIComponent(s); } catch { return s; } };
   let m;
+  // a keyboard and room for it: the terminal app itself, unless the pages
+  // were asked for
+  if (h === '#/pages' || h === '#/app') { kept.set('pages', h === '#/pages'); return location.replace('#/'); }
+  m = h.match(/^#\/s\/([^/]+)\/([^/]+)/);
+  const on = m ? machines.find(x => x.name === part(m[1])) : machines.find(x => x.name === pickedMach()) || hub();
+  if (termWanted(on)) return termScreen(on, m ? part(m[2]) : '');
   if ((m = h.match(/^#\/s\/([^/]+)\/([^/]+)(?:\/(\w+))?$/))) {
     const name = part(m[1]), id = part(m[2]), at = machines.find(x => x.name === name), tab = tabNames.has(m[3]) ? m[3] : 'c';
     // never another machine's session in its place
@@ -17,18 +23,19 @@ function route() {
   sideShow();
   scrollTo(0, 0);
   if ((m = h.match(/^#\/new(?:\/([^/]+))?$/))) return newScreen(m[1] && part(m[1]));
+  if ((m = h.match(/^#\/accounts(?:\/([^/]+))?$/))) return accountsScreen(m[1] && part(m[1]));
   if (h === '#/devices') return devicesScreen();
   if (h === '#/feed' || h === '#/fleet') return feedScreen();
   // the list is at the side of a wide screen: what's beside it starts one
   wideQ.matches ? newScreen() : homeScreen();
 }
-addEventListener('hashchange', route);
+addEventListener('hashchange', () => { route(); placed(); });
 // up one: from a phone's page of a session to its chat, by way of More
 $('#back').onclick = () => {
   const [, , mach, id, tab] = location.hash.split('/');
   go(!curTab?.live || wideTabs() || !tab ? '#/' : `#/s/${mach}/${id}${['agents', 'shells', 'overview'].includes(tab) ? '/more' : ''}`);
 };
-wideQ.addEventListener('change', () => { if (curTab?.live) sideShow(curTab.m.name + '/' + curTab.id); else route(); });
+wideQ.addEventListener('change', () => { if ($('#term')) return; if (curTab?.live) sideShow(curTab.m.name + '/' + curTab.id); else route(); placed(); });
 
 function goneScreen(name) {
   sideOff(); newScope(); bar({title: esc(name), back: true});
@@ -73,7 +80,7 @@ async function resubscribe() {
   } catch {}
 }
 async function start() {
-  set($('#sidehome'), '', bottle() + '<b>Rush</b>', true);
+  set($('#sidehome'), '', bottle() + '<b>rush</b>', true);
   // opened from rush's pairing QR code: trade the one-time code for the sign-in
   const pair = location.hash.match(/^#pair=([\w-]+)$/);
   if (pair) {
@@ -90,6 +97,7 @@ async function start() {
   } catch (e) { return e === 401 ? signIn() : offline(); }
   listenAll();
   route();
+  placed();
   resubscribe();
 }
 start();
