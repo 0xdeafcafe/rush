@@ -754,6 +754,10 @@ pub struct Info {
     /// (the upgrade op, upgrade.rs). Rust-only.
     #[serde(skip_serializing_if = "zero")]
     pub upgrades: bool,
+    /// The upgrade op may name the rush it moves onto, in any folder
+    /// (Op::exe). Rust-only.
+    #[serde(rename = "upgradesTo", skip_serializing_if = "zero")]
+    pub upgrades_to: bool,
     /// Where a move onto a newer rush stands: "due" once asked for, until
     /// nothing would be lost by it; "failed: why" when it couldn't be done, and the
     /// host stays on the rush it runs. Rust-only.
