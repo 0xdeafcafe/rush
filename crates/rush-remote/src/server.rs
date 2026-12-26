@@ -902,9 +902,23 @@ impl Server {
                         if !resume {
                             send(w, "info", &data);
                         }
+                        let mut open = false;
                         history_events(&reg, &info, Time::default(), full, resume, &mut |t, b| {
+                            open = !matches!(t, "turn_end" | "cut");
                             replay.event(w, t, &b);
                         });
+                        // Its agent stopped mid-turn: nothing more of it
+                        // comes, so the view isn't left saying it works. A
+                        // resumed stream's info says it, after.
+                        if open && !resume {
+                            let end = Event::TurnEnd(event::TurnEnd {
+                                reason: "done".into(),
+                                ..Default::default()
+                            });
+                            if let Ok(b) = event::marshal(&end) {
+                                replay.event(w, "turn_end", b.as_bytes());
+                            }
+                        }
                         if !replay.finish(w) || (resume && !send(w, "info", &data)) {
                             return;
                         }

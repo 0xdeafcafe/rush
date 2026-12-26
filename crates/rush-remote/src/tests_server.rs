@@ -919,6 +919,25 @@ fn events_of_a_stopped_session() {
     assert!(got.contains("\"name\":\"past\""), "{got}");
 }
 
+/// An agent that stopped mid-turn isn't left working on whoever reads it
+/// from another machine: its turn is ended after what was saved.
+#[test]
+fn a_stopped_session_read_whole_ends_its_open_turn() {
+    let _h = home();
+    let s = paged_server("e5e5e5e5", "plain", 3);
+    let r = call(
+        &s,
+        "GET",
+        "/api/sessions/e5e5e5e5/events?full=1",
+        "",
+        &[("Authorization", &bearer(TOKEN))],
+    );
+    let got = stream(r, 6);
+    let last = got.trim_end().lines().next_back().unwrap_or_default();
+    assert!(got.contains("line 002"), "{got}");
+    assert!(last.contains(r#""t":"turn_end""#), "{got}");
+}
+
 #[test]
 fn browser_resumes_a_live_ring_at_the_host_info_boundary() {
     let _h = home();
