@@ -266,6 +266,9 @@ pub struct Hooks {
     /// The agent's saved logins: one with room is moved to when a limit
     /// stops the session (server/limitmove.rs). Rust-only.
     pub keeper: Option<Arc<dyn rush_state::vault::LoginKeeper>>,
+    /// The rush installed where this one runs from, as it is now: a newer
+    /// one is moved onto with no view open (server/upgrade.rs). Rust-only.
+    pub installed: Arc<dyn Fn() -> BinStamp + Send + Sync>,
 }
 
 /// Puts right a harness's sign-in in a folder: kind, folder.
@@ -354,6 +357,7 @@ impl Hooks {
             exec: None,
             successor: None,
             keeper: rush_state::vault::keeper(),
+            installed: Arc::new(BinStamp::exe),
         }
     }
 
@@ -370,6 +374,7 @@ impl Hooks {
             retitler: None,
             feed_summer: None,
             keeper: None,
+            installed: Arc::new(BinStamp::default),
             ..Hooks::wired()
         }
     }
@@ -605,6 +610,8 @@ pub(crate) struct State {
     upgrade_tries: u32,
     /// Not tried again before this, but as its turn ends.
     upgrade_after: Option<Instant>,
+    /// When it last asked itself to move (follow_install).
+    upgrade_own: Option<Instant>,
     /// Its socket's listener, by number: what a move keeps open.
     listen_fd: i32,
 }
@@ -1039,6 +1046,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         room_due: false,
         upgrade_tries: 0,
         upgrade_after: None,
+        upgrade_own: None,
         listen_fd: -1,
     };
     let sh = Arc::new_cyclic(|me| Shared {
@@ -4538,6 +4546,7 @@ impl Host {
                 return;
             }
             self.arm_idle(st);
+            self.follow_install(st);
         }
         self.publish(st);
         self.turn_done(st, &e);

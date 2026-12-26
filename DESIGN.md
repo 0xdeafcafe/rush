@@ -1365,7 +1365,11 @@ from before this.
 Who asks: the leading rush's look at the hosts (Settings › Updates,
 `watch_hosts`) once the installed binary has settled, without Restart on
 install (a move stops nothing); enter on Settings › Updates › Sessions and
-`#upgrade` (asked: a failed move is tried again); and `rush reload`. The
+`#upgrade` (asked: a failed move is tried again at once); and `rush reload`.
+With no view leading (a server you left), the host asks itself as a turn
+ends (`upgrade.rs` `follow_install`), when the rush installed where it runs
+from is newer than its own. Left to themselves, both try a move that failed
+again after 10 minutes (`RETRY_FAILED`), a view at once for a newer rush. The
 sweep (`client::sweep_over`) asks every movable host on an older build,
 mid-turn ones too (one whose own build is from before mid-turn moves still
 waits for its turn to end, that once); hosts that can't

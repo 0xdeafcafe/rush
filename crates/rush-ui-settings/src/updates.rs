@@ -162,7 +162,7 @@ pub fn watch_hosts(m: &mut Model, restart: bool, asked: bool) {
             let (mut stale, mut restarted, mut failed, mut gone) = (0, 0, 0, 0);
             if !now.mod_.is_zero() {
                 let mut l = lister.lock().unwrap_or_else(|e| e.into_inner());
-                l.retry = asked; // a move that failed is tried again only when you ask
+                l.retry = asked; // a move that failed is tried again at once when you ask
                 (stale, restarted, failed, gone) = sweep(&mut l, now, restart);
                 l.retry = false;
             }

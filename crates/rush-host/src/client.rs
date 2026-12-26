@@ -410,9 +410,13 @@ pub struct Lister {
     /// Keeps and lists only sessions their info says are neither stopped
     /// nor asleep: a sweep never looks at the rest, most of them.
     awake: bool,
-    /// A sweep asks again a host whose last move failed: you asked.
+    /// A sweep asks again at once a host whose last move failed: you asked.
     /// Rust-only.
     pub retry: bool,
+    /// Which rush each host whose move failed was last asked onto, and
+    /// when: it's asked again for a newer one, or after RETRY_FAILED.
+    /// Rust-only.
+    pub(crate) asked: HashMap<String, (BinStamp, Instant)>,
     /// The sessions the last sweep found staying. Rust-only.
     pub left: crate::upgrade::Left,
     /// The last listing for the list (list_hosts): every session as a
@@ -778,9 +782,7 @@ impl Lister {
         // needn't keep them.
         self.awake = true;
         let infos = self.list_shared();
-        let (n, left) = sweep_over(&infos, false, installed, restart_due, self.retry);
-        self.left = left;
-        n
+        self.sweep_over(&infos, false, installed, restart_due)
     }
 
     /// [`Lister::sweep`] over the list's own last listing when there is
@@ -794,15 +796,29 @@ impl Lister {
     ) -> (usize, usize, usize, usize) {
         let last = LISTED.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match last {
-            Some(infos) => {
-                let (n, left) = sweep_over(&infos, true, installed, restart_due, self.retry);
-                self.left = left;
-                n
-            }
+            Some(infos) => self.sweep_over(&infos, true, installed, restart_due),
             None => self.sweep(installed, restart_due),
         }
     }
+
+    fn sweep_over(
+        &mut self,
+        infos: &[Arc<Info>],
+        alive: bool,
+        installed: BinStamp,
+        restart_due: bool,
+    ) -> (usize, usize, usize, usize) {
+        let retry = self.retry;
+        let (n, left) = sweep_over(infos, alive, installed, restart_due, retry, &mut self.asked);
+        self.left = left;
+        n
+    }
 }
+
+/// How long a host whose move failed is left before a sweep asks again:
+/// what stopped it (its agent busy for a minute, an install half done) has
+/// most often passed, and a move that fails changes nothing.
+pub(crate) const RETRY_FAILED: Duration = Duration::from_secs(10 * 60);
 
 /// The last listing the list made (hosts.rs's Sessions), of the sessions
 /// awake (neither stopped, asleep nor lost: all a sweep or the guard look
@@ -819,13 +835,14 @@ pub(crate) fn listed(infos: &Arc<Vec<Arc<Info>>>) {
 }
 
 /// See [`Lister::sweep`]; with alive, a session whose host has gone since
-/// infos was listed counts as lost (stopped).
+/// infos was listed counts as lost (stopped). asked is Lister::asked.
 fn sweep_over(
     infos: &[Arc<Info>],
     alive: bool,
     installed: BinStamp,
     restart_due: bool,
     retry: bool,
+    asked: &mut HashMap<String, (BinStamp, Instant)>,
 ) -> ((usize, usize, usize, usize), crate::upgrade::Left) {
     let (mut stale, mut moved, mut gone) = (0, 0, 0);
     let (mut left, mut now, mut newer) = (Vec::new(), Vec::new(), Vec::new());
@@ -858,7 +875,11 @@ fn sweep_over(
             Ok(exe) => crate::upgrade::why_stays(i, exe),
             Err(e) => Some(e.clone()),
         };
-        let failed = i.upgrade.strip_prefix("failed: ").filter(|_| !retry);
+        let lately = asked
+            .get(&i.id)
+            .is_some_and(|(b, at)| *b == installed && at.elapsed() < RETRY_FAILED);
+        let again = retry || restart_due && !lately;
+        let failed = i.upgrade.strip_prefix("failed: ").filter(|_| !again);
         if let Some(why) = why.or(failed.map(String::from)) {
             left.push((i.id.clone(), why));
             continue;
@@ -878,6 +899,7 @@ fn sweep_over(
             continue;
         }
         let Ok(exe) = &*exe else { continue };
+        asked.insert(i.id.clone(), (installed, Instant::now()));
         match crate::upgrade::ask(&i.id, exe) {
             // Between turns it surely moves now; in one it may have to wait.
             Ok(was) if i.quiet() => now.push(was),

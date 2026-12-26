@@ -36,6 +36,31 @@ impl Host {
         self.publish(st); // which moves it
     }
 
+    /// A turn has ended: with a newer rush installed and no view open to
+    /// ask (one that leads does, client::Lister::sweep), it asks itself to
+    /// move onto it. A move that failed is tried again at a turn's end
+    /// RETRY_FAILED later. Nothing is watched and no timer runs.
+    pub(super) fn follow_install(&self, st: &mut State) {
+        if st.upgrade_due
+            || !st.info.upgrades
+            || st.cfg.owner > 0
+            || !st.info.stale((self.hooks.installed)())
+            || st
+                .upgrade_own
+                .is_some_and(|t| t.elapsed() < crate::client::RETRY_FAILED)
+            || rush_state::instances::led()
+            || rush_core::dryrun::would(
+                "upgrade-host",
+                &st.cfg.id,
+                "a newer rush is installed than the one it runs",
+            )
+        {
+            return;
+        }
+        st.upgrade_own = Some(Instant::now());
+        self.want_upgrade(st, "");
+    }
+
     /// Whether a move would lose nothing now. A turn under way, a queue
     /// and what runs in the background all go with it (Mid); what's asked
     /// of you, a retry or a limit waiting, an answer of rush's being
@@ -731,6 +756,21 @@ mod tests {
         assert!(r.asked.is_empty() && r.now == 0, "{r:?}");
         assert_eq!(execs.try_recv().unwrap(), exe);
 
+        // Failed, it's left for a while, then asked again; at once for a
+        // newer rush, or by a view that hasn't asked yet.
+        let same = |l: &mut crate::client::Lister| l.sweep(newer, true);
+        assert_eq!(same(&mut l), (1, 0, 1, 0));
+        assert!(execs.try_recv().is_err(), "asked again at once");
+        let ago = Instant::now().checked_sub(crate::client::RETRY_FAILED);
+        l.asked.get_mut(id).unwrap().1 = ago.unwrap();
+        same(&mut l);
+        assert_eq!(execs.try_recv().unwrap(), exe, "never asked again");
+        same(&mut l);
+        assert!(execs.try_recv().is_err());
+        l.asked.get_mut(id).unwrap().0 = BinStamp::default();
+        same(&mut l);
+        assert_eq!(execs.try_recv().unwrap(), exe, "not asked for a newer one");
+
         newer.mod_ = Time::from_unix(1_000_000_000, 0);
         assert_eq!(l.sweep(newer, true), (0, 0, 0, 0));
         assert_eq!(
@@ -741,6 +781,62 @@ mod tests {
         crate::reload::set_installed_exe(None);
         c.stop().unwrap();
         server.join().unwrap().unwrap();
+    }
+
+    // With no view open to ask, a host moves onto a newer rush by itself as
+    // a turn ends; not onto the one it runs, and one that failed isn't
+    // tried at every turn.
+    #[test]
+    fn with_no_view_a_host_asks_itself() {
+        for newer in [true, false] {
+            let home = Home::new();
+            let id = "up5";
+            std::fs::create_dir_all(dir(id)).unwrap();
+            std::fs::write(dir(id).join("config.json"), cfg(&home, id).to_json_indent()).unwrap();
+            let (tx, execs) = mpsc::channel::<Vec<String>>();
+            let tx = Mutex::new(tx);
+            let mut hooks = Hooks::quiet();
+            hooks.exec = Some(Arc::new(move |_: &Path, args: &[String]| {
+                tx.lock().unwrap().send(args.to_vec()).unwrap();
+                std::io::Error::from(std::io::ErrorKind::NotFound)
+            }));
+            let mut stamp = BinStamp::exe();
+            if newer {
+                stamp.mod_ = Time::from_unix(4_000_000_000, 0);
+            }
+            hooks.installed = Arc::new(move || stamp);
+            let hp = home.path();
+            let server = std::thread::spawn(move || {
+                Home::enter(&hp);
+                run_with(registry(), hooks, id)
+            });
+            let c = dial(id);
+            let turn = || {
+                let Line::Event(Event::Approval(ap)) =
+                    next(&c, |l| matches!(l, Line::Event(Event::Approval(_))))
+                else {
+                    unreachable!()
+                };
+                c.allow(&ap.id, None, false).unwrap();
+            };
+            turn();
+            if newer {
+                let args = execs.recv_timeout(Duration::from_secs(10)).expect("stayed");
+                assert_eq!(&args[1..4], ["host", "adopt", id]);
+                next(
+                    &c,
+                    |l| matches!(l, Line::Info(i) if i.upgrade.starts_with("failed")),
+                );
+            } else {
+                next(&c, in_state("idle"));
+            }
+            c.send("again").unwrap();
+            turn();
+            next(&c, in_state("idle"));
+            c.stop().unwrap();
+            server.join().unwrap().unwrap();
+            assert!(execs.try_recv().is_err(), "newer {newer}: asked again");
+        }
     }
 
     // An agent busy a moment as the move comes (Busy: Claude's waiting on
