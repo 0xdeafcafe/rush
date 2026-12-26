@@ -98,11 +98,11 @@ Three traits can sit on top of a tier: `long-context`, `vision` and `cheap`.
 
 ## Other models across harnesses: GLM
 
-When a provider rides the leader's own harness with an endpoint of its own (GLM's Coding Plan in Claude Code, DeepSeek in Claude Code), any session can start it by name: `glm`, `glm-5.3`, `flash`, `glm 5.3 flash`. Before this change, `takes()` refused GLM from a Claude Code session whenever the Claude Code cell for GLM wasn't on. GLM's ★ points at ZCode, and ZCode isn't installed. Now, if the leader's harness has no cell for the provider, the general rule applies and resolves to `glm-claude`. The pair also lists the provider's own models (`glm-5.3`, `glm-5.3-flash`; `deepseek-chat`, `deepseek-reasoner`) rather than Claude's names. The test is `agents::tests::glm_in_claude_code_is_offered_to_every_harness`.
+When a provider rides the leader's own harness with an endpoint of its own (GLM's Coding Plan in Claude Code, DeepSeek in Claude Code), any session can start it by name: `glm`, `glm-5.4`, `flash`, `glm 5.3 flash`. Before this change, `takes()` refused GLM from a Claude Code session whenever the Claude Code cell for GLM wasn't on. GLM's ★ points at ZCode, and ZCode isn't installed. Now, if the leader's harness has no cell for the provider, the general rule applies and resolves to `glm-claude`. The pair also lists the provider's own models (`glm-5.4`, `glm-5.3-flash`; `deepseek-chat`, `deepseek-reasoner`) rather than Claude's names. The test is `agents::tests::glm_in_claude_code_is_offered_to_every_harness`.
 
 GLM in Claude Code is set up the way [Z.ai's guide](https://docs.z.ai/devpack/tool/claude) says (`cross::zai_env`):
 
-- **Models:** opus and sonnet run on the model picked, or `glm-5.3[1m]` when none is picked. Haiku and Claude Code's background jobs run on `glm-5.3-flash[1m]`. A picked GLM-5 model is passed with `[1m]`, as the guide names both.
+- **Models:** opus and sonnet run on the model picked, or `glm-5.4[1m]` when none is picked. Haiku and Claude Code's background jobs run on `glm-5.3-flash[1m]`. A picked GLM-5 model is passed with `[1m]`, as the guide names both.
 - **Context:** 1M (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), and rush shows a 1M window for it.
 - **Other settings:** `API_TIMEOUT_MS=3000000` and `DISABLE_TELEMETRY=1`.
 

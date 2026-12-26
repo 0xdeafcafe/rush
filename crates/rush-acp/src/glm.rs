@@ -385,7 +385,7 @@ mod tests {
     use crate::http::fake;
     use std::sync::Mutex;
 
-    const CONFIG: &str = r#"{"provider":{"anthropic-custom":{"enabled":false,"options":{"apiKey":"sk-disabled","baseURL":"https://example.com"}},"bigmodel":{"enabled":true,"options":{"apiKey":"","baseURL":"https://open.bigmodel.cn/api/anthropic"}},"zai":{"enabled":true,"options":{"apiKey":"zai-key.abc","baseURL":"https://api.z.ai/api/anthropic"},"models":{"glm-5.3":{}}}}}"#;
+    const CONFIG: &str = r#"{"provider":{"anthropic-custom":{"enabled":false,"options":{"apiKey":"sk-disabled","baseURL":"https://example.com"}},"bigmodel":{"enabled":true,"options":{"apiKey":"","baseURL":"https://open.bigmodel.cn/api/anthropic"}},"zai":{"enabled":true,"options":{"apiKey":"zai-key.abc","baseURL":"https://api.z.ai/api/anthropic"},"models":{"glm-5.4":{}}}}}"#;
     const QUOTA: &str = r#"{"code":200,"msg":"操作成功","data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":42,"nextResetTime":1790524800000,"usageDetails":[]},{"type":"TOKENS_LIMIT","unit":6,"number":7,"percentage":11,"nextResetTime":1790956800000,"usageDetails":[]},{"type":"TIME_LIMIT","unit":5,"number":1,"usage":1000,"currentValue":250,"remaining":750,"percentage":25,"nextResetTime":1792080000000,"usageDetails":[{"modelCode":"search-prime","usage":200},{"modelCode":"web-reader","usage":50}]}],"level":"pro"},"success":true}"#;
     const REFUSED: &str = r#"{"code":1001,"msg":"Authorization Token非法","success":false}"#;
 

@@ -781,7 +781,7 @@ mod tests {
         let bin = rush_testenv::root().join("bin").join("claude");
         std::fs::write(&bin, "#!/bin/sh\necho 2.1.0\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(home.path().join("config.json"), r#"{"apiKeys":["glm"],"modelGuides":{"glm/glm-5.3":{"tags":["UI","3D art"],"cache":"avoid long waits"},"claude/sonnet":{"tags":["routine code"],"cache":"return CI to lead"}}}"#).unwrap();
+        std::fs::write(home.path().join("config.json"), r#"{"apiKeys":["glm"],"modelGuides":{"glm/glm-5.4":{"tags":["UI","3D art"],"cache":"avoid long waits"},"claude/sonnet":{"tags":["routine code"],"cache":"return CI to lead"}}}"#).unwrap();
         let reg = Registry::new();
         reg.register(rush_claude::Claude::at(rush_claude::Account::home()));
         reg.register(rush_acp::glm::Glm::new());
@@ -819,12 +819,12 @@ mod tests {
                 .collect();
             assert_eq!(
                 glm,
-                [("glm", "glm-5.3"), ("flash", "glm-5.3-flash")],
+                [("glm", "glm-5.4"), ("flash", "glm-5.3-flash")],
                 "{leader}"
             );
             for (q, model) in [
-                ("glm", "glm-5.3"),
-                ("glm-5.3", "glm-5.3"),
+                ("glm", "glm-5.4"),
+                ("glm-5.4", "glm-5.4"),
                 ("glm 5.3 flash", "glm-5.3-flash"),
             ] {
                 let (p, m) = crate::agentmatch::find(&reg, &ps, q, "")

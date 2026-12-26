@@ -96,7 +96,7 @@ pub struct Pair0 {
 }
 
 // ponytail: DeepSeek's and GLM's model ids are as they were named in 2026
-// (the Coding Plan serves GLM-5.3 and its Flash only); read the
+// (the Coding Plan serves GLM-5.4 and GLM-5.3 Flash); read the
 // provider's /models when they go stale.
 const PAIRS: [Pair0; 8] = [
     Pair0 {
@@ -114,7 +114,7 @@ const PAIRS: [Pair0; 8] = [
         provider: "glm",
         harness: CLAUDE,
         url: "https://api.z.ai/api/anthropic",
-        models: &["glm-5.3", "glm-5.3-flash"],
+        models: &["glm-5.4", "glm-5.3-flash"],
         coding_plan: true,
         zai: true,
         ..NONE
@@ -172,7 +172,7 @@ const PAIRS: [Pair0; 8] = [
         url: "https://api.z.ai/api/coding/paas/v4",
         pi_provider: "rush-glm",
         pi_api: "openai-completions",
-        models: &["glm-5.3", "glm-5.3-flash"],
+        models: &["glm-5.4", "glm-5.3-flash"],
         coding_plan: true,
         ..NONE
     },
@@ -334,8 +334,7 @@ pub fn claude_env(url: &str, key: &str, model: &str) -> Vec<String> {
     env
 }
 
-/// GLM's model in Claude Code with its 1M window: glm-5.3 and its Flash
-/// as glm-5.3[1m] (Z.ai's guide names them so); any other as it is.
+/// Claude Code uses the [1m] suffix for GLM-5 models on the Coding Plan.
 pub fn zai_model(model: &str) -> String {
     if model.starts_with("glm-5") && !model.ends_with("[1m]") {
         format!("{model}[1m]")
@@ -346,12 +345,12 @@ pub fn zai_model(model: &str) -> String {
 
 /// GLM's main model in Claude Code when none is picked, and the one its
 /// background jobs and haiku run on (Z.ai's guide).
-pub const ZAI_MAIN: &str = "glm-5.3[1m]";
+pub const ZAI_MAIN: &str = "glm-5.4[1m]";
 pub const ZAI_FAST: &str = "glm-5.3-flash[1m]";
 
 /// Claude Code on GLM's Coding Plan, as Z.ai's guide sets it up
 /// (docs.z.ai/devpack/tool/claude): claude_env's endpoint and key, opus
-/// and sonnet on the model picked (else glm-5.3), haiku and Claude Code's
+/// and sonnet on the model picked (else glm-5.4), haiku and Claude Code's
 /// background jobs on Flash, both with their 1M window, a long timeout,
 /// and no telemetry. The model picked stays ANTHROPIC_MODEL (Rust-only).
 pub fn zai_env(url: &str, key: &str, model: &str) -> Vec<String> {
@@ -729,9 +728,9 @@ mod tests {
             "DISABLE_TELEMETRY=1",
         ];
         for (model, picked, main) in [
-            ("", None, "glm-5.3[1m]"),
-            ("glm-5.3", Some("glm-5.3[1m]"), "glm-5.3[1m]"),
-            ("glm-5.3[1m]", Some("glm-5.3[1m]"), "glm-5.3[1m]"),
+            ("", None, "glm-5.4[1m]"),
+            ("glm-5.4", Some("glm-5.4[1m]"), "glm-5.4[1m]"),
+            ("glm-5.4[1m]", Some("glm-5.4[1m]"), "glm-5.4[1m]"),
             (
                 "glm-5.3-flash",
                 Some("glm-5.3-flash[1m]"),
@@ -761,7 +760,7 @@ mod tests {
         reg.register(pair(&reg, "glm-claude"));
         reg.register(pair(&reg, "deepseek-claude"));
         for (k, m, w) in [
-            ("glm-claude", "glm-5.3", 1_000_000),
+            ("glm-claude", "glm-5.4", 1_000_000),
             ("glm-claude", "glm-5.3-flash[1m]", 1_000_000),
             ("deepseek-claude", "deepseek-chat", 200_000),
         ] {
@@ -900,7 +899,7 @@ mod tests {
         let f = reg.features("glm-claude").unwrap();
         assert_eq!(f[&Feature::Quota].is, rush_core::adapter::Has::Yes);
         assert_eq!(f[&Feature::Quota].note, "the GLM Coding Plan's");
-        assert_eq!(pair(&reg, "glm-pi").models, ["glm-5.3", "glm-5.3-flash"]);
+        assert_eq!(pair(&reg, "glm-pi").models, ["glm-5.4", "glm-5.3-flash"]);
         let plan = reg.features("anthropic-plan-pi").unwrap();
         assert_eq!(plan[&Feature::SignIn].note, "Pi's own /login, in Pi");
         assert!(!plan.contains_key(&Feature::Rewind));
