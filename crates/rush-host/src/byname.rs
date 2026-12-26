@@ -70,7 +70,7 @@ pub fn refusal(id: &str, model: &str) -> Option<String> {
         "Use opus"
     };
     Some(format!(
-        "Not started: {model} runs only when the user asks for it by name, and their latest message to this session doesn't say \"{say}\". An earlier ask doesn't count. {other}, or leave the model out to run on your own. If they do want it, or asked somewhere rush can't tell it was them (a hook, a channel, another agent's message), ask them to say \"{say}\" in a message to this session or in answer to a question of yours, then try again. They can also give it a tier in Settings › Config."
+        "Not started: {model} runs only when the user asks for it by name, and their latest message to this session doesn't say \"{say}\". An earlier ask doesn't count. {other}, or leave the model out to run on your own. If they do want it, or asked somewhere rush can't tell it was them (a hook, a channel, another agent's message), ask them to say \"{say}\" in a message to this session or in answer to a question of yours, then try again. They can also give it a tier in Models › Config."
     ))
 }
 

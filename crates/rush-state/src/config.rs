@@ -39,6 +39,31 @@ impl ModelGuide {
     }
 }
 
+/// An API you added: its models run in every harness that speaks one of
+/// the ways it answers. Its key is in the vault, under its id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Api {
+    /// One word: what sessions, #new and the vault call it.
+    pub id: String,
+    pub name: String,
+    /// As you gave it.
+    pub url: String,
+    /// Where it answers Anthropic's Messages API, "/v1/messages" left off;
+    /// empty when it doesn't.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub messages: String,
+    /// OpenAI's Responses API, "/responses" left off.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub responses: String,
+    /// OpenAI's Chat Completions, "/chat/completions" left off.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub chat: String,
+    /// It asks for no key, as one on your own network may not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keyless: bool,
+}
+
 /// rush's settings: config.json.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -165,6 +190,22 @@ pub struct Config {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub api_keys: Vec<String>,
+    /// The APIs you added in Models › Providers, each a provider like
+    /// rush's own (Rust-only).
+    #[serde(
+        rename = "apis",
+        deserialize_with = "lenient",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub apis: Vec<Api>,
+    /// Models you added, by provider: offered wherever its own are, before
+    /// rush knows of them (Rust-only).
+    #[serde(
+        rename = "moreModels",
+        deserialize_with = "lenient",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub more_models: BTreeMap<String, Vec<String>>,
     /// The Claude config folders an older rush was given: ~/.claude and
     /// ~/.claude-*. Everything is in ~/.claude now; the others are only
     /// read to take their sign-ins and past sessions in, once, and dropped
@@ -215,7 +256,7 @@ pub struct Config {
     )]
     pub using: BTreeMap<String, String>,
     /// The profiles you made, and the folders that picked one, from before
-    /// Settings › Config replaced them: read once, to move the default one
+    /// Models › Config replaced them: read once, to move the default one
     /// in (move_profiles_in), then kept only for older rushes.
     #[serde(
         rename = "profiles",
@@ -243,7 +284,7 @@ pub struct Config {
         skip_serializing_if = "is_false"
     )]
     pub profiles_moved_in: bool,
-    /// The harnesses switched off in Settings › Config: rush starts no
+    /// The harnesses switched off in Models › Config: rush starts no
     /// session in them.
     #[serde(
         rename = "harnessesOff",
@@ -326,7 +367,7 @@ pub struct Config {
     pub harnesses: BTreeMap<String, Vec<String>>,
     /// Models moved to another tier than their name puts them in, by model
     /// id: "glm-5.3": "top"; "by-name" for one agents start only when the
-    /// user asks for it. Settings › Config's t moves one (Rust-only;
+    /// user asks for it. Models › Config's t moves one (Rust-only;
     /// docs/native-agents.md).
     #[serde(
         rename = "modelTiers",
@@ -1692,7 +1733,45 @@ impl Config {
         self.api_keys.retain(|x| x != p);
         if has {
             self.api_keys.push(p.into());
+            for a in self.apis.iter_mut().filter(|a| a.id == p) {
+                a.keyless = false;
+            }
         }
+    }
+
+    /// Adds model id to provider p's, first; false when it's there already.
+    pub fn add_model(&mut self, p: &str, id: &str) -> bool {
+        let ms = self.more_models.entry(p.into()).or_default();
+        if ms.iter().any(|m| m == id) {
+            return false;
+        }
+        ms.insert(0, id.into());
+        true
+    }
+
+    /// Takes a model you added away again.
+    pub fn drop_model(&mut self, p: &str, id: &str) {
+        if let Some(ms) = self.more_models.get_mut(p) {
+            ms.retain(|m| m != id);
+            if ms.is_empty() {
+                self.more_models.remove(p);
+            }
+        }
+    }
+
+    /// Keeps a, in the place of the one of its id.
+    pub fn put_api(&mut self, a: Api) {
+        match self.apis.iter_mut().find(|x| x.id == a.id) {
+            Some(x) => *x = a,
+            None => self.apis.push(a),
+        }
+    }
+
+    /// Forgets the API id, its key's mark and the models added to it.
+    pub fn drop_api(&mut self, id: &str) {
+        self.apis.retain(|a| a.id != id);
+        self.mark_api_key(id, false);
+        self.more_models.remove(id);
     }
 
     /// Whether provider p has an API key: one rush keeps, or one in its

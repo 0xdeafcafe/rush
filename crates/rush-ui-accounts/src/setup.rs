@@ -555,7 +555,7 @@ pub fn route_rows(m: &Model) -> Vec<RouteRow> {
                 continue;
             }
             if why.is_empty() && pays_by_key(reg, &id) && !c.has_api_key(&prov_of(reg, &id)) {
-                why = "no API key yet: $ in Settings › Providers".into();
+                why = "no API key yet: $ in Models › Providers".into();
             }
             out.push(RouteRow {
                 id: id.clone(),

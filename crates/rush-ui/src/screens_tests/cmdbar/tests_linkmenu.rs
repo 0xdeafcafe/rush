@@ -49,3 +49,22 @@ fn an_image_link_shows_its_picture() {
     assert!(open_link_menu(&mut m, "https://example.com/a.png"));
     assert!(m.sheet_as::<LinkMenu>().is_none());
 }
+
+/// A link another machine's agent wrote opens nothing here but a web page.
+#[test]
+fn a_link_from_another_machine_is_only_copied() {
+    use super::linkmenu::{LinkAct, from_there, link_acts};
+    for (target, left) in [
+        ("file:///Users/me/a.png", vec!["Copy path"]),
+        ("smb://x/y", vec!["Copy link"]),
+        ("https://x.y/1", vec!["Open in browser", "Copy link"]),
+    ] {
+        let acts = link_acts(target);
+        let acts: Vec<&str> = acts
+            .iter()
+            .filter(|a| from_there(a))
+            .map(LinkAct::label)
+            .collect();
+        assert_eq!(acts, left, "{target}");
+    }
+}

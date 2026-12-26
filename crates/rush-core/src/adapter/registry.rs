@@ -41,6 +41,8 @@ struct Inner {
     /// The registered agents by program name, made again when one is
     /// registered: program_kind is asked of every shell step a session ran.
     programs: Mutex<Option<Arc<HashMap<String, Kind>>>>,
+    /// The models you added, by provider.
+    more: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     env: Option<Env>,
 }
 
@@ -51,6 +53,9 @@ struct Reg {
     sorted: Arc<[AdapterRef]>,
     native: Option<AdapterRef>,
 }
+
+/// The note on a model you added that its provider doesn't list.
+pub const ADDED_NOTE: &str = "added by you";
 
 #[derive(Default)]
 struct Found {
@@ -211,9 +216,42 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// What agent k says a new session can start with.
+    /// What agent k says a new session can start with, the models you added
+    /// to its provider first.
     pub fn choices_of(&self, k: &str) -> Option<Choices> {
-        self.get(k).and_then(|a| a.chooser().map(|c| c.choices()))
+        let own = self.get(k)?.chooser().map(|c| c.choices());
+        let p = self.provider_of(k);
+        let more = lock(&self.0.more).get(&p).cloned().unwrap_or_default();
+        if more.is_empty() {
+            return own;
+        }
+        let mut c = own.unwrap_or_default();
+        let (mut models, rest): (Vec<Choice>, Vec<Choice>) = (Vec::new(), c.models);
+        for id in more {
+            models.push(
+                rest.iter()
+                    .find(|m| m.id == id)
+                    .cloned()
+                    .unwrap_or_else(|| Choice {
+                        id,
+                        note: ADDED_NOTE.into(),
+                        ..Choice::default()
+                    }),
+            );
+        }
+        let added = models.len();
+        for m in rest {
+            if !models[..added].iter().any(|x| x.id == m.id) {
+                models.push(m);
+            }
+        }
+        c.models = models;
+        Some(c)
+    }
+
+    /// Sets the models you added, by provider (config.json's moreModels).
+    pub fn set_more_models(&self, more: std::collections::BTreeMap<String, Vec<String>>) {
+        *lock(&self.0.more) = more;
     }
 
     /// Where agent k keeps session sid's conversation in cwd, in profile p;
@@ -505,10 +543,22 @@ impl Registry {
     // Claude Code, in Pi and in Codex are each an adapter of their own, all
     // of provider "ollama".
 
+    /// The adapter that answers for provider p: its own, else the first
+    /// that runs it, for one with no program of its own (an API you added,
+    /// Rust-only).
+    fn provider_adapter(&self, p: &str) -> Option<AdapterRef> {
+        self.get(p).or_else(|| {
+            self.all()
+                .iter()
+                .find(|a| a.provided().is_some_and(|x| x.provider() == p))
+                .cloned()
+        })
+    }
+
     /// Provider p by the company behind its models, else empty: the caller
     /// names it as the agent.
     pub fn provider_name(&self, p: &str) -> String {
-        self.get(p)
+        self.provider_adapter(p)
             .and_then(|a| a.made().map(|m| m.maker()))
             .unwrap_or_default()
     }
@@ -638,14 +688,14 @@ impl Registry {
     /// Where provider p's programs read its API key from; "" when it takes
     /// none.
     pub fn key_env(&self, p: &str) -> String {
-        self.get(p)
+        self.provider_adapter(p)
             .and_then(|a| a.keyed().map(|k| k.key_env()))
             .unwrap_or_default()
     }
 
     /// What provider p's key is called: "API key" unless p names it.
     pub fn key_name(&self, p: &str) -> String {
-        self.get(p)
+        self.provider_adapter(p)
             .and_then(|a| a.keyed().map(|k| k.key_name()))
             .unwrap_or_else(|| "API key".into())
     }
@@ -902,11 +952,22 @@ impl Registry {
                 f.looking = true;
                 let r = self.clone();
                 let looked = crate::threads::start("find-agents", move || {
-                    let paths = Arc::new(r.look_all());
+                    let mut paths = r.look_all();
+                    let all = r.all();
                     {
                         let mut f = lock(&r.0.found);
-                        f.paths = Some(paths);
-                        f.at = Some(Instant::now());
+                        // One registered while this looked keeps what's
+                        // known of it, and has the next ask look again.
+                        let mut whole = true;
+                        let mut missed = Vec::new();
+                        for a in all.iter().filter(|a| !paths.contains_key(&a.kind())) {
+                            whole = false;
+                            let was = f.paths.as_ref().and_then(|p| p.get(&a.kind()).cloned());
+                            missed.extend(was.map(|p| (a.kind(), p)));
+                        }
+                        paths.extend(missed);
+                        f.paths = Some(Arc::new(paths));
+                        f.at = whole.then(Instant::now);
                     }
                     // An agent's profiles ask whether it's installed: read
                     // them with what was just found.
@@ -974,6 +1035,26 @@ impl Registry {
         } else {
             f.paths = None;
         }
+    }
+
+    /// Has agent k, registered just now, found where the agent it rides
+    /// was, without waiting for the next look: it's used at once.
+    pub fn found_with_harness(&self, k: &str) {
+        let Some(a) = self.get(k) else { return };
+        let Some(h) = a.rider().map(|r| r.rides()) else {
+            return;
+        };
+        {
+            let mut f = lock(&self.0.found);
+            let Some(paths) = &mut f.paths else { return };
+            let Some(p) = paths.get(&h).filter(|p| !p.starts_with('~')).cloned() else {
+                return;
+            };
+            Arc::make_mut(paths).insert(a.kind(), p);
+        }
+        // Read with that known: it has none where it isn't installed.
+        let homes = a.profiles();
+        lock(&self.0.found).homes.insert(a.kind(), homes);
     }
 
     /// a's profiles. Never waiting, they're as last read, with the
@@ -1447,6 +1528,28 @@ mod tests {
         fn on_plan(&self) -> bool {
             self.on_plan
         }
+    }
+
+    // One registered while rush runs is there at once, found where the
+    // agent it rides was: no page has to wait for the next look.
+    #[test]
+    fn one_added_is_found_with_its_harness() {
+        let r = fleet();
+        r.never_wait_from_now();
+        let added = |kind, rides| Agent {
+            kind,
+            rides: Some(rides),
+            provider: Some("acme"),
+            ..Agent::default()
+        };
+        r.register(added("acme-pi", "pi"));
+        r.register(added("acme-gone", "gone"));
+        assert!(!r.runs("acme-pi"));
+        r.found_with_harness("acme-pi");
+        r.found_with_harness("acme-gone");
+        assert!(r.runs("acme-pi"));
+        assert!(!r.runs("acme-gone"), "its harness isn't here");
+        assert_eq!(r.kind_for("acme", ""), Some(Kind::from("acme-pi")));
     }
 
     /// Anthropic in Claude Code (both ways paid), in Pi on its plan and by

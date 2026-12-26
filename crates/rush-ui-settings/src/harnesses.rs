@@ -1,7 +1,7 @@
-//! Settings › Harnesses: Every harness, then each harness: what every one
+//! Models › Harnesses: Every harness, then each harness: what every one
 //! starts with, said once, then what one changes from it, with its
 //! sign-in and its own settings. Which providers each runs, and their
-//! models, are Settings › Config. After Go's
+//! models, are Models › Config. After Go's
 //! internal/ui/settings_harnesses.go (harnessesPage :17, harnessesBody
 //! :37, everyDetail :62, harnessesSections :80, catalogHarnesses :90,
 //! everySections :116, harnessChanges :143, harnessDetailSections :156,
@@ -415,7 +415,7 @@ fn changes_section(m: &Model, k: &str) -> Section {
     sec
 }
 
-/// Opens Settings › Config on harness k's row (harnessConfigLink).
+/// Opens Models › Config on harness k's row (harnessConfigLink).
 fn config_link(k: &str) -> Section {
     let label = "Providers it runs, and their models";
     let k2 = k.to_string();
@@ -424,7 +424,7 @@ fn config_link(k: &str) -> Section {
             label: label.into(),
             line: Some(Rc::new(move |_| super::providers::link(label, "Config"))),
             what: format!(
-                "Which providers {} runs, whether it's on, and the models each may call in it: Settings › Config.",
+                "Which providers {} runs, whether it's on, and the models each may call in it: Models › Config.",
                 reg().harness_label(k)
             ),
             keys: vec!["enter".into(), "open".into()],

@@ -154,7 +154,7 @@ fn readings_have_no_five_hour_window_where_there_is_no_limit() {
     assert_eq!(q(&ls, "alsome").used(""), 66.0);
 }
 
-/// Settings › Providers: the Account table's 5h column says there's no
+/// Models › Providers: the Account table's 5h column says there's no
 /// 5-hour limit and keeps the weekly in its own column; the provider's
 /// own rows say it in the 5h row; together averages the 5-hour over the
 /// accounts that have one, in its place whichever came first.

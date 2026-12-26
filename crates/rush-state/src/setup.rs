@@ -1,4 +1,4 @@
-//! Settings › Config: which harnesses are on, which models each provider
+//! Models › Config: which harnesses are on, which models each provider
 //! may call in each, and what happens at a usage limit. Settings ›
 //! Harnesses: the effort and permissions every harness starts with, and
 //! what one changes. See docs/providers-harnesses.md.

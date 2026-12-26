@@ -91,7 +91,7 @@ pub fn offers_of(reg: &Registry, cfg: &Settings, kind: &str, ps: Vec<Pick>) -> V
         .collect()
 }
 
-/// Where p's model sits: where Settings › Config moved it, else where its
+/// Where p's model sits: where Models › Config moved it, else where its
 /// name puts it.
 pub fn placement(cfg: &Settings, p: &Pick) -> Placement {
     let model = if p.model.is_empty() {
@@ -286,7 +286,7 @@ pub fn has_quota(
 }
 
 /// The candidates a tier could run on, of offers: ready when signed in
-/// and allowed its model by Settings › Config, with quota as readings
+/// and allowed its model by Models › Config, with quota as readings
 /// say.
 pub fn candidates(
     reg: &Registry,

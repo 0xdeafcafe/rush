@@ -50,7 +50,7 @@ pub const ROW_MODEL: usize = 4;
 pub const ROW_EFFORT: usize = 5;
 
 /// The order tab goes through them: the columns left to right. Preset is
-/// no longer one: profiles are gone (Settings › Config).
+/// no longer one: profiles are gone (Models › Config).
 const TAB_ORDER: [usize; 6] = [1, 2, 4, 3, 5, 6];
 
 /// Whether row is one of the three columns.

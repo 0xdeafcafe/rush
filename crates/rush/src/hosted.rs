@@ -131,6 +131,15 @@ impl RushHosts {
     }
 }
 
+/// Refuses what would start an agent here from one on another machine: its
+/// folder and its conversation aren't here (Rust-only).
+fn ours(peer: &str) -> Result<(), String> {
+    if peer.is_empty() {
+        return Ok(());
+    }
+    Err(format!("it's on {peer}: that's done in rush there"))
+}
+
 /// Whether rush-mode sessions start lean, as rush's settings say.
 fn lean() -> bool {
     rush_state::Store::load().config.dispatch.quick_start()
@@ -182,6 +191,7 @@ impl Hosts for RushHosts {
     }
 
     fn resume(&self, a: &Agent, text: &str, images: &[String]) -> Result<(), String> {
+        ours(&a.peer)?;
         let mut cfg = self.config_of(a);
         cfg.resume = true;
         cfg.prompt = text.to_string();
@@ -191,6 +201,7 @@ impl Hosts for RushHosts {
     }
 
     fn adopt(&self, a: &Agent, text: &str) -> Result<Started, String> {
+        ours(&a.peer)?;
         if a.job.session_id.is_empty() {
             return Err(format!(
                 "can't find {}'s conversation to resume",
@@ -305,6 +316,9 @@ impl Hosts for RushHosts {
     }
 
     fn hand_over(&self, h: &HandOver) -> Result<HandedOver, String> {
+        if let Ok(i) = rush_host::read_info(&h.from) {
+            ours(&i.remote)?;
+        }
         let s = &h.start;
         let whole = self.reg.supports(&s.kind, Feature::Port);
         let mut cfg = start_config(s);
@@ -628,6 +642,7 @@ impl Hosts for RushHosts {
     }
 
     fn fork(&self, a: &Agent, f: &Fork) -> Result<Started, String> {
+        ours(&a.peer)?;
         let disp = rush_state::Store::load().config.dispatch;
         let d = disp.resolved_for(a.kind.as_str());
         // "As now" is what it runs with, or what its host was started with.

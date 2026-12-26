@@ -214,10 +214,28 @@ pub fn do_act(m: &mut Model, a: &LinkAct) -> Out {
     Out::Draw
 }
 
+/// Whether a link another machine's agent wrote may be done a with: its
+/// file isn't the one of that name here, and only a web page of its is
+/// opened. The rest is only copied (Rust-only).
+pub fn from_there(a: &LinkAct) -> bool {
+    match a {
+        LinkAct::Browse(u) => rush_core::text::web_url(u),
+        LinkAct::CopyLink(_) | LinkAct::CopyPath(_) => true,
+        _ => false,
+    }
+}
+
 /// Opens the menu for a link, reporting whether it could (openLinkMenu):
 /// a GitHub link's popover for a GitHub link rush knows the kind of.
 pub fn open_link_menu(m: &mut Model, target: &str) -> bool {
-    let acts = link_acts(target);
+    let there = [m.session.as_ref(), m.pane.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|v| m.peer_of(&v.key).is_some());
+    let mut acts = link_acts(target);
+    if there {
+        acts.retain(from_there);
+    }
     if acts.is_empty() {
         return false;
     }
@@ -251,7 +269,7 @@ pub fn open_link_menu(m: &mut Model, target: &str) -> bool {
         ("esc".into(), "close".into()),
     ];
     // An image's menu shows it above what can be done with it.
-    match file_path(target).filter(|p| previewable(p)) {
+    match file_path(target).filter(|p| !there && previewable(p)) {
         Some(img) => {
             m.open_sheet(Box::new(LinkMenu {
                 picker,

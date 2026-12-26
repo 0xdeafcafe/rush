@@ -490,7 +490,8 @@ fn exit_if(r: Result<(), String>) -> i32 {
     match r {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("rush: {e}");
+            // It may be another machine's own words.
+            eprintln!("rush: {}", rush_core::text::tame(&e));
             1
         }
     }

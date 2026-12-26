@@ -285,9 +285,8 @@ pub fn git(dir: &str, args: &[String]) -> Option<GitRun> {
     if args.first().is_some_and(|a| a == "rev-parse") && args.iter().any(|a| a == "--show-toplevel")
     {
         let t = String::from_utf8_lossy(&rep.out).trim().to_string();
-        let joined = format!("{local}/{}", t.trim_start_matches('/'));
         return Some(Ok(
-            format!("{}\n", clean(Path::new(&joined)).display()).into_bytes()
+            format!("{}\n", crate::attach::placed(&machine, &t)).into_bytes()
         ));
     }
     Some(Ok(rep.out))

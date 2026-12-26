@@ -67,6 +67,8 @@ pub struct Model {
     /// The furthest the list's rows scroll, as last drawn.
     pub scroll_most: usize,
     pub row_keys: Vec<String>,
+    /// The rows the picked agent's preview is on, from and up to.
+    pub card_at: (usize, usize),
     pub list_top: usize,
     pub folds: HashMap<String, bool>,
     pub titles: HashMap<String, String>,
@@ -213,6 +215,7 @@ impl Model {
             scrolled_from: None,
             scroll_most: 0,
             row_keys: Vec::new(),
+            card_at: (0, 0),
             list_top: 0,
             folds: HashMap::new(),
             titles: HashMap::new(),
@@ -449,7 +452,7 @@ impl Model {
         // nothing on disk yet; a live one is its host's before its
         // transcript, as Go's rushPane is (syncHost's openHost; a stopped
         // one is read from its files, openSavedHost).
-        let live_host = a.rush && a.pid != 0;
+        let live_host = a.rush && crate::heads::host_pid(a) != 0;
         let source = if live_host {
             Some(session::Source::Hosted)
         } else {
@@ -1037,6 +1040,7 @@ impl Model {
         }
         self.overlays(&mut out);
         out.truncate(h);
+        self.find_taps(&mut out);
         self.clock_frame = inexact
             || self.sheet.is_some()
             || self.help
@@ -1196,9 +1200,8 @@ impl Model {
                     )]));
                 }
             }
-            while dock.len() < 4 + dl {
-                dock.push(Line::new());
-            }
+            dock.resize(1 + dl, Line::new());
+            dock.insert(0, Line::new()); // a gap, not a box, parts it from the list
         }
         let docks = self.docks(false, w);
         let body_h = body_h.saturating_sub(docks.len());
@@ -1230,6 +1233,7 @@ impl Model {
                 self.row_keys.push(k);
             }
         }
+        self.card_at = (out.len() + 1, out.len() + dock.len().max(1));
         out.extend(dock);
         out.extend(docks);
         // Only a live agent on screen moves with the clock.
@@ -1415,23 +1419,15 @@ impl Model {
         }
     }
 
-    /// The focused row's card: what it's doing in the title, its latest
-    /// words inside, its numbers in a footer.
+    /// The focused row's preview: what it's doing and how full its context
+    /// is, then its latest words, always as many rows. What its row says
+    /// already (its cost, memory, project and branch) isn't said again:
+    /// Go's card had a box and all of that (view.go:1850).
     fn card_lines(&self, i: usize, w: usize, body_lines: usize) -> Vec<Line> {
         let a = &self.agents[i];
         let empty = Preview::default();
         let p = self.previews.get(&a.key).unwrap_or(&empty);
-        let inner = w.saturating_sub(6);
-        let edge = |s: &str| sp(s, DIM);
-        let row = |l: Line| {
-            let mut out = line([edge("│")]);
-            let mut body = line([plain("  ")]);
-            join(&mut body, fit(l, inner));
-            body.spans.push(plain("  "));
-            join(&mut out, on_ground(body, inner + 4, PANEL_BG));
-            out.spans.push(edge("│"));
-            out
-        };
+        let inner = w.saturating_sub(4);
         let live = a.job.live();
         let title = if live && !p.tool.is_empty() {
             let arg = one_line(&tildify(&p.tool_arg));
@@ -1459,20 +1455,12 @@ impl Model {
                 DIM,
             )])
         };
-        let tw = title.width();
-        let mut top = line([edge("╭─ ")]);
-        join(&mut top, title);
-        top.spans
-            .push(edge(&format!(" {}╮", "─".repeat(w.saturating_sub(tw + 5)))));
         let mut text = p.text.clone();
         if !live && !a.job.detail.trim().is_empty() && a.job.detail != "stopped" {
             text = a.job.detail.clone();
         }
         if a.job.state == State::Blocked && !a.job.needs.is_empty() {
             text = a.job.needs.clone();
-        }
-        if text.is_empty() {
-            text = "…".into();
         }
         let text = unmark(&one_line(&text));
         // Its blank lines dropped (view.go:1873).
@@ -1494,7 +1482,7 @@ impl Model {
             }
             body.push(line([sp(l.clone(), TEXT)]));
         }
-        let mut cells: Vec<Line> = Vec::new();
+        let mut right = Line::new();
         if p.context > 0 {
             let model: &str = if p.model.is_empty() {
                 &a.spend.model
@@ -1518,63 +1506,28 @@ impl Model {
             c.spans.push(plain(" "));
             c.spans.push(sp(format!("{pct:.0}%"), TEXT));
             c.spans.push(sp(of, DIM));
-            cells.push(c);
-        }
-        let u = a.spend.usage;
-        if a.spend.cost > 0.0 {
-            cells.push(line([sp("spent ", DIM), sp(money(a.spend.cost), TEXT)]));
-            cells.push(line([
-                sp("out ", DIM),
-                sp(tokens(u.output), SUB),
-                sp("  cache ", DIM),
-                sp(tokens(u.cache_read), SUB),
-            ]));
-        }
-        // Its processes (view.go:1894).
-        if a.pid != 0 && a.procs > 0 {
-            cells.push(line([
-                sp(format!("{} procs ", a.procs), DIM),
-                sp(crate::style::mem(a.mem), SUB),
-            ]));
-        }
-        if !live {
-            let el = a.elapsed(self.now);
-            if el > 0 {
-                cells.push(line([sp("ran ", DIM), sp(dur(el), SUB)]));
-            }
-        }
-        let c = crate::list::location_summary(a, &self.roots[i]);
-        if !c.is_empty() {
-            cells.push(line([sp(c, FAINT)]));
+            right = c;
         }
         for f in &self.ext.card_cells {
             if let Some(c) = f(self, a) {
-                cells.push(c);
+                if right.width() > 0 {
+                    right.spans.push(sp(" · ", FAINT));
+                }
+                join(&mut right, c);
             }
         }
-        while body.len() < body_lines {
-            body.push(Line::new());
-        }
+        let title = fit(title, inner.saturating_sub(right.width() + 2));
+        let gap = inner.saturating_sub(title.width() + right.width());
+        let mut top = title;
+        top.spans.push(plain(blanks(gap)));
+        join(&mut top, right);
         let mut out = vec![top];
-        for l in body.into_iter().take(body_lines) {
-            out.push(row(l));
-        }
-        out.push(line([edge(&format!(
-            "├{}┤",
-            "─".repeat(w.saturating_sub(2))
-        ))]));
-        let mut foot = Line::new();
-        for (n, c) in cells.into_iter().enumerate() {
-            if n > 0 {
-                foot.spans.push(edge("   │   "));
-            }
-            join(&mut foot, c);
-        }
-        out.push(row(foot));
-        out.push(line([edge(&format!(
-            "╰{}╯",
-            "─".repeat(w.saturating_sub(2))
-        ))]));
+        body.resize(body_lines, Line::new());
+        out.extend(body.into_iter().map(|l| {
+            let mut r = line([plain("  ")]);
+            join(&mut r, l);
+            fit(r, inner)
+        }));
         out
     }
 

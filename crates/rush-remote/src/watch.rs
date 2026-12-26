@@ -143,8 +143,8 @@ impl Server {
     /// The session list as Server-Sent Events: {"sessions":[…]} at once and
     /// whenever the list changes, and a keepalive comment every 15s. A
     /// browser's stream starts with {"me":ID}, the device it's signed in as.
-    /// ?rows=1 sends {"app":ID}, the web app serve has, then rows.rs's
-    /// instead, the web app's list, and after the first only what's changed: a phone needn't hear every session ever
+    /// ?rows=1 sends rows.rs's instead, the iPhone app's list, and after the
+    /// first only what's changed: a phone needn't hear every session ever
     /// started each time one of them works.
     pub(crate) fn sessions_stream(&self, r: &Request, cookie: Option<String>) -> Response {
         let me = cookie.and_then(|c| self.devs.web(&c)).map(|d| d.id);
@@ -165,11 +165,6 @@ impl Server {
                 let mut sent = Sent::default();
                 let mut n = 0u64;
                 if slim {
-                    // Which web app this serve has: a page of another
-                    // loads itself again (core.js).
-                    if !sse(w, Some(&crate::web::app_line())) {
-                        return;
-                    }
                     loop {
                         let (marks, now) = (rows::marks(), rush_state::Time::now().to_ms());
                         let rows = rows::list(&l.list_shared(), rows::up, &marks, now);

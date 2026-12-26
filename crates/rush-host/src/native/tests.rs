@@ -361,7 +361,7 @@ fn the_delegate_refuses_a_model_not_asked_for() {
     }
 }
 
-/// Settings › Config moves a model to another tier.
+/// Models › Config moves a model to another tier.
 #[test]
 fn a_model_moved_in_settings_sits_there() {
     let mut cfg = Settings::default();

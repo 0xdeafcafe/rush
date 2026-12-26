@@ -1941,6 +1941,8 @@ pub fn refresh(m: &mut Model, key: &str) {
         })
         .unwrap_or_default();
     let agent_pid = match conn(m, key).info.agent_pid {
+        // Another machine's has no process here: its row's pid is rush's own.
+        _ if !a.peer.is_empty() => 0,
         0 => a.pid,
         p => p as i32,
     };

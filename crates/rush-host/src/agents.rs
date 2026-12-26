@@ -31,12 +31,12 @@ pub struct Runner {
     pub models: Vec<Choice>,
     /// Signed in, or has its key.
     pub ready: bool,
-    /// Its cell of Settings › Config (provider id), in its harness.
+    /// Its cell of Models › Config (provider id), in its harness.
     pub cell: String,
 }
 
 /// The agents a session led by harness leader can hand work to. The
-/// leader's own harness runs what its row of Settings › Config lets it,
+/// leader's own harness runs what its row of Models › Config lets it,
 /// on the models it may call there; every other installed provider runs in
 /// the harness it's set to run in (its ★), when that harness is on, on the
 /// models its cell there allows. One that can't run yet is still one, not

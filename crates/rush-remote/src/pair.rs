@@ -64,6 +64,9 @@ impl PairCodes {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0.retain(|_, t| !now.after(*t));
         g.0.insert(code.clone(), until);
+        // A new code has all its guesses: those made before it, by anyone
+        // who can reach the machine, don't void it at the first (Rust-only).
+        g.1 = 0;
         (code, until)
     }
 

@@ -138,6 +138,8 @@ fn run_model(
         });
     }
     lp.read_input()?;
+    // The machines you've connected, followed while rush is open.
+    let machines = hosted.is_none().then(rush_remote::attach::follow);
     let listed = hosted.is_none().then(rush_state::instances::register);
     // The list kept from last time in the first frame (listcache.rs).
     listcache::wait_first(&mut m);
@@ -146,6 +148,7 @@ fn run_model(
     // unhandled (main.go:283).
     drop(term);
     drop(listed);
+    drop(machines);
     // Where the view was, for the next rush to open again (not when a
     // reload is replacing it: that hands its place on itself).
     screens::session_core::reopen::save_on_close(&mut m);
@@ -471,3 +474,8 @@ pub fn render_select(m: &mut Model, w: u16, h: u16, want: &str, view: Option<&st
 // Every test runs in a throwaway home (rush-testenv).
 #[cfg(test)]
 rush_testenv::sandboxed!();
+
+/// Whether a click where the pointer is would do something.
+pub fn points(m: &Model) -> bool {
+    m.points() || screens::list_extras::prompt::lit(m) || screens::bars::agent::lit(m)
+}

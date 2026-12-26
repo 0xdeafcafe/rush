@@ -26,10 +26,11 @@ pub fn session_location<'a>(
     live_cwd: Option<&'a str>,
 ) -> Location<'a> {
     let cwd = live_cwd.filter(|c| !c.is_empty()).unwrap_or(&a.job.cwd);
+    let cwd = crate::heads::dir_of(a, cwd);
     let mut l = Location {
         cwd,
-        repo: &a.repo,
-        root,
+        repo: crate::heads::dir_of(a, &a.repo),
+        root: crate::heads::dir_of(a, root),
         branch: &a.branch,
     };
     if !l.repo.is_empty() && !within(l.repo, cwd) {

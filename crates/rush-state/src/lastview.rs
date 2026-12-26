@@ -18,7 +18,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LastView {
-    /// The place showing: "Agents", "Projects", "Harnesses", "Settings".
+    /// The place showing: "Agents", "Projects", "Models", "Settings".
     pub place: String,
     /// Agents' page (0 its list).
     pub page: usize,

@@ -25,6 +25,7 @@ use crate::style::*;
 use rush_core::text::Line;
 
 mod tests;
+mod tests_apis;
 mod tests_config;
 mod tests_disk;
 mod tests_own;

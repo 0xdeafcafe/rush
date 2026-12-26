@@ -32,7 +32,7 @@ impl PlaceId {
     ];
 
     pub fn name(self) -> &'static str {
-        ["Agents", "Projects", "Harnesses", "Settings"][self as usize]
+        ["Agents", "Projects", "Models", "Settings"][self as usize]
     }
 
     /// The place d steps on, round the bar.
@@ -440,7 +440,10 @@ impl Model {
         } else {
             (self.text_at() + 1, self.text_at() + 2)
         };
-        if y == pages_y
+        // The blank row under them is theirs too: a row is a thin thing to
+        // point at.
+        let under = y == pages_y + 1 && y + 1 < self.top_h();
+        if (y == pages_y || under)
             && let Some(t) = self.page_tabs()
             && let Some(i) = at(&self.header_text[1], &t.names)
         {

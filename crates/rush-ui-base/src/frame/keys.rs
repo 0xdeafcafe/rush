@@ -13,6 +13,11 @@ use super::places::PlaceId;
 use super::{Mouse, Out, Press};
 use crate::model::Model;
 
+/// Set by what took the Agents box's text but couldn't use it: the box
+/// keeps it, pastes, images and all.
+#[derive(Default)]
+pub struct KeepBox(pub bool);
+
 impl Model {
     /// A key, through every binding (Go's key).
     pub fn press_key(&mut self, k: &Press) -> Out {
@@ -261,6 +266,9 @@ impl Model {
             let f = self.ext.submit[i];
             let o = f(self, t);
             if o.used() {
+                if std::mem::take(&mut self.kept::<KeepBox>().0) {
+                    return o;
+                }
                 self.input.clear_sent();
                 // For the stash's history's Sent (keys.go:790).
                 self.ext.calls.emit_box()(self, rush_plugin::EV_INPUT_SENT, "", t);
@@ -316,6 +324,13 @@ impl Model {
             && self.agents.iter().any(|a| a.key == key)
         {
             self.select(key);
+        }
+        for i in 0..self.ext.commands_first.len() {
+            let f = self.ext.commands_first[i];
+            let o = f(self, &name, &arg);
+            if o.used() {
+                return o;
+            }
         }
         if let Some(c) = self.ext.commands.iter().find(|c| c.name == name).copied() {
             crate::usage::opened("command", c.name);
@@ -444,6 +459,7 @@ impl Model {
             crossed |= self.ext.calls.focus_at()(self, x);
         }
         let o = self.mouse_split(e, x, y);
+        let o = self.tapped(e, o);
         match o {
             Out::Pass | Out::Idle if crossed => Out::Draw,
             o => o,
@@ -520,7 +536,9 @@ impl Model {
             match e.kind {
                 MouseKind::Moved => {
                     let h = self.header_tab_at(x, y);
-                    if h == self.top_hover {
+                    // Up off the list: its row isn't under the pointer now.
+                    let left = !std::mem::take(&mut self.hover).is_empty();
+                    if h == self.top_hover && !left {
                         return Out::Idle;
                     }
                     self.top_hover = h;

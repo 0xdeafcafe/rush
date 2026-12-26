@@ -30,7 +30,7 @@ The native list is `native::NATIVE`, which holds harness names, so every provide
 
 ### What a session is offered
 
-`native::offers` builds the list from every agent the session's harness can hand work to, the same set `spawn_agent` offers. That set respects the adapters the user has turned on in Settings › Config and the accounts they've added. Each entry has its plain pick name (`kimi`, `astra`, `glm`, `flash`) and a description, for example: "Frontier intelligence. OpenAI's gpt-6-astra; top tier, vision."
+`native::offers` builds the list from every agent the session's harness can hand work to, the same set `spawn_agent` offers. That set respects the adapters the user has turned on in Models › Config and the accounts they've added. Each entry has its plain pick name (`kimi`, `astra`, `glm`, `flash`) and a description, for example: "Frontier intelligence. OpenAI's gpt-6-astra; top tier, vision."
 
 `native::others_of` leaves out the harness's own models, because the harness already offers those (opus in Claude Code, sol in Codex). It then appends the tiers: `top`, `workhorse` and `quick`. For each trait that some of a tier's models have and others don't, it also adds a `{tier}-{trait}` entry, for example `workhorse-vision`. Sign-ins aren't checked when the list is built, so it stays the same for the whole session; they're checked when a call is made.
 
@@ -91,14 +91,14 @@ There are three tiers:
 Three traits can sit on top of a tier: `long-context`, `vision` and `cheap`.
 
 - **Where a model's tier comes from:** `others::place` reads the words in the model's id. It sits beside the model lists: opus, astra, fable, reasoner, pro and max are top; haiku, luna, flash, mini, devstral and highspeed are quick; anything else is workhorse. A local model is quick and cheap. A context window of 500k or more, or `1m` in the name, adds long-context.
-- **Moving a model:** the user can put a model in another tier in Settings › Config. Select a cell, open its model list and press `t`. The choice is saved in `Config.modelTiers`. Moving a model back to the tier its name gives removes the entry. After `quick` comes `by-name`, which is no tier (next section).
+- **Moving a model:** the user can put a model in another tier in Models › Config. Select a cell, open its model list and press `t`. The choice is saved in `Config.modelTiers`. Moving a model back to the tier its name gives removes the entry. After `quick` comes `by-name`, which is no tier (next section).
 - **Naming a tier:** a tier can be named wherever a model can: a Claude Code subagent type, Codex's `run_agent` `agent_type`, or `spawn_agent`'s `agent`. A trait can follow it, as in `quick long-context`, `quick-long-context` or `top vision`.
 - **Which model a tier picks:** `native::tier_pick` chooses among the tier's models that have every requested trait, are signed in (`cfg.calls`) and have quota left. Quota counts as left unless every limit reading for that adapter or provider is nearly used up; no readings counts as room. Among those, it takes the provider with the fewest calls currently held (`native::HELD`). On a tie, the first listed wins: the leader's own harness, then the order `spawn_agent` lists them in. A background call's hold is released when the child writes its answer. A foreground call's hold is released when the call returns.
 - **How it shows:** the run is labelled `tier · model` (for example `top · astra`) through the Meta `spawnLabel`. The card, the Subagents panel and the Orchestrator board use that label as the run's name, and a foreground answer begins with it.
 
 ## Models that run only by name
 
-Agents don't choose some models on their own. They start one when the user asks for it by name. None is one by default: with no config, agents may start every model, and each is listed and placed in a tier as its vendor and its name say. `"modelTiers": { "fable": "by-name" }` in `config.json` holds Fable back. `t` in Settings › Config sets the same. An entry for a plain name covers that family's versioned ids: `fable` covers `claude-fable-5-2`. An entry for the exact id wins.
+Agents don't choose some models on their own. They start one when the user asks for it by name. None is one by default: with no config, agents may start every model, and each is listed and placed in a tier as its vendor and its name say. `"modelTiers": { "fable": "by-name" }` in `config.json` holds Fable back. `t` in Models › Config sets the same. An entry for a plain name covers that family's versioned ids: `fable` covers `claude-fable-5-2`. An entry for the exact id wins.
 
 - **What agents see:** the type stays, so a request for it resolves, but its description is "Only when the user asks for it by name." Its strengths and the user's tags are left out. This applies to every list: Claude Code's types, `run_agent`, `spawn_agent`, `start_agent` and the shell list.
 - **Tiers:** no tier picks it, with any trait, and no tier's description names it (`Tier::ByName`).

@@ -9,6 +9,7 @@ mod chores;
 mod clanker;
 mod frame;
 mod frame_messages;
+mod heads;
 mod lead;
 mod listcache;
 mod timers;

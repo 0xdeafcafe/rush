@@ -1,5 +1,5 @@
 //! `rush serve`, `rush remote …` and `rush session --on NAME …`: this
-//! machine's sessions to the web app and to rush elsewhere, the other
+//! machine's sessions to the iPhone app and to rush elsewhere, the other
 //! machines this one shows, and the session commands run on one of them.
 //! After Go's cmd/rush/serve.go (remoteUsage :23, serveCmd :38,
 //! remoteCmd :74, remoteSessionCmd :129, remoteWatch :287) and
@@ -14,20 +14,26 @@ use std::time::Duration;
 use rush_core::adapter::Registry;
 use rush_host::BinStamp;
 use rush_remote::others::Other;
-use rush_remote::{Ctx, Peer, Server, Session, StartRequest, load_config, save_config, token};
+use rush_remote::{Ctx, Peer, Server, Session, StartRequest, load_config, token};
 
 use crate::flags::Flags;
 use serde_json::{Value, json};
 
 pub const REMOTE_USAGE: &str = "rush serve [--listen ADDR]
-        serve this machine's sessions to the web app and to rush elsewhere;
+        serve this machine's sessions to the iPhone app and to rush elsewhere;
         127.0.0.1:7878 unless remote.json or --listen says. See docs/remote.md.
   rush remote token                    this machine's serve token
-  rush remote add NAME URL TOKEN       show another machine's serve here
+  rush remote connect LINK             add another machine by the link its Pair a device shows, and
+                                       show its agents here
+  rush remote add NAME URL TOKEN       the same with its serve token; - reads the token from stdin,
+                                       where ps and the shell's history don't see it
   rush remote attach NAME              keep NAME's sessions in this machine's rush (list, view, send,
                                        answer, stop) until it ends; start them with rush session --on NAME start
   rush remote remove NAME
   rush remote list
+  rush remote oidc                     your own sign-in provider (OpenID Connect), if you run one, in
+                                       place of pairing codes to this machine: ISSUER CLIENT_ID sets it,
+                                       allow WHO and deny WHO say who's let in, off ends it
   rush session --on NAME list|info|start|send|interrupt|stop|watch …
         the session commands, run on machine NAME
 ";
@@ -41,6 +47,7 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
     if !fs.s("listen").is_empty() {
         cfg.listen = fs.s("listen");
     }
+    rush_remote::config::keep_tokens();
     let tok = token()?;
     let push = rush_remote::push::Push::load(&cfg.origin)?;
     let mut srv = Server::new(cfg.clone(), tok, reg.clone());
@@ -101,7 +108,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(30);
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
 
 /// The rush serve runs as, as a file: once another is put there (an
-/// update, a build), serve moves onto it by itself, so the web app is never
+/// update, a build), serve moves onto it by itself, so what it answers is never
 /// older than the rush installed. Rust-only: Go's serve ran on until it was
 /// restarted.
 struct Installed {
@@ -163,13 +170,17 @@ fn move_onto(exe: &Path) -> String {
     format!("couldn't start the installed rush: {err}")
 }
 
-/// rush remote token|list|add|attach|remove.
+/// rush remote token|list|connect|add|attach|remove.
 pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
-    let mut cfg = load_config()?;
+    let cfg = load_config()?;
     let sub = args.first().map_or("", String::as_str);
     match (sub, args.len()) {
-        ("token", _) => {
-            let t = token();
+        ("token", n) => {
+            let t = if n == 2 && args[1] == "new" {
+                rush_remote::config::renew_token()
+            } else {
+                token()
+            };
             let _ = writeln!(stdout, "{}", t.as_deref().unwrap_or(""));
             return t.map(|_| ());
         }
@@ -179,22 +190,55 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
             }
             return Ok(());
         }
+        ("connect", 2) => {
+            let (at, code) = rush_remote::connect::parse_link(&args[1]);
+            let (name, left) = if code.is_empty() && rush_remote::oidc::has(&at) {
+                by_provider(&at)?
+            } else {
+                rush_remote::connect::connect(&at, &code)?
+            };
+            let _ = writeln!(stdout, "connected to {name}");
+            if left {
+                let _ = writeln!(
+                    stdout,
+                    "its Devices still list this machine's earlier sign-in: unpair it there"
+                );
+            }
+            return Ok(());
+        }
         ("add", 4) => {
-            let (name, u, tok) = (&args[1], args[2].trim_end_matches('/'), &args[3]);
-            if !u.starts_with("https://") && !u.starts_with("http://") {
-                return Err("the URL starts https:// (or http:// over a tailnet)".into());
+            let (name, u, mut tok) = (&args[1], args[2].trim_end_matches('/'), args[3].clone());
+            if tok == "-" {
+                tok.clear();
+                std::io::stdin()
+                    .read_line(&mut tok)
+                    .map_err(|e| e.to_string())?;
+                tok = tok.trim().to_string();
+            }
+            if let Some(why) = rush_remote::client::unsafe_url(u) {
+                return Err(why);
             }
             if name.is_empty() || name.contains(['/', ' ']) {
                 return Err("a machine's name has no spaces or slashes".into());
             }
-            cfg.peers.retain(|p| &p.name != name);
-            cfg.peers.push(Peer {
+            let mut p = Peer {
                 name: name.clone(),
                 url: u.into(),
-                token: tok.clone(),
-            });
-            return save_config(&cfg);
+                token: tok,
+                ..Peer::default()
+            };
+            p.keep()?;
+            let mut was = Vec::new();
+            rush_remote::config::update_config(|c| {
+                was.extend(c.peers.extract_if(.., |p| &p.name == name));
+                c.peers.push(p);
+            })?;
+            for p in was {
+                p.forget();
+            }
+            return Ok(());
         }
+        ("oidc", _) => return oidc_cmd(&cfg, &args[1..], stdout),
         ("attach", 2) => {
             let Some(p) = cfg.peer(&args[1]) else {
                 return Err(format!(
@@ -220,12 +264,118 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
             return rush_remote::attach::attach(&ctx, &p, &log);
         }
         ("remove", 2) => {
-            cfg.peers.retain(|p| p.name != args[1]);
-            return save_config(&cfg);
+            if let Some(l) = rush_remote::connect::disconnect(&args[1])? {
+                let _ = writeln!(stdout, "{l}");
+            }
+            return Ok(());
         }
         _ => {}
     }
     let _ = write!(stdout, "{REMOTE_USAGE}");
+    Ok(())
+}
+
+/// Signs in at url with your own provider, in your browser on this machine.
+fn by_provider(url: &str) -> Result<(String, bool), String> {
+    let Some(asked) = rush_remote::oidc::start(url)? else {
+        return Err("it needs the code Pair a device shows there".into());
+    };
+    eprintln!("sign in in a browser on this machine:\n{}", asked.page);
+    if cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open").arg(&asked.page).status();
+    }
+    let got = asked.wait(&Ctx::new())?;
+    rush_remote::connect::connect_signed(url, got)
+}
+
+/// rush remote oidc: this machine's sign-in provider, and who it lets in.
+fn oidc_cmd(
+    cfg: &rush_remote::Config,
+    args: &[String],
+    stdout: &mut dyn Write,
+) -> Result<(), String> {
+    use rush_remote::config::update_config;
+    use rush_remote::oidc::{Oidc, try_provider};
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let none = "no provider is set: rush remote oidc ISSUER CLIENT_ID";
+    let now = match args[..] {
+        [] => cfg.oidc.clone(),
+        ["off"] => {
+            update_config(|c| c.oidc = None)?;
+            let _ = writeln!(
+                stdout,
+                "off: devices that signed in with it stay until you unpair them"
+            );
+            return Ok(());
+        }
+        ["allow" | "deny", who] => {
+            // Made to remote.json as it is then: another's change stays.
+            let (mut now, mut was) = (None, false);
+            update_config(|c| {
+                if let Some(o) = &mut c.oidc {
+                    was = o.deny(who);
+                    if args[0] == "allow" {
+                        o.allow.push(who.into());
+                    }
+                }
+                now.clone_from(&c.oidc);
+            })?;
+            if now.is_none() {
+                return Err(none.into());
+            }
+            if args[0] == "deny" {
+                if !was {
+                    return Err(format!("{who} isn't on the list"));
+                }
+                let _ = writeln!(
+                    stdout,
+                    "their devices stay until you unpair them: Settings › Remote › Devices"
+                );
+            }
+            now
+        }
+        [issuer, client] if issuer.contains("://") => {
+            let at = rush_remote::expose::reached_at(cfg);
+            if rush_remote::client::unsafe_url(&at).is_some() {
+                return Err("no other machine can reach this one's rush over https yet: Settings › Remote sets that up, or \"origin\" in remote.json".into());
+            }
+            try_provider(issuer)?;
+            let mut now = Oidc {
+                issuer: issuer.into(),
+                client_id: client.into(),
+                at,
+                allow: Vec::new(),
+            };
+            update_config(|c| {
+                // Another provider's names aren't this one's.
+                if let Some(o) = c.oidc.take().filter(|o| o.issuer == issuer) {
+                    now.allow = o.allow;
+                }
+                c.oidc = Some(now.clone());
+            })?;
+            Some(now)
+        }
+        _ => {
+            let _ = write!(stdout, "{REMOTE_USAGE}");
+            return Ok(());
+        }
+    };
+    let Some(o) = now else {
+        let _ = writeln!(stdout, "{none}");
+        return Ok(());
+    };
+    let _ = writeln!(
+        stdout,
+        "provider  {}\nclient    {}, a public one with PKCE and no secret\ncallback  {}, to add there\nlets in   {}",
+        o.issuer,
+        o.client_id,
+        o.callback(),
+        if o.allow.is_empty() {
+            "nobody yet: rush remote oidc allow YOUR@EMAIL".into()
+        } else {
+            o.allow.join(", ")
+        }
+    );
     Ok(())
 }
 
@@ -248,7 +398,7 @@ pub fn session_on(
             if as_json {
                 let _ = writeln!(stdout, "{}", json!({ "error": e }));
             } else {
-                let _ = writeln!(stderr, "rush: {e}");
+                let _ = writeln!(stderr, "rush: {}", rush_core::text::tame(&e));
             }
             1
         }
@@ -260,7 +410,8 @@ fn show(s: &Session, as_json: bool, stdout: &mut dyn Write) {
     if as_json {
         let _ = writeln!(stdout, "{}", serde_json::to_string(s).unwrap_or_default());
     } else {
-        let _ = writeln!(stdout, "{}  {:<8} {}", s.info.id, s.info.state, s.info.name);
+        let l = format!("{}  {:<8} {}", s.info.id, s.info.state, s.info.name);
+        let _ = writeln!(stdout, "{}", rush_core::text::tame(&l));
     }
 }
 
@@ -280,23 +431,20 @@ fn remote_session(
     let rest = &args[1..];
     let as_json = rest.iter().any(|a| a == "--json" || a == "--json=true");
     let call = |method: &str, path: &str, body: Option<Value>| -> Result<Vec<u8>, String> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent: ureq::Agent = rush_remote::client::agent_for(&p)?.build().into();
         let url = format!("{}{path}", p.url);
-        let auth = format!("Bearer {}", p.token);
+        let (by, auth) = p.sign()?;
         let res = if method == "POST" {
             let b = serde_json::to_vec(&body.unwrap_or(Value::Null)).unwrap_or_default();
             agent
                 .post(&url)
-                .header("Authorization", &auth)
+                .header(by, &auth)
                 .header("Content-Type", "application/json")
                 .send(&b[..])
         } else {
             agent
                 .get(&url)
-                .header("Authorization", &auth)
+                .header(by, &auth)
                 .header("Content-Type", "application/json")
                 .call()
         };
@@ -450,13 +598,11 @@ fn remote_session(
 /// Prints a remote session's events as they come: each as a JSON line
 /// with --json, else what's said.
 fn remote_watch(p: &Peer, id: &str, as_json: bool, stdout: &mut dyn Write) -> Result<(), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent: ureq::Agent = rush_remote::client::agent_for(p)?.build().into();
+    let (by, auth) = p.sign()?;
     let res = agent
         .get(&format!("{}/api/sessions/{id}/events", p.url))
-        .header("Authorization", &format!("Bearer {}", p.token))
+        .header(by, &auth)
         .call()
         .map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
@@ -556,14 +702,13 @@ mod tests {
     #[test]
     fn remote_list_add_remove() {
         let mut out = Vec::new();
-        remote_cmd(&s(&["add", "box", "http://box:7878/", "tok"]), &mut out).unwrap();
+        remote_cmd(&s(&["add", "box", "https://box:7878/", "tok"]), &mut out).unwrap();
         remote_cmd(&s(&["list"]), &mut out).unwrap();
-        assert_eq!(String::from_utf8_lossy(&out), "box  http://box:7878\n");
+        assert_eq!(String::from_utf8_lossy(&out), "box  https://box:7878\n");
         assert!(remote_cmd(&s(&["add", "b x", "http://x", "t"]), &mut out).is_err());
-        assert_eq!(
-            remote_cmd(&s(&["add", "x", "ftp://x", "t"]), &mut out).unwrap_err(),
-            "the URL starts https:// (or http:// over a tailnet)"
-        );
+        for url in ["ftp://x", "http://box:7878"] {
+            assert!(remote_cmd(&s(&["add", "x", url, "t"]), &mut out).is_err());
+        }
         remote_cmd(&s(&["remove", "box"]), &mut out).unwrap();
         out.clear();
         remote_cmd(&s(&["list"]), &mut out).unwrap();
