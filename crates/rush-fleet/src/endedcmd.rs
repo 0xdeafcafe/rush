@@ -1,128 +1,114 @@
-//! The command lines of processes rush ends on its own, as its log keeps
-//! them: short, and without the secrets their arguments may hold. The
-//! process is gone once it's ended, so this is all that names it.
-//! Rust-only.
+//! What rush's log says of the processes it ends on its own: enough to name
+//! the job and whose it was, once it's gone. An argument may hold a token
+//! or a key in any shape, so no argument's value is ever kept: only the
+//! program, an interpreter's script (a file that exists), the names of the
+//! options and the folder the job works in. Rust-only.
+
+use std::path::Path;
 
 use rush_sys::proc::{self, Pid};
+use serde_json::{Value, json};
 
-use crate::machine::shell_cmd;
-
-/// How much of each command line is kept, in characters.
+/// How much of each line is kept, in characters.
 const LONG: usize = 200;
 /// How many processes of a tree are named.
 const MOST: usize = 20;
+/// The longest an option's name may be.
+const OPTION: usize = 40;
 
-const OUT: &str = "[left out]";
+const SHELLS: [&str; 6] = ["bash", "sh", "zsh", "dash", "ksh", "fish"];
+/// The others that run a script, by name without a version.
+const INTERPRETERS: [&str; 9] = [
+    "python",
+    "node",
+    "deno",
+    "bun",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "osascript",
+];
 
-/// Each process of root's tree, root first, as "pid command line": read
-/// before it's ended.
-pub fn tree_cmds(root: Pid) -> Vec<String> {
+/// The job at root, for the log: its folder, and a line for each of its
+/// processes, root first. Read before it's ended.
+pub fn job(root: Pid) -> Value {
     let pids = proc::snapshot().descendants(root);
-    pids.into_iter()
+    let cmds: Vec<String> = pids
+        .into_iter()
         .rev() // the deepest come first
         .take(MOST)
-        .map(|pid| format!("{pid} {}", safe_args(&proc::args(pid))))
-        .collect()
+        .map(|pid| format!("{pid} {}", line_of(pid)))
+        .collect();
+    json!({"pid": root, "cwd": proc::cwd(root), "cmds": cmds})
 }
 
-/// A command line on one line, for the log.
-pub fn safe_cmd(cmd: &str) -> String {
-    safe_args(&[cmd.to_string()])
+/// What process pid runs, without its arguments' values.
+pub fn line_of(pid: Pid) -> String {
+    // As the kernel has it: a process may write anything over its own
+    // first argument.
+    let program = rush_sys::selfexe::of_pid(pid.into())
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| proc::comm(pid))
+        .unwrap_or_default();
+    let cwd = proc::cwd(pid).unwrap_or_default();
+    let args = proc::args(pid);
+    line(&program, args.get(1..).unwrap_or_default(), |a| {
+        cwd.join(a).is_file()
+    })
 }
 
-/// args joined, without what follows a name that says it's a secret, a
-/// password in an address, or a long run of letters and digits as keys
-/// are, cut to LONG.
-fn safe_args(args: &[String]) -> String {
-    let mut words: Vec<String> = Vec::new();
-    let mut skip_next = false;
+/// program with the names of the options in args, and its script when it's
+/// an interpreter: the first argument that's a file.
+fn line(program: &str, args: &[String], is_file: impl Fn(&str) -> bool) -> String {
+    let name = Path::new(program).file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let shell = SHELLS.contains(&name);
+    let mut script = !shell && !INTERPRETERS.contains(&name); // none to look for
+    let mut out = program.to_string();
     for a in args {
-        if std::mem::take(&mut skip_next) && !a.starts_with('-') {
-            words.push(OUT.into());
+        if a == "--" && script {
+            break; // no options after it
+        }
+        if !a.starts_with('-') {
+            if !script && is_file(a) {
+                script = true;
+                out += &format!(" {a}");
+            }
             continue;
         }
-        let a = shell_cmd(a);
-        let all: Vec<&str> = a.split_whitespace().collect();
-        // In a script, a secret may be several words: what follows its
-        // name is left out up to the next option.
-        let mut skipping = false;
-        for (i, w) in all.iter().enumerate() {
-            if skipping && !w.starts_with('-') {
-                continue;
-            }
-            skipping = false;
-            let (w, follows) = safe_word(w, all.get(i + 1).copied());
-            words.push(w);
-            if follows {
-                words.push(OUT.into());
-                skipping = true;
-            }
+        let Some(o) = option(a) else { continue };
+        let code = match o.as_str() {
+            "-c" => true,
+            "-e" | "-E" | "-p" | "--eval" | "--print" => !shell,
+            // A shell's may be one of several letters: -lc.
+            _ => shell && !a.starts_with("--") && a.len() < 8 && a.contains('c'),
+        };
+        if !script && code {
+            let o = if shell { "-c" } else { &o };
+            return format!("{program} {o} [script left out]");
         }
-        if skipping && all.len() == 1 {
-            words.pop();
-            skip_next = true;
-        }
+        out += &format!(" {o}");
     }
-    let line = words.join(" ");
-    match line.char_indices().nth(LONG) {
-        Some((i, _)) => format!("{}…", &line[..i]),
-        None => line,
+    match out.char_indices().nth(LONG) {
+        Some((i, _)) => format!("{}…", &out[..i]),
+        None => out,
     }
 }
 
-/// w without its secret, and whether the words after it are one.
-fn safe_word(w: &str, next: Option<&str>) -> (String, bool) {
-    // NAME=secret, --name=secret, "name":"secret", ?name=secret
-    let mut from = 0;
-    for (i, c) in w.char_indices() {
-        if c == '=' || c == ':' {
-            let name = w[from..i].trim_matches(|c: char| !c.is_ascii_alphanumeric());
-            if secret_name(name) {
-                let rest = w[i + 1..].trim_matches(['"', '\'']);
-                // A quote that opens here and closes further on, or
-                // nothing yet: the words after are the secret's too.
-                let opens = w[i + 1..].starts_with(['"', '\''])
-                    && w[i + 1..].matches(['"', '\'']).count() == 1;
-                if rest.is_empty() {
-                    return (w[..=i].to_string(), next.is_some());
-                }
-                return (format!("{}{OUT}", &w[..=i]), opens);
-            }
-        }
-        if !(c.is_ascii_alphanumeric() || "_-\"'".contains(c)) {
-            from = i + c.len_utf8();
-        }
-    }
-    let bare = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    let scheme = ["bearer", "basic"].contains(&bare.to_lowercase().as_str());
-    if scheme || w.starts_with('-') && secret_name(bare) {
-        return (w.to_string(), true);
-    }
-    // https://user:password@host
-    if let Some((scheme, rest)) = w.split_once("://")
-        && let Some((_, host)) = rest.split_once('@')
-    {
-        return (format!("{scheme}://{OUT}@{host}"), false);
-    }
-    let key = |s: &str| {
-        s.len() >= 20
-            && s.bytes().any(|b| b.is_ascii_digit())
-            && s.bytes().any(|b| b.is_ascii_alphabetic())
+/// The name of option a without its value; None when it isn't like one. Of
+/// a short one only the letter is sure to be its name: -pVALUE.
+fn option(a: &str) -> Option<String> {
+    let Some(long) = a.strip_prefix("--") else {
+        let c = a[1..].chars().next().filter(char::is_ascii_alphabetic)?;
+        return Some(format!("-{c}"));
     };
-    if w.split(|c: char| !c.is_ascii_alphanumeric()).any(key) {
-        return (OUT.into(), false);
-    }
-    (w.to_string(), false)
-}
-
-/// Whether an option or variable named so holds a secret.
-fn secret_name(name: &str) -> bool {
-    let n = name.to_lowercase();
-    ["secret", "token", "passw", "credential", "apikey", "cookie"]
-        .iter()
-        .any(|s| n.contains(s))
-        || n.split(['-', '_'])
-            .any(|s| ["key", "auth", "authorization", "pass", "pwd", "pw", "jwt"].contains(&s))
+    let name = long.split('=').next().unwrap_or_default();
+    let like_one = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.len() <= OPTION
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    like_one.then(|| format!("--{name}"))
 }
 
 #[cfg(test)]
@@ -130,81 +116,122 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_the_job_and_leaves_secrets_out() {
-        const X: &str = "[left out]";
-        // An argument list, and what the log keeps of it: S stands for a
-        // secret, which is never in it.
-        let cases: [(&[&str], String); 16] = [
-            (
-                &["bash", "/w/.claude/tmp/genloop.sh", "--rounds", "3"],
-                "bash /w/.claude/tmp/genloop.sh --rounds 3".into(),
-            ),
-            (
-                &["x", "--token", "S S", "run"],
-                format!("x --token {X} run"),
-            ),
-            (&["x", "--api-key=S", "run"], format!("x --api-key={X} run")),
-            (&["x", "--token"], "x --token".into()),
-            (
-                &["env", "OPENAI_API_KEY=S", "node", "a.js"],
-                format!("env OPENAI_API_KEY={X} node a.js"),
-            ),
-            (
-                &["bash", "-c", "PGPASSWORD='S S' psql -h db"],
-                format!("bash -c PGPASSWORD={X} {X} -h db"),
-            ),
-            (
-                &["curl", "-H", "Authorization: Bearer S", "https://a.test/x"],
-                format!("curl -H Authorization: {X} https://a.test/x"),
-            ),
-            (
-                &["bash", "-c", "curl -H 'X-Auth: S' -s https://a.test"],
-                format!("bash -c curl -H 'X-Auth: {X} -s https://a.test"),
-            ),
-            (
-                &["psql", "postgres://me:S@db/x"],
-                format!("psql postgres://{X}@db/x"),
-            ),
-            (
-                &["curl", "https://a.test/?token=S"],
-                format!("curl https://a.test/?token={X}"),
-            ),
-            (&["x", "{\"apiKey\":\"S\"}"], format!("x {{\"apiKey\":{X}")),
-            (&["x", "sk-S5678901234567890abc"], format!("x {X}")),
-            (
-                &["x", "--resume", "8c76706f-1c00-4aed-9c6d-7509f3033943"],
-                "x --resume 8c76706f-1c00-4aed-9c6d-7509f3033943".into(),
-            ),
-            (
-                &["bash", "-c", "source /s && eval 'pnpm dev' < /dev/null"],
-                "bash -c pnpm dev".into(),
-            ),
-            (&["a\nb\tc"], "a b c".into()),
-            (&[], String::new()),
+    fn no_arguments_value_is_kept() {
+        // A secret in each shape, in every place an argument has.
+        let shapes = [
+            "hunter2",
+            "sk-ant-oat01-Zq9_x",
+            "Zq9 with spaces",
+            "/Zq9/like+a/path==",
+            "Zq9=Zq9:Zq9",
+            "-----BEGIN Zq9",
+            "ключ",
+            "'Zq9'\n\"Zq9",
         ];
-        for (args, want) in cases {
-            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            let got = safe_args(&args);
-            assert_eq!(got, want, "{args:?}");
-            let kept = got.replace("X-Auth", "").replace("PGPASSWORD", "");
-            assert!(!kept.contains('S'), "a secret in {got}");
+        // The program, its arguments with S for the secret, and the line.
+        let cases: [(&str, &[&str], &str); 24] = [
+            ("/bin/x", &["S"], "/bin/x"),
+            ("/bin/x", &["--token", "S", "run"], "/bin/x --token"),
+            ("/bin/x", &["--token=S"], "/bin/x --token"),
+            ("/bin/x", &["-t", "S"], "/bin/x -t"),
+            ("/bin/x", &["-pS"], "/bin/x -p"),
+            ("/bin/x", &["-p=S"], "/bin/x -p"),
+            ("/bin/x", &["--S=1", "--a_b=S", "--S/"], "/bin/x"),
+            ("/bin/x", &["--", "--S", "-S"], "/bin/x"),
+            ("/bin/x", &["https://me:S@a.test/?k=S#S"], "/bin/x"),
+            ("/bin/x", &["-H", "Authorization: Bearer S"], "/bin/x -H"),
+            ("/bin/x", &["{\"apiKey\":\"S\"}"], "/bin/x"),
+            (
+                "/usr/bin/env",
+                &["KEY=S", "node", "/w/a.js"],
+                "/usr/bin/env",
+            ),
+            ("/bin/x", &["KEY=S", "S=S"], "/bin/x"),
+            ("/bin/x", &["/w/a.sh"], "/bin/x"),
+            (
+                "/bin/bash",
+                &["/w/a.sh", "--rounds", "3", "--token", "S", "S"],
+                "/bin/bash /w/a.sh --rounds --token",
+            ),
+            (
+                "/bin/bash",
+                &["S", "KEY=S", "/w/a.sh", "/w/b.sh"],
+                "/bin/bash /w/a.sh",
+            ),
+            (
+                "/bin/sh",
+                &["-c", "KEY=S curl -H 'X: S' S", "/w/a.sh", "S"],
+                "/bin/sh -c [script left out]",
+            ),
+            ("/bin/zsh", &["-lc", "S"], "/bin/zsh -c [script left out]"),
+            (
+                "/usr/bin/python3.11",
+                &["-u", "-cS"],
+                "/usr/bin/python3.11 -c [script left out]",
+            ),
+            (
+                "/usr/bin/node",
+                &["--import", "S", "-e", "S"],
+                "/usr/bin/node -e [script left out]",
+            ),
+            (
+                "/usr/bin/node",
+                &["--eval=S"],
+                "/usr/bin/node --eval [script left out]",
+            ),
+            (
+                "/usr/bin/node",
+                &["--import", "S", "/w/a.js", "-e", "S"],
+                "/usr/bin/node --import /w/a.js -e",
+            ),
+            ("/usr/bin/deno", &["eval", "S"], "/usr/bin/deno"),
+            ("", &["S"], ""),
+        ];
+        for s in shapes {
+            for (program, args, want) in cases {
+                // An option's name is all that's kept of one, so a secret
+                // that could be a name is only tried elsewhere.
+                let named = option(&format!("--{s}")).is_some();
+                if named && args.iter().any(|a| a.starts_with("--S=")) {
+                    continue;
+                }
+                let args: Vec<String> = args.iter().map(|a| a.replace('S', s)).collect();
+                let got = line(program, &args, |a| a.starts_with("/w/"));
+                assert_eq!(got, want, "{args:?}");
+                for part in ["hunter2", "Zq9", "BEGIN", "ключ"] {
+                    assert!(!got.contains(part), "{part} in {got}");
+                }
+            }
         }
-        let long = safe_cmd(&"é ".repeat(300));
-        assert_eq!(long.chars().count(), LONG + 1, "{long}");
     }
 
     #[test]
-    fn a_tree_by_pid_and_command() {
-        let mut c = std::process::Command::new("sleep")
-            .arg("61")
+    fn long_lines_and_names_are_cut() {
+        let many = vec!["--rounds".to_string(); 100];
+        assert_eq!(line("x", &many, |_| false).chars().count(), LONG + 1);
+        let name = |n| format!("--{}", "a".repeat(n));
+        assert_eq!(option(&name(OPTION)), Some(name(OPTION)));
+        assert_eq!(option(&name(OPTION + 1)), None);
+        assert_eq!(option("-"), None);
+    }
+
+    #[test]
+    fn a_job_says_where_it_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        std::fs::write(dir.join("job.sh"), "read x; exit").unwrap();
+        let mut c = std::process::Command::new("bash")
+            .args(["job.sh", "--token", "hunter2"])
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let pid = c.id() as Pid;
-        let got = tree_cmds(pid);
-        c.kill().unwrap();
+        let got = job(c.id() as Pid);
+        drop(c.stdin.take());
         c.wait().unwrap();
-        // Just started, it may still show as this test's program.
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with(&format!("{pid} ")), "{got:?}");
+        assert_eq!(got["cwd"], json!(dir));
+        let cmd = got["cmds"][0].as_str().unwrap();
+        assert!(cmd.starts_with(&format!("{} ", c.id())), "{got}");
+        assert!(cmd.ends_with("bash job.sh --token"), "{got}");
     }
 }

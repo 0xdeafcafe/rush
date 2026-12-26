@@ -2271,8 +2271,10 @@ conversation, session_core's `bare.rs`, `RUSH_RENDER_BARE=1` for
 so `leads()` is neither. What only the rush that leads does:
 
 - ends what agents left running and orphans past their grace, with each
-  process's command line in the log (`orphans-ended`, `leftover-ended`:
-  200 characters, secrets left out by rush-fleet's `endedcmd.rs`)
+  job in the log (`orphans-ended`, `leftover-ended`): its folder and, for
+  each process, the program, an interpreter's script and the names of the
+  options. No argument's value is kept, as any may be a token or a key
+  (rush-fleet's `endedcmd.rs`)
   (`projects_machine/tidy.rs` `to_end`, `due_orphans`; cleanup.go:79,
   snapload.go:84 reap);
 - watches disk and memory and offers the cleanup agent, which tidies
