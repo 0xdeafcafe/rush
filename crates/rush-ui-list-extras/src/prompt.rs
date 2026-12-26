@@ -435,6 +435,13 @@ pub fn edge_hits(m: &mut Model) -> (usize, Vec<(usize, usize, EdgeAct)>) {
     (st.y, st.hits.clone())
 }
 
+/// Whether the pointer is on a part of the box's edges a click takes.
+pub fn lit(m: &Model) -> bool {
+    m.kept
+        .peek::<PromptState>()
+        .is_some_and(|s| s.lit.is_some())
+}
+
 /// A click on a part of the box's top edge.
 fn edge_click(m: &mut Model, act: EdgeAct) -> Out {
     match act {

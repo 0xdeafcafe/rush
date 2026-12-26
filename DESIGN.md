@@ -295,6 +295,12 @@ Claude, fleet, the other adapters) builds on these.
   it has menus of its own for the links it shows, so a right click on
   one comes to rush there too, as in every other terminal, and the menu
   that opens is rush's everywhere (Rust-only).
+- What a click takes besides rows and tabs (a key in the bottom row with
+  its words, a column's name, `[ ]`, "N more lines", a Getting started
+  step, the picked agent's preview) is found on the frame as drawn
+  (`frame/taps.rs`). What lights under the pointer comes from the same
+  list, so the two can't differ; a test clicks across the whole Agents
+  screen to hold that.
 - **Widths** (Rust-only). Text is laid out a grapheme at a time, at
   the cells the canvas draws it in: `rush_core::text::grapheme_width`
   and `graphemes` are the one measure, used by rush-draw's canvas, the
