@@ -240,9 +240,8 @@ impl Model {
             } else if text.starts_with(" # ") {
                 keys_in(l, y, &mut rows);
             } else if !beside
-                && ["  ╭", "  │", "  ├", "  ╰"]
-                    .iter()
-                    .any(|p| text.starts_with(p))
+                && (self.card_at.0..self.card_at.1).contains(&y)
+                && self.focused().is_some()
             {
                 whole(y, Tap::Open);
             }

@@ -10,15 +10,15 @@
 ▌      checkout · main
 ▌        ╰ asks: Round half up, or half to even?
 
-  ↓ 14 more lines
-  ╭─ waiting on you ─────────────────────────────────────────────────────────╮
-  │  asks: Round half up, or half to even?                                   │
-  │                                                                          │
-  │                                                                          │
-  ├──────────────────────────────────────────────────────────────────────────┤
-  │  spent $0.19   │   out 0  cache 0   │   checkout · main                  │
-  ╰──────────────────────────────────────────────────────────────────────────╯
+┃ Working  2 · $5.72
+┃ ├─ ✳ add Apple Pay to checkout ✻ ↳1                874M   140k   $2.62    21m
+  ↓ 12 more lines
+
+  waiting on you
+    asks: Round half up, or half to even?
+
+
 ╭─ new agent in checkout ────────  ✻ Anthropic (Claude Code) · default model  ─╮
 │ ❯ describe a task                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  enter open  ·  ctrl+o reply  ·  ctrl+n 1 needs you  ·  f1 more
+  enter open  ·  ctrl+n 1 needs you  ·  ctrl+k go anywhere  ·  f1 more

@@ -592,19 +592,13 @@ pub fn hint(m: &Model, w: usize) -> Option<Line> {
         // What left the box lately, and the key that brings it back
         // first, as under a Session's box (Rust-only).
         pairs.extend(brought_back(m));
-        if let Some(i) = a {
+        if a.is_some() {
             pairs.push(p("enter", "open"));
-            if !m.agents[i].rush {
-                pairs.push(p("ctrl+o", "reply"));
-            }
         }
         if needs > 0 {
             pairs.push(p("ctrl+n", &needs_label(needs)));
         }
         pairs.push(p("ctrl+k", "go anywhere"));
-        if a.is_some() {
-            pairs.push(p("ctrl+r", "rename"));
-        }
         if let Some(i) = a {
             let ag = &m.agents[i];
             if ag.halted() || ag.your_turn(m.now) {
@@ -621,11 +615,9 @@ pub fn hint(m: &Model, w: usize) -> Option<Line> {
             pairs.retain(|(k, _)| k != "ctrl+k");
             pairs.insert(0, p("esc · ctrl+6", "hide Agents"));
         }
-        // With one side on screen, how to have both is kept in view.
-        if let Some(v) = super::split::hint(m) {
-            let at = pairs.len().min(1);
-            pairs.insert(at, v);
-        }
+        // Only what this agent wants, and the ways to everything else:
+        // replying, renaming and the split are in f1's guide (Go's row
+        // had them too, view.go:2830).
         // f1, as under a Session's box: it opens the keys from anywhere,
         // ? only with nothing typed (Not Go's "? more").
         pairs.push(p("f1", "more"));

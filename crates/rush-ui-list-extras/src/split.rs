@@ -64,23 +64,6 @@ pub fn leave_chat(m: &mut Model) {
     end_preview(m);
 }
 
-/// The key back to the split, for the row of keys, while one side has
-/// the screen and there's room for both (splitHint).
-pub fn hint(m: &Model) -> Option<(String, String)> {
-    if m.ext.calls.hosted_id()(m).is_some() || !can_split(sw(m)) {
-        return None;
-    }
-    let (l, p) = widths(m);
-    if l > 0 && p > 0 {
-        return None;
-    }
-    let back = if l == 0 { "shift+→" } else { "shift+←" };
-    Some((
-        format!("{back} · #view split"),
-        "back to side by side".into(),
-    ))
-}
-
 /// Keeps the layout: in the list's config at once, on disk in order with
 /// every other change, or with the width when a drag did it
 /// (Config.SetView, SaveConfig). Agents alone keeps how a Session
