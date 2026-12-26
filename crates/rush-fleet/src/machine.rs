@@ -519,6 +519,7 @@ impl Leftover {
         {
             return;
         }
+        let job = crate::endedcmd::job(self.pid);
         let pids = tab.descendants(self.pid);
         let starts: HashMap<Pid, SystemTime> = pids
             .iter()
@@ -542,7 +543,7 @@ impl Leftover {
         }
         rush_sys::events::log(
             "leftover-ended",
-            json!({"pid": self.pid, "cmd": crate::endedcmd::safe_cmd(&self.cmd), "agent": self.agent, "procs": pids.len(),
+            json!({"pid": self.pid, "jobs": [job], "agent": self.agent, "procs": pids.len(),
                 "killed": killed, "why": "its agent exited and left it running"}),
         );
     }

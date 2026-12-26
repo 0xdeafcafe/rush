@@ -9,7 +9,7 @@
 
 use rush_core::text::Line;
 use rush_fleet::Role;
-use rush_fleet::endedcmd::tree_cmds;
+use rush_fleet::endedcmd;
 
 use super::data::*;
 use super::rows::*;
@@ -626,7 +626,7 @@ pub fn end_orphans(m: &mut Model, rows: Vec<ProcRow>, why: &'static str) -> Out 
         move || {
             let (mut n, mut freed, mut errs) = (0, 0u64, Vec::new());
             // Read while they're there to ask.
-            let cmds: Vec<String> = rows.iter().flat_map(|r| tree_cmds(r.pid)).collect();
+            let jobs: Vec<_> = rows.iter().map(|r| endedcmd::job(r.pid)).collect();
             for r in &rows {
                 match rush_sys::actions::end_tree(r.pid, r.start, std::time::Duration::from_secs(3))
                 {
@@ -641,7 +641,7 @@ pub fn end_orphans(m: &mut Model, rows: Vec<ProcRow>, why: &'static str) -> Out 
                 "orphans-ended",
                 serde_json::json!({
                     "pids": rows.iter().map(|r| r.pid).collect::<Vec<_>>(),
-                    "cmds": cmds, "ended": n, "freed": freed, "why": why, "err": errs.join("; "),
+                    "jobs": jobs, "ended": n, "freed": freed, "why": why, "err": errs.join("; "),
                 }),
             );
             if n == 0 && !errs.is_empty() {
