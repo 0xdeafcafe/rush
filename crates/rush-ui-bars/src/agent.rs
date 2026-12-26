@@ -1186,3 +1186,10 @@ pub fn mouse(m: &mut Model, e: &crate::frame::Mouse) -> Out {
         _ => Out::Pass,
     }
 }
+
+/// Whether the pointer is on a part of a Session's header a click takes.
+pub fn lit(m: &Model) -> bool {
+    m.kept.peek::<State>().is_some_and(|s| {
+        !s.hover_mode.is_empty() || !s.hover_label.is_empty() || s.hover_seg.is_some()
+    })
+}

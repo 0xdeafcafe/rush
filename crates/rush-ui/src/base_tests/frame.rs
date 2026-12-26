@@ -289,6 +289,29 @@ fn page_tabs_look_alike_and_click() {
     assert_eq!(m.page_tabs().map(|t| t.cur), Some(2), "Config picked");
 }
 
+/// Up off the list into the header, the row it was on is let go, even over
+/// a part of the header that lights nothing.
+#[test]
+fn a_row_is_let_go_in_the_header() {
+    let mut m = model(120, 40);
+    screen(&mut m);
+    let up = Mouse {
+        kind: MouseKind::Moved,
+        x: 0,
+        y: 0,
+        mods: KeyMods::NONE,
+    };
+    assert_eq!(
+        m.mouse_event(&up),
+        Out::Idle,
+        "nothing lit, nothing to draw"
+    );
+    m.hover = "a".into();
+    assert_eq!(m.mouse_event(&up), Out::Draw);
+    assert_eq!(m.mouse_event(&up), Out::Idle);
+    assert!(m.hover.is_empty());
+}
+
 /// Without clanker the header is its three rows, the pages the third;
 /// on a small screen the pages are under the places, lined up with them,
 /// trimmed with ‹ › when they don't fit.
@@ -1275,4 +1298,84 @@ fn an_edges_labels_are_where_they_are_drawn() {
         x += s.width();
     }
     assert_eq!(row.plain(), b(80).lines()[0].plain());
+}
+
+/// Every place that lights under the pointer does something when clicked,
+/// and every place that does lights: the whole Agents screen, clicked.
+#[test]
+fn what_lights_is_what_a_click_takes() {
+    use rush_core::agent::{Agent, State};
+    let make = || {
+        let mut m = model(128, 32);
+        for i in 0..14 {
+            let mut a = Agent {
+                key: format!("default/a{i}"),
+                display_name: format!("Agent number {i}"),
+                repo: "/src/checkout".into(),
+                branch: "main".into(),
+                pid: if i < 9 { 10 + i } else { 0 },
+                interactive: true,
+                ..Agent::default()
+            };
+            a.job.id = format!("a{i}");
+            a.job.state = match i {
+                0 => State::Blocked,
+                1..9 => State::Working,
+                _ => State::Done,
+            };
+            a.job.cwd = "/src/checkout".into();
+            a.job.updated_at = 1_793_190_896_789 - 60_000;
+            m.agents.push(a);
+            m.roots.push("/src/checkout".into());
+        }
+        m.rebuild();
+        m.frame();
+        m
+    };
+    let base = screen(&mut make());
+    let mut dead = 0;
+    for (y, l) in base.iter().enumerate() {
+        for x in (0..128u16).step_by(5) {
+            let mut m = make();
+            let ev = |m: &mut Model, kind| {
+                m.mouse_event(&Mouse {
+                    kind,
+                    x,
+                    y: y as u16,
+                    mods: KeyMods::NONE,
+                })
+            };
+            ev(&mut m, MouseKind::Moved);
+            let hand = crate::points(&m);
+            let sel = m.sel.clone();
+            let was = screen(&mut m);
+            ev(&mut m, MouseKind::Down(Button::Left));
+            ev(&mut m, MouseKind::Up(Button::Left));
+            let now = screen(&mut m);
+            // The machine's figures, right of the header, move by themselves.
+            let still = |f: &[String]| -> Vec<String> {
+                f.iter()
+                    .enumerate()
+                    .map(|(y, l)| l.chars().take(if y < 5 { 72 } else { 128 }).collect())
+                    .collect()
+            };
+            let did = sel != m.sel || still(&was) != still(&now);
+            dead += usize::from(!did);
+            // The tab you're on is a tab still.
+            if y < m.top_h() && hand && !did {
+                continue;
+            }
+            assert_eq!(hand, did, "column {x} of row {y}: {l}");
+        }
+    }
+    assert!(dead > 0, "a blank does nothing");
+    // What's drawn as a key is that key, words and all.
+    let foot = base.last().unwrap();
+    for (what, sort) in [("f1 more", ""), ("COST", "cost")] {
+        let mut m = make();
+        let was = m.cfg.sort_by().to_string();
+        assert_eq!(click_at(&mut m, what), Out::Draw, "{what}: {foot}");
+        assert_eq!(m.cfg.sort_by(), if sort.is_empty() { &was } else { sort });
+        assert_eq!(m.ext.calls.key_help_open()(&m), sort.is_empty(), "{what}");
+    }
 }

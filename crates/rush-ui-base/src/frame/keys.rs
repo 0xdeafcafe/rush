@@ -444,6 +444,7 @@ impl Model {
             crossed |= self.ext.calls.focus_at()(self, x);
         }
         let o = self.mouse_split(e, x, y);
+        let o = self.tapped(e, o);
         match o {
             Out::Pass | Out::Idle if crossed => Out::Draw,
             o => o,
@@ -520,7 +521,9 @@ impl Model {
             match e.kind {
                 MouseKind::Moved => {
                     let h = self.header_tab_at(x, y);
-                    if h == self.top_hover {
+                    // Up off the list: its row isn't under the pointer now.
+                    let left = !std::mem::take(&mut self.hover).is_empty();
+                    if h == self.top_hover && !left {
                         return Out::Idle;
                     }
                     self.top_hover = h;

@@ -471,3 +471,8 @@ pub fn render_select(m: &mut Model, w: u16, h: u16, want: &str, view: Option<&st
 // Every test runs in a throwaway home (rush-testenv).
 #[cfg(test)]
 rush_testenv::sandboxed!();
+
+/// Whether a click where the pointer is would do something.
+pub fn points(m: &Model) -> bool {
+    m.points() || screens::list_extras::prompt::lit(m) || screens::bars::agent::lit(m)
+}

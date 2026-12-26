@@ -40,7 +40,11 @@ fn beat_shimmers_now_and_then() {
 #[test]
 fn shimmers_on_his_second() {
     let mut m = crate::new_model("t");
-    m.clock = Some(1_790_000_000_000);
+    // Noon wherever this runs: at night he's asleep and nothing shines.
+    let noon = (0..24)
+        .map(|h| 1_790_000_000_000 + h * 3_600_000)
+        .find(|t| rush_ui_base::model::local_hour(*t) == 12);
+    (m.clock, m.now) = (noon, noon.unwrap());
     m.tick = 8;
     let md = m.mood(m.tally());
     m.tick = if md == Mood::Working { 8 } else { 25 };

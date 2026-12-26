@@ -32,6 +32,7 @@ pub mod relayout;
 pub mod scheme;
 pub mod screeninfo;
 pub mod sheet;
+pub mod taps;
 pub mod uistall;
 pub mod work;
 

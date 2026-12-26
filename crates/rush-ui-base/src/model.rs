@@ -1037,6 +1037,7 @@ impl Model {
         }
         self.overlays(&mut out);
         out.truncate(h);
+        self.find_taps(&mut out);
         self.clock_frame = inexact
             || self.sheet.is_some()
             || self.help
