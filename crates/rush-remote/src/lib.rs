@@ -12,7 +12,6 @@
 //! ring's cryptography (sshwire.rs, sshd.rs): nothing runs while no
 //! request comes.
 
-pub mod accounts;
 pub mod attach;
 pub mod client;
 pub mod config;
@@ -32,7 +31,6 @@ mod slim;
 pub mod sshd;
 pub mod sshkey;
 pub mod sshwire;
-mod term;
 pub mod watch;
 pub mod web;
 

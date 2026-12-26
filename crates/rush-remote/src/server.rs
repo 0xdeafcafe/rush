@@ -112,20 +112,12 @@ pub struct Server {
     pub reg: Registry,
     /// The pause after a bad sign-in (tests: none).
     pub bad_guess: Duration,
-    /// Keeps Claude Code's logins, to list and switch them.
-    pub logins: Option<Arc<dyn rush_state::vault::LoginKeeper>>,
-    /// Moves the sessions running to the login just switched to.
-    pub moved: Option<crate::accounts::MovedFn>,
-    /// The sign-in under way.
-    pub(crate) signing: Mutex<Option<Arc<crate::accounts::Run>>>,
     hosts: Mutex<rush_host::Lister>,
     pub(crate) pairs: PairCodes,
     pub(crate) devs: Devices,
     pub(crate) live: LiveConns,
     /// Each SSH device's rush.
     pub(crate) tuis: crate::sshd::Tuis,
-    /// Each browser's.
-    pub(crate) terms: crate::term::Terms,
 }
 
 impl Server {
@@ -138,15 +130,11 @@ impl Server {
             push: None,
             reg,
             bad_guess: Duration::from_secs(1),
-            logins: None,
-            moved: None,
-            signing: Mutex::default(),
             hosts: Mutex::default(),
             pairs: PairCodes::default(),
             devs: Devices::default(),
             live: LiveConns::default(),
             tuis: crate::sshd::Tuis::default(),
-            terms: crate::term::Terms::default(),
         }
     }
 
@@ -299,19 +287,6 @@ impl Server {
             ["api", "sessions", id, "op"] if !id.is_empty() => {
                 allow(m == "POST", "POST").unwrap_or_else(|| self.op(r, id))
             }
-            ["api", "term"] => allow(m == "POST", "POST").unwrap_or_else(|| self.term_new(r)),
-            ["api", "term", id] => {
-                allow(get || m == "POST", "GET, HEAD, POST").unwrap_or_else(|| self.term(r, id))
-            }
-            ["api", "accounts"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.accounts()),
-            ["api", "accounts", act @ ("use" | "forget" | "signin")] => allow(m == "POST", "POST")
-                .unwrap_or_else(|| match *act {
-                    "use" => self.use_account(r),
-                    "forget" => self.forget_account(r),
-                    _ => self.start_sign_in(r),
-                }),
-            ["api", "accounts", "signin", id] => allow(get || m == "POST", "GET, HEAD, POST")
-                .unwrap_or_else(|| self.sign_in_step(r, id)),
             ["api", "git"] => allow(m == "POST", "POST").unwrap_or_else(|| self.git(r)),
             ["api", "others"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.others()),
             ["api", "feed"] => match m {
@@ -1485,7 +1460,6 @@ impl Server {
         let exposed = expose(&ctx, self.config.clone(), addr.port(), log.clone(), sshd);
         let r = http::serve(&ctx, ln, self.handler());
         ctx.cancel();
-        self.end_terms();
         let _ = exposed.join();
         rush_events::log("serve-stopped", serde_json::Map::new());
         if let Err(e) = &r {
@@ -1601,7 +1575,7 @@ pub(crate) fn under(p: &Path, root: &Path) -> bool {
 }
 
 /// A session id with a session folder behind it.
-pub(crate) fn valid_id(id: &str) -> bool {
+fn valid_id(id: &str) -> bool {
     if id.is_empty() || id.contains(['/', '\\', '.']) {
         return false;
     }

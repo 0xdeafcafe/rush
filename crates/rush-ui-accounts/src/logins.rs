@@ -579,7 +579,7 @@ pub fn carry_on(m: &mut Model, root: &str) -> Out {
 
 /// Leaves the mark sessions started on their login before it read: they
 /// move to the login in use when they next start (host.MarkMoved).
-pub fn mark_moved() {
+fn mark_moved() {
     let p = rush_host::paths::moved_path();
     if let Ok(f) = std::fs::File::create(&p) {
         let _ = f.set_modified(SystemTime::now());
@@ -591,7 +591,7 @@ pub fn mark_moved() {
 pub type HostSpawn = fn(rush_host::Config) -> Result<rush_host::Config, String>;
 
 /// `rush host run` for a session, detached.
-pub fn host_spawn(c: rush_host::Config) -> Result<rush_host::Config, String> {
+fn host_spawn(c: rush_host::Config) -> Result<rush_host::Config, String> {
     rush_host::spawn(c).map_err(|e| e.to_string())
 }
 

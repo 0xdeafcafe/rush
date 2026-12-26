@@ -80,9 +80,9 @@ const itemSet = (e, x) => {
   const r = x.r, href = linkOf(r);
   if (e.getAttribute('href') !== href) e.setAttribute('href', href);
   if (e.dataset.state !== r.st) e.dataset.state = r.st;
-  if (e.dataset.g !== r.group) e.dataset.g = r.group;
   e.classList.toggle('row-run', !!x.run);
-  set(e, '.mark', r.failed && r.st !== 'blocked' && !atWork(r.st) ? '✗' : r.group === 'past' ? '·' : marks[r.st] || '·');
+  // only what's under way, or wants you, has a mark
+  set(e, '.mark', r.failed && r.st !== 'blocked' && !atWork(r.st) ? '✗' : r.st === 'blocked' || atWork(r.st) ? marks[r.st] : '');
   e.classList.toggle('row-failed', !!r.failed);
   set(e, 'b', r.name || r.id);
   set(e, '.mach', machines.length > 1 && !x.run ? r.mach : '');
@@ -92,7 +92,7 @@ const itemSet = (e, x) => {
   const bits = [], of = !x.run && project(r.cwd);
   if (r.st === 'blocked') bits.push(`<span class=text-yellow>${esc(stateWords(r.st, r.needs))}</span>`);
   if (x.under) bits.push(`for ${esc(x.under.name || x.under.id)}`); else if (of) bits.push(`<span class=proj>${esc(of)}</span>`);
-  if (r.st !== 'blocked') bits.push(atWork(r.st) ? esc(atWords(r.detail) || 'working') : r.failed ? `<span class=text-red>${esc(atWords(r.detail) || 'stopped with an error')}</span>` : esc(modelName(r.model) || agentName(r.kind)));
+  if (r.st !== 'blocked') bits.push(atWork(r.st) ? esc(r.detail || 'working') : r.failed ? `<span class=text-red>${esc(r.detail || 'stopped with an error')}</span>` : esc(modelName(r.model) || agentName(r.kind)));
   set(e, '.why', bits.join(' <span class=dot>·</span> '), true);
 };
 // how many of the rows the list shows wait on you
@@ -151,7 +151,6 @@ const troubles = () => [...lists.values()].filter(l => l.status === 'off' || l.s
 
 // the rest of the app, a press away
 const moreMenu = () => menuSheet('more', [
-  ['Accounts', 'switch what your agents run on, or sign in to another', () => go('#/accounts' + (curTab?.live ? '/' + enc(curTab.m.name) : ''))],
   ['The feed', "what your agents tell each other", () => go('#/feed')],
   ['Devices', 'the phones and browsers paired with ' + hub().name, () => go('#/devices')],
   ...('PushManager' in window ? [['Notify me here', 'when a session needs you or finishes, on any machine', subscribe]] : []),
@@ -162,15 +161,11 @@ function homeScreen() {
   listPane(sc, $('#main'), {drawn: () => set($('#sub'), '', tally(allRows(), pickedMach()), true)});
 }
 
-// the places, along the top of the list
-const places = () => `<nav class=places aria-label=Places>${[['#/', 'Agents'], ['#/accounts', 'Accounts'], ['#/feed', 'Feed'], ['#/devices', 'Devices']].map(([h, w]) => `<a href="${h}">${w}</a>`).join('')}</nav>`;
-const placed = () => { const at = ['#/accounts', '#/feed', '#/devices'].find(h => location.hash.startsWith(h)) || '#/'; $$('.places a').forEach(a => a.getAttribute('href') === at ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')); };
-
 // listPane is the list with what narrows it: a phone's home, and the side of
 // a wide screen, whatever is beside it.
 let findSoon = null;
 function listPane(sc, root, {cur, drawn = () => {}} = {}) {
-  root.innerHTML = `${places()}<div class=find role=search><input type=search class=field aria-label="Find sessions" placeholder="${touchQ.matches ? 'Find a session' : `Find a session  ${/Mac/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}`}" autocomplete=off autocapitalize=off spellcheck=false></div>
+  root.innerHTML = `<div class=find role=search><input type=search class=field aria-label="Find sessions" placeholder="${touchQ.matches ? 'Find a session' : `Find a session  ${/Mac/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}`}" autocomplete=off autocapitalize=off spellcheck=false></div>
     <nav class=machs aria-label=Machines></nav>
     <div id=trouble></div><div id=list></div><div id=blank></div><div id=oth></div>`;
   const search = $('.find input', root);
@@ -290,8 +285,8 @@ function newScreen(on) {
   bar({title: 'New session', back: true});
   const draftOf = m => kept.get('new.' + m.name, {});
   let m = machines.find(x => x.name === on) || machines.find(x => x.name === (pickedMach() || kept.get('newon', ''))) || hub();
-  $('#main').innerHTML = `<form id=mkform class=space-y-3><h1>What should it do?</h1>
-    <textarea id=pr class=field rows=4 aria-label="First message" placeholder="Describe the work"></textarea>
+  $('#main').innerHTML = `<form id=mkform class="p-3 space-y-3">
+    <label class=ask-for>What should it do?<textarea id=pr class="field min-h-32" rows=5 aria-label="First message"></textarea></label>
     <div class=opts><label class=ask-for>Folder<input id=cwd class=field list=dirs required placeholder="~/src/project" autocapitalize=off autocorrect=off autocomplete=off spellcheck=false></label><datalist id=dirs></datalist>
     ${machines.length > 1 ? `<label class=ask-for>Machine<select id=mm class=field>${machines.map(x => `<option>${esc(x.name)}</option>`).join('')}</select></label>` : ''}</div>
     <div id=recent class=machs aria-label="Recent folders"></div>
@@ -300,16 +295,12 @@ function newScreen(on) {
       <label class=ask-for>agent<select id=ag class=field></select></label>
       <input id=customAgent class="field hidden" aria-label="Agent ID" placeholder="agent id" autocapitalize=off autocomplete=off spellcheck=false>
       <div class=ask-for><span>model</span><button type=button class="field pick" id=model></button></div>
-      <div class="ask-for hidden" id=acctw><span>account</span><button type=button class="field pick" id=acct></button></div>
       <label class=ask-for id=effortw>effort<select id=effort class=field></select></label>
       <label class=ask-for id=modew>permissions<select id=mode class=field></select><small id=modenote class=text-dim></small></label></div>
     <p id=mknote class=text-dim role=status></p>
     <div class="flex justify-end"><button class="key key-on" id=mk>Start</button></div></form>`;
   const cwd = $('#cwd'), pr = $('#pr'), agent = $('#ag'), custom = $('#customAgent'), effort = $('#effort'), mode = $('#mode'), start = $('#mk'), note = $('#mknote');
-  let agents = [], v = null, model = '', rev = 0, accts = [];
-  // whose account it would run on
-  const acctOf = () => accts.find(a => a.kind === kind())?.accounts.find(a => a.current)?.name || '';
-  const readAccts = () => { const at = m; accts = []; askAccounts(at).then(l => { if (sc.live && at === m) { accts = l; sum(); } }, () => {}); };
+  let agents = [], v = null, model = '', rev = 0;
   const kind = () => agent.value === '*' ? custom.value.trim() : agent.value || agents.find(a => a.default)?.kind || '';
   const save = () => kept.set('new.' + m.name, {cwd: cwd.value, prompt: pr.value});
   const sum = () => {
@@ -317,8 +308,7 @@ function newScreen(on) {
     const name = agents.find(a => a.kind === k)?.name || agentName(k);
     const mw = model || d.model ? modelWords(v, model || d.model) : 'its own model', ef = effort.value || d.effort, mo = mode.value || d.mode;
     set($('#how'), 'b', [k ? name : 'default agent', mw].join(' · '));
-    set($('#acct'), '', acctOf() || 'Pick an account'); $('#acctw').classList.toggle('hidden', !accts.some(a => a.kind === k));
-    set($('#how'), 'small', [acctOf() ? 'on ' + acctOf() : '', ef ? ef + ' effort' : '', mo ? modeWords[mo] || mo + ' permissions' : ''].filter(Boolean).join(' · ') || 'change the agent, model or permissions');
+    set($('#how'), 'small', [ef ? ef + ' effort' : '', mo ? modeWords[mo] || mo + ' permissions' : ''].filter(Boolean).join(' · ') || 'change the agent, model or permissions');
     set($('#model'), '', model ? modelWords(v, model) : d.model ? `Default · ${modelWords(v, d.model)}` : 'Default');
     set($('#modenote'), '', (v?.modes || []).find(x => x.id === mo)?.note || '');
     $('#modenote').classList.toggle('text-red', /bypass|danger/i.test(mo || ''));
@@ -357,7 +347,6 @@ function newScreen(on) {
     fill(effort, []); fill(mode, []); $('#effortw').classList.add('hidden'); $('#modew').classList.add('hidden'); note.textContent = '';
     pr.value = was.prompt || '';
     cwd.value = was.cwd || ''; folders();
-    readAccts();
     agents = []; agent.replaceChildren(new Option('Default', ''), new Option('Another, by its id…', '*'));
     sum();
     try {
@@ -373,7 +362,6 @@ function newScreen(on) {
   $('#how').onclick = () => { const o = $('#opts').classList.toggle('hidden'); $('#how').ariaExpanded = String(!o); };
   agent.onchange = custom.onchange = pickAgent; effort.onchange = mode.onchange = sum;
   $('#model').onclick = async () => { const k = kind(); if (!k) return toast('pick an agent first'); const id = await pickModel(m, k, model); if (sc.live && id !== null) { model = id; v = offers.get(m.name + '/' + k)?.v || v; sum(); } };
-  $('#acct').onclick = () => accountSheet(m, kind(), null, readAccts);
   pr.oninput = save; cwd.oninput = () => { save(); folders(); };
   const send = async () => {
     if (start.disabled || !$('#mkform').reportValidity()) return;
@@ -407,98 +395,6 @@ const enterSends = (e, send) => {
 };
 
 // ── devices: the hub's, whichever machine's sessions you look at ──
-// ── accounts ──
-// What a machine's agents run on. accountsIn draws them in box, each a press
-// away from being the one in use; done hears which was switched to.
-const until = ms => { const h = (ms - Date.now()) / 36e5; return !ms || h <= 0 ? '' : h < 1 ? 'resets within the hour' : h < 24 ? `resets in ${Math.round(h)}h` : `resets in ${plural(Math.round(h / 24), 'day')}`; };
-const askAccounts = m => askJson(m, '/accounts').catch(e => { throw e?.words === 'Not Found' ? new Refused(`the Rush on ${m.name} is too old to switch accounts from here; update it there first`, true) : e; });
-function accountsIn(sc, box, m, {kind, done = () => {}} = {}) {
-  let busy = false;
-  const alive = () => sc.live && box.isConnected;
-  box.innerHTML = '<div role=status aria-label=Loading><div class="skeleton h-4 w-2/3 my-3"></div><div class="skeleton h-4 w-1/3 my-3"></div></div>';
-  const load = () => askAccounts(m).then(l => {
-    if (!alive()) return;
-    l = l.filter(a => !kind || a.kind === kind);
-    box.innerHTML = l.map(a => `<section class=accts><h2>${esc(a.name)}</h2>${a.accounts.map(x => {
-      const full = x.limits.find(w => w.percent >= 99.5);
-      return `<div class=acct${x.current ? ' data-on' : ''}><button class=acct-pick data-kind="${esc(a.kind)}" data-id="${esc(x.id)}" aria-pressed=${x.current}>
-        <b>${esc(x.name)}</b>${x.email && x.email !== x.name ? `<small>${esc(x.email)}</small>` : ''}<span class=acct-on>${x.current ? 'in use' : 'use'}</span>
-        ${x.problem ? `<small class=text-red>${esc(x.problem)}</small>` : full ? `<small class=text-red>${esc(full.name)} limit reached${until(full.resets) ? ', ' + until(full.resets) : ''}</small>` : ''}
-        ${x.limits.map(w => `<span class=acct-lim><small>${esc(w.name)} · ${Math.round(w.percent)}% used${until(w.resets) ? ' · ' + until(w.resets) : ''}</small><meter min=0 max=100 high=80 value=${+w.percent}></meter></span>`).join('')}</button>
-        ${x.current || kind ? '' : `<button class="key key-plain acct-x" data-forget="${esc(x.id)}" data-kind="${esc(a.kind)}" data-name="${esc(x.name)}" aria-label="Remove ${esc(x.name)}">remove</button>`}</div>`;
-    }).join('') || '<p class=text-dim>No account is saved here yet.</p>'}
-      <button class=key data-add="${esc(a.kind)}" data-name="${esc(a.name)}">${icon('plus')} Sign in to another</button></section>`).join('')
-      || `<p class=text-dim>No agent on ${esc(m.name)} has accounts to switch.</p>`;
-  }, e => { if (!alive()) return; if (e === 401) return signIn(); box.innerHTML = `<p class=text-red role=alert>${esc(e)}</p><button class=key data-reload>try again</button>`; });
-  box.onclick = async e => {
-    const b = e.target.closest('button');
-    if (!b || busy) return;
-    if (b.dataset.reload !== undefined) return load();
-    if (b.dataset.add) return signInSheet(m, b.dataset.add, b.dataset.name, load);
-    if (b.dataset.forget) {
-      if (!await confirmSheet(`remove ${b.dataset.name}`, `Rush on ${m.name} drops its saved sign-in. Sessions already on it keep going.`, 'remove', true)) return;
-      try { await tell(m, '/accounts/forget', {kind: b.dataset.kind, id: b.dataset.forget}); toast(`removed ${b.dataset.name}`); } catch (err) { failed(err); }
-      return alive() && load();
-    }
-    if (!b.dataset.id || b.ariaPressed === 'true') return;
-    busy = true; $('.acct-on', b).textContent = 'switching…';
-    try {
-      const v = await (await tell(m, '/accounts/use', {kind: b.dataset.kind, id: b.dataset.id})).json();
-      if (v.problem) toast(`On ${v.name}, but its sign-in couldn't be renewed: ${v.problem}`, 'bad');
-      else toast(`On ${v.name} now${v.waiting ? ` · ${plural(v.waiting, 'session')} at work ${v.waiting === 1 ? 'moves' : 'move'} when the turn ends` : ''}`);
-      done(v);
-    } catch (err) { failed(err); }
-    busy = false;
-    if (alive()) load();
-  };
-  load();
-}
-function accountsScreen(on) {
-  const sc = newScope(), m = machines.find(x => x.name === on) || machines.find(x => x.name === pickedMach()) || hub();
-  bar({title: 'Accounts', sub: 'on ' + esc(m.name), back: true});
-  $('#main').innerHTML = `<div class=accounts>${machines.length > 1 ? `<nav class=machs aria-label=Machines>${machines.map(x => `<button aria-pressed=${x === m} data-m="${esc(x.name)}">${esc(x.name)}</button>`).join('')}</nav>` : ''}<div id=accts></div></div>`;
-  $('#main').onclick = e => { const b = e.target.closest('[data-m]'); if (b) go('#/accounts/' + enc(b.dataset.m)); };
-  sc.on(() => { $('#main').onclick = null; });
-  accountsIn(sc, $('#accts'), m);
-}
-// The accounts over a session that needs another: again sends what failed
-// once it's on the one picked.
-function accountSheet(m, kind, again, then) {
-  const d = sheet('Switch account', `${again ? '<p class=text-sub>Pick one and your last message is sent again on it.</p>' : ''}<div class=accts-box></div>`, 'accounts');
-  accountsIn({get live() { return d.open; }}, $('.accts-box', d), m, {kind, done: () => { d.close(); (again || then)?.(); }});
-}
-// Signing in runs on the machine: its page opens here, and the code that
-// page shows goes back.
-async function signInSheet(m, kind, agent, then) {
-  const d = sheet(`Sign in to ${agent}`, '<div id=si class=space-y-3 role=status><p class=text-sub>starting…</p></div>', 'signinto');
-  const box = $('#si', d);
-  let run = null, was = '', t = 0;
-  const over = e => { clearTimeout(t); run = null; if (e === 401) { d.close(); return signIn(); } box.innerHTML = `<p class=text-red role=alert>${esc(e)}</p><div class="flex justify-end"><button class="key key-on" data-again>Start again</button></div>`; };
-  const draw = v => {
-    if (v.ended) { if (v.error) return over(v.error); run = null; d.close(); toast(`signed in to ${v.name}`); return then(); }
-    const url = /^https:\/\//.test(v.url) ? v.url : '', now = [url, v.code, v.asks].join();
-    if (now !== was) {
-      was = now;
-      box.innerHTML = !url ? `<p class=text-sub>asking ${esc(agent)} for its sign-in page…</p>` : `${v.code ? `<p>Type this code there:</p><p class=onecode>${esc(v.code)}</p>` : ''}
-        <p><a class="key key-on" href="${esc(url)}" target=_blank rel=noopener>Open the sign-in page</a></p>
-        ${v.code ? '<p class=text-dim>This closes by itself once you have.</p>' : '<form class=space-y-2><label class=ask-for>Then paste the code it gives you<input class=field name=code autocomplete=off autocapitalize=off autocorrect=off spellcheck=false required></label><div class="flex justify-end"><button class=key>Finish</button></div></form>'}`;
-    }
-    t = setTimeout(step, 1500);
-  };
-  const step = async () => { const id = run; if (!id || !d.open) return; try { const v = await askJson(m, '/accounts/signin/' + id); if (run === id && d.open) draw(v); } catch (e) { if (run === id && d.open) e.sure || e === 401 ? over(e) : t = setTimeout(step, 3000); } };
-  const begin = async () => { was = ''; try { const v = await (await tell(m, '/accounts/signin', {kind})).json(); run = v.id; if (!d.open) return stop(); draw(v); } catch (e) { over(e); } };
-  const stop = () => { clearTimeout(t); if (run) tell(m, '/accounts/signin/' + run, {cancel: true}).catch(() => {}); run = null; };
-  d.addEventListener('close', stop);
-  box.onclick = e => { if (e.target.closest('[data-again]')) begin(); };
-  box.onsubmit = async e => {
-    e.preventDefault();
-    const b = $('form .key', box), code = e.target.code.value.trim();
-    b.disabled = true; b.textContent = 'checking…';
-    try { await tell(m, '/accounts/signin/' + run, {code}); } catch (err) { b.disabled = false; b.textContent = 'Finish'; toast(String(err), 'bad'); }
-  };
-  begin();
-}
-
 function devicesScreen() {
   const sc = newScope(), m = hub();
   bar({title: 'Devices', sub: 'paired with ' + esc(m.name), back: true});

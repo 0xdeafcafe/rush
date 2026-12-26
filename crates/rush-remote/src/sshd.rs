@@ -677,7 +677,7 @@ impl Tuis {
             t.show(ch, size);
             return Ok(t.clone());
         }
-        let (child, master) = spawn(term, size, &[])?;
+        let (child, master) = spawn(term, size)?;
         let (tx, rx) = channel::<(Arc<Chan>, Vec<u8>)>();
         let t = Arc::new(Tui {
             pid: child.id() as i32,
@@ -880,7 +880,7 @@ fn dec_modes(b: &[u8]) -> Vec<(String, u8)> {
     out
 }
 
-pub(crate) fn set_size(fd: i32, cols: u16, rows: u16) {
+fn set_size(fd: i32, cols: u16, rows: u16) {
     let ws = libc::winsize {
         ws_row: rows,
         ws_col: cols,
@@ -891,12 +891,8 @@ pub(crate) fn set_size(fd: i32, cols: u16, rows: u16) {
     unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
 }
 
-/// The device's rush on a new pty of size, with term and args.
-pub(crate) fn spawn(
-    term: &str,
-    (cols, rows): (u16, u16),
-    args: &[&str],
-) -> io::Result<(Child, File)> {
+/// The device's rush on a new pty of size, with term.
+fn spawn(term: &str, (cols, rows): (u16, u16)) -> io::Result<(Child, File)> {
     let exe = ssh_exe()?;
     let (mut master, mut slave) = (0, 0);
     let mut ws = libc::winsize {
@@ -923,7 +919,6 @@ pub(crate) fn spawn(
     // SAFETY: setting close-on-exec on an fd we own.
     unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
     let mut cmd = Command::new(exe);
-    cmd.args(args);
     if let Some(h) = std::env::var_os("HOME") {
         cmd.current_dir(h);
     }
