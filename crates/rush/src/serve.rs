@@ -50,6 +50,15 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
     srv.start = Some(Arc::new(move |q: &StartRequest| {
         crate::session::start_requested(&r, q)
     }));
+    srv.logins = Some(Arc::new(rush_claude::Claude::at(
+        rush_claude::Account::home(),
+    )));
+    srv.moved = Some(Arc::new(|c| {
+        use rush_ui::screens::accounts::logins::{host_spawn, mark_moved, relogin_hosts};
+        mark_moved(); // asleep ones too, which can't be told
+        let root = c.active_account().name;
+        relogin_hosts(&root, c, &Default::default(), host_spawn)
+    }));
     let ln = std::net::TcpListener::bind(&cfg.listen).map_err(|e| {
         format!(
             "listen tcp {}: bind: {}",
