@@ -21,7 +21,7 @@ pub struct Config {
     /// Where serve listens; 127.0.0.1:7878 when empty.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub listen: String,
-    /// This machine's, as the web app lists it; the hostname when empty.
+    /// This machine's, as the other machines list it; the hostname when empty.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     /// The one address browsers use: a request from it is accepted, and
@@ -54,9 +54,6 @@ pub struct Config {
     /// or "cloudflare". The plugins' now: read only to move it into them.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reach: String,
-    /// Lets in the web app.
-    #[serde(skip_serializing_if = "is_false")]
-    pub web: bool,
     /// Lets in rush itself over SSH: the remote-ssh plugin's.
     #[serde(skip_serializing_if = "is_false")]
     pub ssh: bool,
@@ -501,13 +498,12 @@ mod tests {
                 token: "t".into(),
                 ..Peer::default()
             }],
-            web: true,
             ..Config::default()
         };
         let s = serde_json::to_string(&c).unwrap();
         assert_eq!(
             s,
-            r#"{"listen":"127.0.0.1:9","peers":[{"name":"mini","url":"http://x","token":"t"}],"web":true}"#
+            r#"{"listen":"127.0.0.1:9","peers":[{"name":"mini","url":"http://x","token":"t"}]}"#
         );
         let back: Config = serde_json::from_str(r#"{"peers":null,"workspaces":null}"#).unwrap();
         assert!(back.peers.is_empty());

@@ -786,7 +786,6 @@ fn remote_page_switches() {
         "Remote mode",
         "Over Tailscale",
         "Through Cloudflare",
-        "Web app",
         "Terminal (SSH)",
         "Pair a device",
     ] {
@@ -806,8 +805,7 @@ fn remote_page_switches() {
     assert_eq!(remote::seen_ago(now - 3 * 3_600_000, now), "3h ago");
 }
 
-/// A Web app switch flipped is written to remote.json, keeping what else
-/// it says.
+/// A switch flipped is written to remote.json, keeping what else it says.
 #[test]
 fn remote_switch_writes_remote_json() {
     let (mut m, _d) = model(140, 50);
@@ -817,15 +815,15 @@ fn remote_switch_writes_remote_json() {
     )
     .unwrap();
     set_settings_page(&mut m, PAGE_REMOTE);
-    let web = flat(&remote_sections(&m))
+    let at = flat(&remote_sections(&m))
         .iter()
-        .position(|s| s.label == "Web app")
-        .expect("Web app");
-    dialog_mut(&mut m).cursor = web;
+        .position(|s| s.label == "Their agents here")
+        .expect("Their agents here");
+    dialog_mut(&mut m).cursor = at;
     press(&mut m, "space");
     let raw = std::fs::read_to_string(rush_state::dir().join("remote.json")).unwrap();
     assert!(
-        raw.contains("\"web\": true") || raw.contains("\"web\":true"),
+        raw.contains("\"attachPeers\": true") || raw.contains("\"attachPeers\":true"),
         "{raw}"
     );
     assert!(raw.contains("9999"), "the rest kept: {raw}");

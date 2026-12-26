@@ -1,5 +1,5 @@
 //! rush serve: an HTTP server in front of this machine's session hosts,
-//! for the web app and for rush on other machines (a serve with peers is a
+//! for the iPhone app and for rush on other machines (a serve with peers is a
 //! hub, proxying to theirs); paired devices, push notifications, what puts
 //! serve in reach of other devices (Tailscale, Cloudflare), another
 //! machine's sessions kept in this machine's rush (attach), and the
@@ -34,7 +34,6 @@ pub mod sshd;
 pub mod sshkey;
 pub mod sshwire;
 pub mod watch;
-pub mod web;
 
 pub use config::{Config, Peer, load_config, save_config, token};
 pub use ctx::Ctx;

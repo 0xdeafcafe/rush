@@ -23,7 +23,6 @@ use crate::testutil::home;
 const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn server(peers: Vec<Peer>) -> Arc<Server> {
-    update_config(|c| c.web = true).unwrap();
     let mut s = Server::new(
         Config {
             name: "hub".into(),
@@ -158,7 +157,7 @@ fn auth_origin_and_ops() {
         u16,
     );
     let cases: Vec<Case> = vec![
-        ("shell is public", "GET", "/", "", vec![], 200),
+        ("no pages", "GET", "/", "", vec![], 404),
         ("api needs a token", "GET", "/api/sessions", "", vec![], 401),
         (
             "wrong bearer",
@@ -476,7 +475,7 @@ impl FakeHost {
     }
 }
 
-/// Every control the web app has, sent as the browser would: what reaches
+/// Every control an app has, sent as a browser would: what reaches
 /// the host is what the app asked for, and nothing carries a path.
 #[test]
 fn web_controls_reach_the_host() {
@@ -644,12 +643,11 @@ fn web_controls_reach_the_host() {
 #[test]
 fn a_pairing_code_signs_in_once() {
     let _h = home();
-    let mut c = Config {
+    let c = Config {
         name: "hub".into(),
         origin: "https://rush.test".into(),
         ..Config::default()
     };
-    c.web = true;
     let mut s = Server::new(c, TOKEN.into(), rush_core::adapter::Registry::new());
     s.bad_guess = Duration::ZERO;
     let s = Arc::new(s);
@@ -684,49 +682,20 @@ fn a_pairing_code_signs_in_once() {
     assert_eq!(login(&p.code).status, 401, "the code worked twice");
 }
 
+/// A browser gets no page whatever it asks for, only what this is.
 #[test]
-fn the_web_app_follows_its_switch() {
+fn there_are_no_pages() {
     let _h = home();
     let s = server(vec![]);
-    update_config(|c| c.web = false).unwrap();
-    let r = call(&s, "GET", "/", "", &[]);
-    assert_eq!(r.status, 404);
-    assert_eq!(
-        String::from_utf8_lossy(r.bytes()),
-        "The web app is off on this machine: Settings › Remote in rush turns it on.\n"
-    );
-    assert_eq!(
-        call(
-            &s,
-            "GET",
-            "/api/sessions",
-            "",
-            &[("Authorization", &bearer(TOKEN))]
-        )
-        .status,
-        200
-    );
-    update_config(|c| c.web = true).unwrap();
-    let r = call(&s, "GET", "/", "", &[]);
-    assert_eq!(r.get("Content-Type"), "text/html; charset=utf-8");
-    assert_eq!(r.get("Cache-Control"), "no-cache");
-    let page = String::from_utf8_lossy(r.bytes()).into_owned();
-    assert!(page.contains("<html"));
-    assert_eq!(call(&s, "GET", "/nope.js", "", &[]).status, 404);
-    // What the page loads is named for this build, to be kept; asked for by
-    // another name, or another build's, it's asked for again next time.
-    let id = crate::web::app_id();
-    for f in ["app.css", "core.js", "lists.js", "session.js", "app.js"] {
-        assert!(page.contains(&format!("=/{f}?v={id}>")), "{f}");
-        for (path, kept) in [
-            (format!("/{f}?v={id}"), true),
-            (format!("/{f}?v=old"), false),
-            (format!("/{f}"), false),
-        ] {
-            let r = call(&s, "GET", &path, "", &[]);
-            assert_eq!(r.status, 200, "{path}");
-            assert_eq!(r.get("Cache-Control").contains("immutable"), kept, "{path}");
-        }
+    for p in ["/", "/index.html", "/app.js", "/sw.js", "/nope"] {
+        let r = call(&s, "GET", p, "", &[]);
+        assert_eq!(r.status, 404, "{p}");
+        assert_eq!(r.get("Content-Type"), "text/plain; charset=utf-8", "{p}");
+        assert!(String::from_utf8_lossy(r.bytes()).contains("no web pages"));
+        assert!(
+            r.get("Content-Security-Policy")
+                .starts_with("default-src 'none'")
+        );
     }
 }
 
@@ -1031,7 +1000,7 @@ fn the_sessions_stream_starts_with_the_list() {
     assert!(got.starts_with("data: {\"sessions\":["), "{got}");
     assert!(got.contains("\"name\":\"first\""), "{got}");
     assert!(got.contains("\"alive\":false"), "{got}");
-    // The web app's: rows, and no session it leaves out.
+    // As the iPhone app asks: rows, and no session it leaves out.
     let run = Info {
         id: "d4d4d4d4".into(),
         name: "a run long over".into(),
@@ -1049,22 +1018,8 @@ fn the_sessions_stream_starts_with_the_list() {
         "",
         &[("Authorization", &bearer(TOKEN))],
     );
-    let got = stream(r, 2);
-    // First which web app serve has, as the page it serves says its own.
-    let page = call(&s, "GET", "/", "", &[]);
-    let crate::http::Body::Bytes(page) = page.body else {
-        panic!("not bytes");
-    };
-    let page = String::from_utf8(page).unwrap();
-    let app = page.split("data-app=").nth(1).unwrap();
-    let app = &app[..app.find('>').unwrap()];
-    assert_ne!(app, "dev");
-    assert!(
-        got.starts_with(&format!(
-            "data: {{\"app\":\"{app}\"}}\n\ndata: {{\"rows\":["
-        )),
-        "{got}"
-    );
+    let got = stream(r, 1);
+    assert!(got.starts_with("data: {\"rows\":["), "{got}");
     assert!(got.contains("\"name\":\"first\""), "{got}");
     assert!(!got.contains("a run long over"), "{got}");
 }

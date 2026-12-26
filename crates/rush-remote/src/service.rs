@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
-use crate::config::{dir, load_config, load_raw, token, update_config};
+use crate::config::{dir, load_config, token};
 use crate::devices::Device;
 use crate::pair::Pairing;
-use crate::plugins::{PLUGIN_CLOUDFLARED, PLUGIN_SSH, PLUGIN_TAILSCALE, switches_changed};
+use crate::plugins::{PLUGIN_CLOUDFLARED, PLUGIN_TAILSCALE, switches_changed};
 
 pub const SERVICE_LABEL: &str = "com.github.0xdeafcafe.rush.serve";
 
@@ -77,7 +77,7 @@ pub fn plist(exe: &str) -> String {
 
 /// Turns remote mode on (serve kept running by exe; reached over
 /// Tailscale, turning remote-tailscale on, unless it's reached some other
-/// way already, letting in the web app and SSH) or off (serve stopped,
+/// way already; SSH is a switch of its own) or off (serve stopped,
 /// which takes its tailnet mapping down). Off leaves remote.json's choices
 /// as they were, for the next time.
 pub fn set_remote(on: bool, exe: &str) -> Result<(), String> {
@@ -103,14 +103,9 @@ pub fn set_remote(on: bool, exe: &str) -> Result<(), String> {
             _ => Ok(()),
         };
     }
-    // Reached some way, and letting something in: over Tailscale, with the
-    // web app and SSH, unless you chose otherwise before.
+    // Reached some way: over Tailscale, unless you chose otherwise before.
     if !rush_plugin::bundled_on(PLUGIN_TAILSCALE) && !rush_plugin::bundled_on(PLUGIN_CLOUDFLARED) {
         rush_plugin::set_bundled(PLUGIN_TAILSCALE, true)?;
-    }
-    if !load_raw().unwrap_or_default().web && !rush_plugin::bundled_on(PLUGIN_SSH) {
-        update_config(|c| c.web = true)?;
-        rush_plugin::set_bundled(PLUGIN_SSH, true)?;
     }
     switches_changed();
     if let Some(d) = plist_path.parent() {

@@ -2,13 +2,13 @@
 
 A native SwiftUI client for `rush serve`. It runs nothing itself: every
 session lives on your Mac (or a peer of it), and the app is a window onto
-them over your tailnet, the same API the web app uses
+them over your tailnet, the same API rush on another computer uses
 (`crates/rush-remote`, see `docs/remote.md`).
 
 What it does:
 
 - **Pairs** by scanning the QR code rush shows in Settings › Remote ›
-  *Pair a device* (the web app's address with `#pair=CODE`), or by typing
+  *Pair a device* (the machine's address with `#pair=CODE`), or by typing
   the address and code. The code is traded at `/api/login` for a device
   token of the app's own, kept in the Keychain; the machine's token never
   reaches the phone. `rush://pair?url=…&code=…` links work too.

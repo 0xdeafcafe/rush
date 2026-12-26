@@ -6,7 +6,7 @@ server in front of those hosts. This is the simpler plan that replaced
 [remote-rush-plan.md](remote-rush-plan.md); that plan is kept as research.
 
 ```
- phone / laptop browser ──https──▶ rush serve (hub) ──▶ its own hosts (unix sockets)
+ rush elsewhere, iPhone ──https──▶ rush serve (hub) ──▶ its own hosts (unix sockets)
  rush session --on box  ──https──▶        │
                                           └──proxy /m/<name>/…──▶ rush serve on <name> ──▶ its hosts
 ```
@@ -23,26 +23,24 @@ server in front of those hosts. This is the simpler plan that replaced
     tokens, zero when unknown) and `efforts` (ids). An unavailable kind
     answers 404. Neither endpoint returns account details.
   - `POST /api/sessions` starts one, through `rush session start`'s own code.
-    The web form sends `cwd`, `prompt`, `agent`, `model` and `effort`. Blank
-    choices keep the machine's defaults. The model field also accepts a
-    typed id. *Other agent* accepts a kind on a peer without the catalogue.
+    It takes `cwd`, `prompt`, `agent`, `model` and `effort`. Blank choices
+    keep the machine's defaults, and a model may be any id.
   - `GET /api/sessions/{id}/events` is a Server-Sent Events stream. A running
     host's lines are decoded and sent as neutral events (`{"t":…,"e":…}`),
     with the host's replay first. A host that isn't running sends its saved
     transcript tail instead. Reading never wakes a sleeping host. History
     starts with the transcript's last 600 events (a `cut` event says there's
     more). `?full=1` sends up to 50,000 events for `rush remote attach`.
-    The browser uses `?resume=1&tail=1`. A fresh load shows up to 80 recent
+    An app uses `?resume=1&tail=1`. A fresh load shows up to 80 recent
     messages, sent prompts and turn ends at `ready`. The server keeps the
     page within 256 KiB unless the newest record alone exceeds it. Pending
     questions, task state, the latest plan and partial text travel separately.
     This applies to live hosts and saved transcripts. Older records load on
     scroll or through *show earlier*.
-    On reconnect, EventSource sends its last checkpoint in `Last-Event-ID`.
+    On reconnect, it sends its last checkpoint in `Last-Event-ID`.
     A match returns `resume` and only the events after that checkpoint,
     preserving earlier pages and scroll position. A rewritten or shifted
-    prefix returns `restart` for a new snapshot. Reloading the page opens
-    a fresh stream. No transcript is stored in browser storage.
+    prefix returns `restart` for a new snapshot.
   - `GET /api/sessions/{id}/events/before?cursor=…&limit=…` pages that history
     back: one page a call, each page's events oldest first (the app sets them
     above the seam it cut at), the answer carrying the next cursor and whether
@@ -86,8 +84,8 @@ server in front of those hosts. This is the simpler plan that replaced
     from there, so no client path ever reaches the agent.
   - `POST /api/git` runs one read-only git command (`rev-parse`, `diff`,
     `ls-files`, `log`, `show` and the like) in a session's folder, or its
-    repository's top. It's how the web app's *Changes* and an attached
-    session's changes view read the remote's working tree.
+    repository's top. It's how an attached session's changes view reads the
+    remote's working tree.
   - `GET /api/others` lists the machine's agents' sessions that Rush didn't
     start (what the local list finds with each agent's discovery), and
     `POST /api/sessions` with `{"resume": SESSION}` carries a past one on in
@@ -99,7 +97,7 @@ server in front of those hosts. This is the simpler plan that replaced
   Machines reach each other over Tailscale, with no enrolment or node channel.
 - **Auth.** Each serve has one random token in the keychain, or `remote-token` (0600) where there's none. Native
   clients (rush on another machine, a hub) send it as `Authorization: Bearer`.
-  A browser signs in once, with the token or a pairing code, at `/api/login`,
+  A device signs in once, with the token or a pairing code, at `/api/login`,
   and becomes a **device** of its own (`remote-devices.json`, 0600): its
   `HttpOnly; SameSite=Strict` cookie (`Secure` behind HTTPS) is its own random
   token, stored hashed. A cookie from before devices (the machine token) is
@@ -108,8 +106,8 @@ server in front of those hosts. This is the simpler plan that replaced
   cross-site form posts and other cross-site requests.
 - **Remote mode** (Settings › Remote in rush) keeps serve running from login
   on, as a LaunchAgent (`com.github.0xdeafcafe.rush.serve`, log `serve.log`
-  in rush's folder), reached over Tailscale and letting in the web app and
-  SSH unless remote.json already says otherwise. Off stops it and takes its tailnet mappings down. macOS
+  in rush's folder), reached over Tailscale unless you chose another way.
+  SSH is a switch of its own. Off stops it and takes its tailnet mappings down. macOS
   only; elsewhere run `rush serve` as a service of your own.
 - **Serve moves onto a newer rush by itself** (`crates/rush/src/serve.rs`,
   Rust-only). Every 30 seconds it looks at its own binary; once another is
@@ -119,23 +117,17 @@ server in front of those hosts. This is the simpler plan that replaced
   it as it was, saying so in the log. It waits while a device is using rush
   over its SSH. Installing the update is still yours: the terminal's update
   key, or `rush update` on a machine with no terminal open.
-  Open pages follow: the page (`data-app` in index.html) and the list
-  stream's first line, `{"app":ID}`, each name the app by a hash of its
-  files, and a page that hears another from the machine it came from loads
-  itself again, once. Never with pictures added, a message in the outbox, a
-  request under way or a sheet open; with words in a box only as you come
-  back to the page, where the draft is kept.
 - **Pairing a device.** Settings › Remote › *Pair a device* asks serve
   (`POST /api/pair`, with the token) for a one-time code: 8 characters
   (`K7QM-3XHP`, no letters that read as others), working once, for 10
-  minutes. The sheet shows it as a QR code of the app's address with
+  minutes. The sheet shows it as a QR code of the machine's address with
   `#pair=CODE` (the rush bottle in its middle; error correction H, or Q from
   the size that puts an alignment pattern there), and typed, for SSH. A
-  fragment never reaches a server log. The app trades the code for its cookie
+  fragment never reaches a server log. The device trades the code for its cookie
   at `/api/login`. Ten wrong codes in a row void every live one. The sheet
   watches the device list and says *Paired* when the device turns up.
 - **Devices.** `GET /api/devices` lists them (kind web or ssh, name from the
-  browser or SSH client, created, last seen, what it has open now);
+  app or SSH client, created, last seen, what it has open now);
   `POST /api/devices/{id}/revoke` unpairs one and ends what it has open (its
   event streams, its SSH connection and rush) at once. Last seen is written
   at most once a minute while in use, and when an SSH connection ends. Settings
@@ -157,80 +149,19 @@ server in front of those hosts. This is the simpler plan that replaced
   (`ui.Model.Follow`), showing and doing what you ask but leaving switching
   logins, sleep, orphans, tidying and notifications to it; with none, it
   leads, and a rush opened on the Mac later takes over.
-- **Web app** (`crates/rush-remote/web`) is plain HTML and JS with a
-  committed stylesheet, embedded by `crates/rush-remote/src/web.rs`:
-  `core.js` (words, markdown, asking a machine, the live lists, sheets, the
-  model picker), `lists.js` (home, the sidebar, a new session, devices, the
-  feed), `session.js` (one session) and `app.js` (signing in and routing).
-  `tools/web-check.cjs` checks it in Chrome against fixtures, with
-  `playwright-core` on Node's module path; its checks run at once, and one
-  can be named. Routes are the hash alone (`#/`, `#/s/<machine>/<id>[/tab]`,
-  `#/new[/machine]`, `#/devices`, `#/feed`). Each screen is a scope whose
-  streams, timers and listeners end when you leave it, and whose late
-  answers are dropped. A request always names its machine, and a machine
-  that isn't there any more is said to be gone, never swapped for another.
-  - **Home is every machine's sessions in one list**: what needs you,
-    what's working, recent (a day), and earlier, folded, by project once
-    there are more than a dozen (a worktree counts as its repository). Under a
-    session are the runs of its that are at work, three at most: an idle one
-    is in its Agents. One that waits on you is with what needs you, saying
-    whose it is. Buttons narrow the list to one machine. While you point at,
-    press or scroll it nothing in it moves. The box above it finds by name,
-    folder, machine, agent or model (`/`, or ⌘K from anywhere; Enter opens the
-    first). On a wide screen the list stays at the side of every screen, and
-    home is what starts a session.
-  - The list comes from `GET /api/sessions/stream?rows=1`, a stream a
-    machine: slim rows (`rows.rs`), then only what changed. It leaves out
-    what the terminal does: sessions you hid with all below them, and runs
-    over for a minute. What a run ended on is its answer to the session that
-    started it, so it's never listed as needing you. An idle stream sends
-    `{}` every 15s; after 35s of nothing the app says it's reconnecting and
-    opens another, keeping the rows it had. Without `rows=1` the stream is
-    the full list, as an attached rush reads it. A tab you aren't looking at
-    has no streams open, since a browser allows few to one place.
-  - **Enter sends**, on a phone too; with command, ctrl or shift it's a new
-    line, and a phone has a button for one. Enter that ends a composition
-    never sends. Typing, pasting and dictation go to the box wherever you
-    last clicked. A draft is kept per machine and session. What you send is
-    shown as sending, queued, or not confirmed; only one that was refused
-    goes back in the box, as another may have arrived.
-  - **A conversation says who said what.** An agent is told everything as a
-    message of yours, so the app sorts them: your words are a bubble, several
-    queued at once are one each, an agent's task or result is a line to open,
-    and so are notes and the summary a compacted session carries on from. One
-    told twice is drawn once, and a long one is cut till you ask for it all.
-    Calls in a row fold into a line ("3 reads, 1 search"), and results agents
-    hand back into another. Edits, agents and anything that failed are always
-    shown. It opens at its end, keeps to it until you scroll up, pages back
-    before you reach the top, and keeps only a window in the DOM.
-  - **It's quick over a slow connection.** The app asks for events with
-    `slim=1`, without what it doesn't draw (`slim.rs`: agents' raw records and
-    the data of pictures); answers are gzipped for whoever reads it, and a
-    stream for one that asks with `zip=1`. Its files are named for the build
-    (`?v=`) and kept by the browser. The last eight sessions you had open are
-    shown as you left them and ask only for what's new, and the newest 60 rows
-    a machine are kept for the next visit. Measured on real sessions
-    (2026-12-25): opening one went from 282 and 273 KB to 18 and 45 KB, an
-    older page from 2.8 and 5.3 MB (300 events) to 71 and 114 KB (120).
-  - What it asks you is above the box on every page. *Always allow* and a
-    mode that never asks both want a second yes.
-  - **Now** is a line above the box of what can't be seen elsewhere on the
-    screen: that it's thinking, its plan, on a phone its agents and shells, and
-    who else needs you. Rush works it out; no agent writes it. It has no pull
-    request or checks yet, as serve doesn't know them.
-  - A phone's header has what the session changed, and More (agents, shells,
-    overview, settings); a wider screen has them all there. The one button by
-    the box sends, or stops the turn when there's nothing to send.
-  - Yellow is for what needs you and orange for what's under way and the button
-    that goes on. The rest is words.
-  - The page's Content-Security-Policy allows no inline styles: what's sized
-    at run time (the box's height, the dock over a keyboard) is set through
-    the CSSOM, and the rest are classes in `app.css`.
+- **No web pages** (since 2026-12-26). serve answers rush and the iPhone app
+  only; anything else, a pairing link opened in a browser too, gets a line
+  of text saying so. What the pages used stays, as the apps do:
+  `GET /api/sessions/stream?rows=1` is a stream of slim rows (`rows.rs`),
+  then only what changed, without sessions you hid or runs over for a minute,
+  and `{}` every 15s when nothing does; events asked with `slim=1` leave out
+  agents' raw records and pictures' data (`slim.rs`), and a stream asked with
+  `zip=1` is compressed.
 - **The iPhone and iPad app** (`ios/`, SwiftUI, iOS 26.1+) is a native
   client of the same API, with no inference of its own. It pairs from the
   same QR code (or `rush://pair?url=…&code=…`), trading the code at
   `/api/login` for a device token it sends as the `rush_token` cookie, so
-  serve treats it as a web device (listed as `iPhone · Rush app` from its
+  serve treats it as any paired device (listed as `iPhone · Rush app` from its
   `RushApp/<version> (iPhone)` user agent; unpaired like any other).
   Its requests carry no `Origin`, which the origin check lets through as
   same-origin. Paired machines live in the Keychain as synchronizable
@@ -392,7 +323,6 @@ server in front of those hosts. This is the simpler plan that replaced
   - `remote-ssh`: rush itself over SSH, above: the terminal, kept like tmux.
 
   And in remote.json:
-  - `web`: the web app; off, serve answers only rush's own clients.
   - `attachPeers`: follows each peer, as `rush remote attach` does, from serve
     and from an open rush, one of them at a time. Connecting a machine turns
     it on (shown in Settings only once there is one).
@@ -412,18 +342,21 @@ server in front of those hosts. This is the simpler plan that replaced
     stops only that child.
 
   Neither touches agents, other serve mappings, DNS, or the user's own tunnels.
-- **Notifications.** The browser subscribes with Web Push (VAPID). The hub sends
+- **Notifications.** serve can send Web Push (VAPID) to a browser that
+  subscribed when there were pages; nothing subscribes now, and the iPhone app
+  makes its own alerts. It sends
   a short notice when an agent asks for approval, asks a question, or fails. The
   notice says which agent, never what it asked.
 
 ## Safety boundaries
 
-- The page shell is public; everything under `/api` and `/m` needs the token.
-  A cookie (browser) request that isn't a GET must be JSON, from the page's own
+- There are no pages; everything under `/api` and `/m` needs a sign-in, bar
+  signing in itself.
+  A request with a cookie that isn't a GET must be JSON, from serve's own
   origin (`Origin` equals the configured origin or the Host; a cross-site
   `Sec-Fetch-Site` with no Origin is refused). Bearer requests (rush, a hub)
-  carry no ambient credential, so they skip the origin check. CSP allows only
-  scripts and styles from serve itself.
+  carry no ambient credential, so they skip the origin check. CSP allows no
+  script, style or frame.
 - A hub forwards only `/m/<peer>/api/…`, to peers in `remote.json`, with the
   peer's token; the browser's cookie and Origin never reach a peer.
 - Remote ops are an allowlist (`remoteOps`); rewinds, compacting, restarts,
@@ -450,7 +383,7 @@ server in front of those hosts. This is the simpler plan that replaced
 - A remote client can't start a session in rush's own folder (tokens, push
   key), and when `remote.json` has `"workspaces": [...]` only in those folders
   (symlinks resolved).
-- Ops have no acknowledgement, so the web app and `rush session --on` send each
+- Ops have no acknowledgement, so the iPhone app and `rush session --on` send each
   once and never retry; the events stream (GET, which does reconnect) shows
   whether it landed.
 - Push: payloads follow RFC 8291 (checked against its appendix A vector in
@@ -522,19 +455,7 @@ is the typed composer.) Typing into the fleet-list Prompt too fast after
 startup can drop the `#on ` prefix and start a local session: the smoke sent
 keys literally, one second apart.
 
-The web app was rebuilt (2026-10-09) after its home list, redrawn every 4s,
-and a late fetch of the others list drew over an open session: the browser
-run now also checks that an open session stays open, that the list comes as
-a stream and isn't asked for again, that rows stay the same elements as it
-updates, and the Devices screen (this browser and an SSH key listed, one
-unpaired). Driven in headless Chrome: `internal/remote/testdata/controls.js` against
-`RUSH_FIXTURE=<dir> RUSH_FIXTURE_PORT=<port> go test ./internal/remote -run
-BrowserFixture` (fake hosts, nothing real; see the file's header) covers sign-in,
-approve, always, deny, a question answered, send, steer, stop, create, a failed
-send keeping its draft with no retry, one request while pending, typing
-during a send kept, away, an image picked and sent, *Changes* of a real
-repository, and a session Rush didn't start resumed from *Sessions Rush didn't
-start*. The real view (`rush open <id> --hosted` in tmux) opened an
+The real view (`rush open <id> --hosted` in tmux) opened an
 attached session and a message typed there reached the fake host.
 
 Real Tailscale (the Mac app's CLI, 2026-10-09): serve run by launchd mapped
@@ -561,61 +482,21 @@ first-run dialog still open, the same process), redrawn at its width; revoking
 over the API closed the connection and ended that rush.
 
 Not verified: a real cloudflared tunnel, SSH from a phone app over the tailnet, push through Apple/Google/Mozilla, a phone, DNS, and
-approving/sending to a live agent from the browser, a live agent reading an
-image sent remotely, *Show earlier* in Chrome (the fixture has no transcript),
+a live agent reading an image sent remotely,
 and the attached session's changes view in a real TUI (tested through
 `convo.WorkingTree`, not drawn). Not built: rewind, fork, compact and restart
 on attached sessions answer "isn't available"; the attached view's list doesn't
 show sessions Rush didn't start; notifications poll every 4s; peers that are
 offline are skipped.
 
-## The rich web app (Rust port, 2026-11-15)
-
-Four things the port added to the app, each behind the same token:
-
-1. **History pages back.** The stream still opens with its tail and a `cut`;
-   scrolling near the top pulls `events/before` pages (the endpoint above)
-   and sets them above the seam, keeping only a window of the conversation
-   in the DOM. A `reset` answer (the transcript shrank under a byte cursor)
-   sends the app back to the stream.
-2. **The conversation draws what a turn holds** — calls with arguments and
-   output, diffs, todos, thinking, questions — as the TUI draws them.
-3. **A session has tabs**: subagents (each with its own conversation a
-   sheet away), shells (tasks and background commands), changes, overview.
-4. **The fleet** (`#/fleet`): every peer's sessions beside the feed. Since
-   2026-12-25 Home lists every machine, and the feed is a screen of its own.
-
-Tested (`crates/rush-remote/src/tests_server.rs`, table-driven through the
-handler): pages back under both cursors — the byte cursor through line
-boundaries, the count cursor through appends, a shrunk transcript answering
-`reset`, a bad cursor 400; a page's events come oldest-first *within* the
-page while the pages themselves arrive newest-block-first, so a test's
-bookkeeping reverses the page order, not the concatenation. The tabs:
-overview read from a transcript whose turn ends say what the session had
-spent (a turn's own slice is the difference), subagents listed with their
-last words, their own events paged, unknown ones 404, each behind the
-token. The feed: an empty board with the feed off, posting refused while
-off, then a chirp, a reply and a resolve as You through the state config's
-switch, and every malformed post 400.
-
 ## Open questions
 
-- **The feed is one machine's.** Home spans every peer's sessions, but
-  the feed screen reads the board of the serve you opened — each machine's board is its own (`rush-room` keeps one per
+- **The feed is one machine's.** The list spans every peer's sessions, but
+  the feed is the board of the one serve asked — each machine's board is its own (`rush-room` keeps one per
   home), and nothing merges them. Right thing or not: should the fleet
   ask each machine and interleave the boards, or is one board the point
   (agents you share a home with)? Left as one machine's for now, the
   simplest reading of "the feed" on a phone.
-- **No framework.** The app stays hand-written JS on purpose — no Node at
-  install, assets embedded, keyed in-place updates and manual windowing
-  already written. If the app outgrows that, the first thing to try is a
-  vendored Preact + htm (about 11 KB, no build step), not React or Svelte.
-- **Live-tried, and not.** Two real `rush serve`s in throwaway homes have
-  been driven from one browser: both machines in one list, a long
-  transcript paged once and in order, changes read through the hub, and a
-  frozen machine noticed and picked up again. The app itself is checked in
-  a real Chrome against fixtures (`tools/web-check.cjs`). Not tried: a real
-  iPhone, dictation, VoiceOver, and sending to a live agent.
 - **`?full=1` and the paged history are two doors to the same room.** The
   stream's whole-history mode is what *Show earlier* used; the app now
   pages instead, but `rush remote attach` still asks for `full`. Whether

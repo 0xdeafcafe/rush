@@ -1,5 +1,5 @@
 //! `rush serve`, `rush remote …` and `rush session --on NAME …`: this
-//! machine's sessions to the web app and to rush elsewhere, the other
+//! machine's sessions to the iPhone app and to rush elsewhere, the other
 //! machines this one shows, and the session commands run on one of them.
 //! After Go's cmd/rush/serve.go (remoteUsage :23, serveCmd :38,
 //! remoteCmd :74, remoteSessionCmd :129, remoteWatch :287) and
@@ -20,7 +20,7 @@ use crate::flags::Flags;
 use serde_json::{Value, json};
 
 pub const REMOTE_USAGE: &str = "rush serve [--listen ADDR]
-        serve this machine's sessions to the web app and to rush elsewhere;
+        serve this machine's sessions to the iPhone app and to rush elsewhere;
         127.0.0.1:7878 unless remote.json or --listen says. See docs/remote.md.
   rush remote token                    this machine's serve token
   rush remote connect LINK             add another machine by the link its Pair a device shows, and
@@ -106,7 +106,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(30);
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
 
 /// The rush serve runs as, as a file: once another is put there (an
-/// update, a build), serve moves onto it by itself, so the web app is never
+/// update, a build), serve moves onto it by itself, so what it answers is never
 /// older than the rush installed. Rust-only: Go's serve ran on until it was
 /// restarted.
 struct Installed {

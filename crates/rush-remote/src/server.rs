@@ -1,5 +1,5 @@
 //! rush serve: an HTTP server in front of this machine's session hosts,
-//! for the web app and for rush on other machines. A serve with peers is a
+//! for the iPhone app and for rush on other machines. A serve with peers is a
 //! hub, proxying to theirs.
 //!
 //! After Go's internal/remote/server.go (Server :35, StartRequest :52,
@@ -42,7 +42,7 @@ use crate::pair::{PairCodes, Pairing};
 use crate::push::{Notice, Push, Subscription};
 use crate::rows;
 
-/// A new session as a remote client asks for it: what the web app's form
+/// A new session as a remote client asks for it: what an app's form
 /// offers, and nothing that reaches past the agent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -78,7 +78,7 @@ pub struct Session {
     pub alive: bool,
 }
 
-/// One machine the web app shows: this one, or a peer.
+/// One machine an app shows: this one, or a peer.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Machine {
     pub name: String,
@@ -186,18 +186,12 @@ impl Server {
         if p.starts_with("/api/") || p.starts_with("/m/") {
             return self.auth(r);
         }
-        if !current().web {
-            return text(
-                404,
-                "The web app is off on this machine: Settings › Remote in rush turns it on.\n",
-            );
-        }
-        let mut resp = crate::web::serve(r);
-        // FileServer drops it from an error.
-        if resp.status < 400 && resp.get("Cache-Control").is_empty() {
-            resp.set("Cache-Control", "no-cache");
-        }
-        resp
+        // No pages: what's here is for rush and the iPhone app. A link from
+        // Pair a device opened in a browser says so (Rust-only).
+        text(
+            404,
+            "This is rush, and it has no web pages. Connect to it from rush on another computer with #connect and this link, or scan its code in Rush on your iPhone.\n",
+        )
     }
 
     fn token_ok(&self, t: &str) -> bool {
@@ -1699,7 +1693,7 @@ pub(crate) fn go_dial_err(e: &ureq::Error, url: &str) -> String {
 fn secure(r: &mut Response) {
     r.set(
         "Content-Security-Policy",
-        "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     );
     r.set("X-Content-Type-Options", "nosniff");
     r.set("Referrer-Policy", "no-referrer");
@@ -2403,7 +2397,7 @@ fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay
     }
 }
 
-/// A host's line as the web app reads it, None for what it has no use for.
+/// A host's line as an app reads it, None for what it has no use for.
 pub fn wire_line(l: &[u8]) -> Option<Vec<u8>> {
     wire_event(l).map(|(_, bytes)| bytes)
 }
@@ -2471,7 +2465,7 @@ fn parse_cursor(c: &str) -> Option<(u64, u64)> {
     (at <= end).then_some((end, at))
 }
 
-/// ev from a saved transcript as the web app is told it. Claude Code's
+/// ev from a saved transcript as an app is told it. Claude Code's
 /// text in your name all comes as put there by it, since a live host says
 /// what you sent itself; read back, there's no host to, so what isn't a
 /// wrapper of the agent's own is yours, as the terminal has it.
