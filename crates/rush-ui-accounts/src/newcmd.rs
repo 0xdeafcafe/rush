@@ -155,6 +155,16 @@ pub fn parse_new(m: &Model, arg: &str) -> Result<NewStart, String> {
         {
             o = mo; // a model alone picks the provider that serves it
             rest = eat(&rest);
+        } else if !has_model(m, &o.kind, &w)
+            && let Some((p, model)) = w.split_once('/')
+            && !model.is_empty()
+            && let id = m.reg.provider_by_word(p)
+            && !id.is_empty()
+        {
+            // provider/model: any model of it, listed or not (Rust-only).
+            o = route_start(m, &id, "", "")?;
+            o.model = model.to_string();
+            rest = eat(&rest);
         }
     }
     for _ in 0..2 {

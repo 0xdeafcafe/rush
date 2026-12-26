@@ -16,6 +16,7 @@ use rush_core::adapter::{self, Feature, Support};
 use rush_core::text::Line;
 
 use super::acct::{self, accounts, health_lines, use_of, window_lines};
+use super::apis;
 use super::catalog;
 use super::common::{
     agent_models, agent_order, feature_summary, frame_cursor, glyph, load_models, model_line,
@@ -62,7 +63,7 @@ pub fn page() -> Page {
             if dialog(m).inside {
                 flat(&provider_form(m, &picked(m))).len()
             } else {
-                items(m).len()
+                items(m).len() + 1 // and the line that adds one
             }
         }),
         ..Page::default()
@@ -114,6 +115,9 @@ pub fn picked(m: &Model) -> String {
     let d = dialog(m);
     let items = items(m);
     let i = if d.inside { d.pick } else { d.cursor };
+    if i >= items.len() {
+        return apis::ADD.into();
+    }
     items
         .get(i.min(items.len().saturating_sub(1)))
         .cloned()
@@ -156,6 +160,12 @@ pub fn key(m: &mut Model, s: &str) -> Out {
     }
     let items = items(m);
     let it = picked(m);
+    if s == "+" || it == apis::ADD && matches!(s, "enter" | "right" | "l") {
+        return apis::add(m);
+    }
+    if it == apis::ADD && matches!(s, "*" | "space" | "$" | "a") {
+        return Out::Idle;
+    }
     if s.len() == 1
         && let Some(n) = s.chars().next().and_then(|c| c.to_digit(10))
         && n >= 1
@@ -211,6 +221,9 @@ pub fn key(m: &mut Model, s: &str) -> Out {
 
 /// The keys of the list's line it (listKeys).
 pub fn list_keys(it: &str) -> Vec<String> {
+    if it == apis::ADD {
+        return vec!["enter".into(), "add an API".into()];
+    }
     let name = reg().key_name(&reg().billed(it).0);
     let k: &[&str] = if pays_by_key(it) {
         &[
@@ -244,9 +257,6 @@ pub fn list_keys(it: &str) -> Vec<String> {
 pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
     let d = dialog(m);
     let items = items(m);
-    if items.is_empty() {
-        return Vec::new();
-    }
     let mut cat: Vec<Section> = Vec::new();
     for it in &items {
         let (pr, _) = reg().billed(it);
@@ -269,8 +279,19 @@ pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
         row.tag = Line::new();
         cat.last_mut().expect("a section").rows.push(row);
     }
-    let picked = if d.inside { d.pick } else { d.cursor }.min(items.len() - 1);
-    let it = items[picked].clone();
+    cat.push(Section::new(
+        "",
+        vec![Setting {
+            label: "+ Add an API".into(),
+            painted: line([sp("+ ", ORANGE), plain("Add an API")]),
+            ..Setting::default()
+        }],
+    ));
+    let picked = if d.inside { d.pick } else { d.cursor }.min(items.len());
+    let it = items
+        .get(picked)
+        .cloned()
+        .unwrap_or_else(|| apis::ADD.into());
     let inside = d.inside;
     let cursor = d.cursor;
     let controls = if inside {
@@ -283,6 +304,11 @@ pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
         list_keys(&it)
     };
     let mut detail = |dw: usize| {
+        if it == apis::ADD {
+            let rows = apis::about_adding(dw);
+            let n = rows.len();
+            return (rows, 0, vec![None; n]);
+        }
         let secs = provider_form(m, &it);
         let cur = if inside { cursor } else { usize::MAX };
         let mut rows = head(m, &it, dw);
@@ -467,6 +493,8 @@ pub fn provider_form(m: &Model, id: &str) -> Vec<Section> {
         ));
         secs.push(super::ollama::decision_section(m, &l));
     }
+    secs.extend(apis::section(m, id));
+    secs.push(apis::models_section(m, id));
     secs.push(config_link(id));
     secs.push(harness_link(&k));
     secs

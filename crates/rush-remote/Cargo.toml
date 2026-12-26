@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rush-providers = { path = "../rush-providers" }
 rush-core.workspace = true
 rush-state.workspace = true
 rush-convo.workspace = true

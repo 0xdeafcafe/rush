@@ -395,6 +395,8 @@ impl Server {
     fn agents(&self) -> Response {
         // The one a session starts with when none is named (session.rs).
         let c = rush_state::Store::load().config;
+        // Those you added since serve started, too.
+        rush_providers::apis::sync(&self.reg, &c);
         let first = c
             .profile_for("", "")
             .pick(&Default::default())
@@ -413,6 +415,7 @@ impl Server {
     }
 
     fn agent_choices(&self, kind: &str) -> Response {
+        rush_providers::apis::sync(&self.reg, &rush_state::Store::load().config);
         let Some(a) = rush_host::kind::installed(&self.reg)
             .into_iter()
             .find(|a| a.kind().as_str() == kind)

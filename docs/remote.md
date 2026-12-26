@@ -260,6 +260,14 @@ server in front of those hosts. This is the simpler plan that replaced
   its own marker, taking another id when a derived one is already someone's.
   Attach runs in a terminal until ended (one per machine), then removes its
   folders.
+- **Which machine you're on.** With a machine attached, the rule under the
+  header is a switch: all machines, this one, or one other (click it, or
+  `#on MACHINE`). With another picked, the list is that machine's agents
+  only, the rule says `ON STUDIO not on this machine`, the rule, the box and
+  its rows are in that machine's colour, and what you type in the box starts
+  an agent there, with its agents and keys. When the link is lost it says
+  "not connected". A stopped agent of another machine is read from that
+  machine, and shows its folder there.
 - **Starting an agent there from the TUI.** In the Prompt, `#on MACHINE
   [folder] [agent=KIND] task…` sends one `POST /api/sessions` to that peer
   (the same as `rush session --on MACHINE start`). The folder is typed as the

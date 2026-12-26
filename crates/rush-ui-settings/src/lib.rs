@@ -21,6 +21,7 @@ use rush_ui_base::{
 rush_testenv::sandboxed!();
 
 pub mod acct;
+pub mod apis;
 pub mod catalog;
 pub mod cheap;
 pub mod commands;
@@ -217,6 +218,11 @@ pub struct State {
     /// Plugins as last read, and whether they're being read.
     pub plugins: Option<plugins::Read>,
     pub plugins_reading: bool,
+    /// The APIs and added models the registry was last told of.
+    pub apis_told: (
+        Vec<rush_state::config::Api>,
+        std::collections::BTreeMap<String, Vec<String>>,
+    ),
     pub updates: updates::Updates,
     pub remote: remote::Snap,
     /// The disk rules and their runs as last read (Settings › Disk).
@@ -287,6 +293,12 @@ pub fn sync(m: &mut Model) {
         .and_then(|v| serde_json::from_value(v).ok());
     if let Some(c) = cfg {
         m.cfg = c;
+    }
+    let told = (config(m).apis.clone(), config(m).more_models.clone());
+    let st = m.kept::<State>();
+    if st.apis_told != told {
+        st.apis_told = told;
+        rush_providers::apis::sync(common::reg(), config(m));
     }
     m.rebuild();
 }

@@ -95,6 +95,11 @@ pub fn register(x: &mut Ext) {
         newcmd::with_command,
     );
     x.command(
+        "api",
+        "add an API by its name and address: its models run in every harness that speaks it",
+        rush_ui_settings::apis::command,
+    );
+    x.command(
         "ask",
         "ask rush about itself, or have it change a setting for you: an agent in rush's own folder, with its guide",
         askrush::ask_rush,
