@@ -316,6 +316,8 @@ pub struct Agent {
     /// A rush session that pays with its environment's credentials, not a
     /// saved login (Homed::own_pay): no switch of logins is for it.
     pub own_pay: bool,
+    /// The usage limit a rush session is stopped by.
+    pub limited: Option<Box<Limited>>,
     /// The plugin that started a rush session, if one did, and why what
     /// it said it started it for (fleet.go:104).
     pub started_by: String,
@@ -570,6 +572,15 @@ impl Agent {
     }
 }
 
+/// What a usage limit stopped a session on: rush moves it to a login with
+/// room for that. Rust-only.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Limited {
+    /// The model it ran.
+    pub model: String,
+}
+
 fn is_zero_ms(v: &Ms) -> bool {
     *v == 0
 }
@@ -585,8 +596,8 @@ mod sizes {
     fn rows_stay_small() {
         let cases = [
             // 1288: Emeritus's lineage, boxed (8 B); 1296: its Work, three
-            // u16s (Rust-only).
-            ("Agent", size_of::<Agent>(), 1296),
+            // u16s; 1304: the limit it's stopped by, boxed (both Rust-only).
+            ("Agent", size_of::<Agent>(), 1304),
             ("Job", size_of::<Job>(), 384),
             ("Spend", size_of::<Spend>(), 304),
             (

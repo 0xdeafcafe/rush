@@ -27,6 +27,7 @@ use std::time::SystemTime;
 
 use rush_core::adapter::Profile;
 use rush_core::time::Ms;
+use rush_core::usage::Reading;
 use rush_state::Login;
 use rush_state::vault::{FoundLogin, FoundLogins, LoginKeeper};
 use serde_json::json;
@@ -35,6 +36,7 @@ use super::keys::{LoginOps, LoginSwitched, Restored, login_switched, logins_foun
 use super::look::{LOGINS_KIND, harness_name};
 use super::signin::{Finish, Start, sign_in};
 use super::state::{LoginView, RenewNote, accounts, cfg, cfg_mut, ensure_store, peek, read, save};
+use crate::accounts::LimitedOn;
 use crate::frame::Out;
 use crate::model::Model;
 
@@ -335,6 +337,7 @@ fn switch_login_and(
     let c = cfg(m).clone();
     let root = c.active_account();
     let roomy = roomy_logins(m);
+    let read = reading_of(m, |l| l.id == to.id);
     let why = why.to_string();
     m.later(
         move || {
@@ -368,7 +371,7 @@ fn switch_login_and(
                 };
             }
             mark_moved(); // asleep ones too, which can't be told
-            let (resumed, waiting) = relogin_hosts(&root.name, &c, &roomy, host_spawn);
+            let (resumed, waiting) = relogin_hosts(&root.name, &c, &roomy, &read, host_spawn);
             f["resumed"] = resumed.into();
             f["waiting"] = waiting.into();
             rush_events::log("login-switch", obj(f));
@@ -528,22 +531,39 @@ pub fn forget_login(m: &mut Model, id: &str) {
 
 // ---- The rush sessions on the folder whose login changed ----
 
-/// Whether a rush session on the folder named root was stopped by a usage
-/// limit under a profile that moves on from it. One stopped since keeps
-/// its detail but waits for nothing: counted, every session would be told
-/// to move each minute (autoSwitch's stopped, logins.go:246-253).
-pub fn limit_stopped(m: &Model, root: &str) -> bool {
+/// The rush sessions on the folder named root a usage limit stopped under
+/// a profile that moves on from it. One stopped since keeps its detail but
+/// waits for nothing: counted, every session would be told to move each
+/// minute (autoSwitch's stopped, logins.go:246-253).
+pub fn limit_stopped(m: &Model, root: &str) -> Vec<LimitedOn> {
     let c = cfg(m);
-    m.agents.iter().any(|a| {
-        // Another machine's never moves the logins here.
-        a.rush
-            && a.peer.is_empty()
-            && a.job.account == root
-            && a.job.state != rush_core::agent::State::Stopped
-            && !a.own_pay // its limit is no saved login's
-            && a.job.detail.starts_with("usage limit")
-            && c.profile_for(&a.job.cwd, &a.profile).limit() != rush_state::profiles::LIMIT_WAIT
-    })
+    m.agents
+        .iter()
+        .filter(|a| {
+            // Another machine's never moves the logins here.
+            a.rush
+                && a.peer.is_empty()
+                && a.job.account == root
+                && a.job.state != rush_core::agent::State::Stopped
+                && !a.own_pay // its limit is no saved login's
+                && a.job.detail.starts_with("usage limit")
+                && c.profile_for(&a.job.cwd, &a.profile).limit()
+                    != rush_state::profiles::LIMIT_WAIT
+        })
+        .map(|a| LimitedOn {
+            id: a.job.id.clone(),
+            model: a
+                .limited
+                .as_ref()
+                .map_or_else(String::new, |l| l.model.clone()),
+        })
+        .collect()
+}
+
+/// How the login that is says of was last read.
+fn reading_of(m: &Model, is: impl Fn(&LoginView) -> bool) -> Reading {
+    let l = peek(m).logins.iter().find(|l| is(l));
+    l.map(|l| l.usage.clone()).unwrap_or_default()
 }
 
 /// Sessions stopped under a login rush has switched away from since carry
@@ -552,12 +572,13 @@ pub fn carry_on(m: &mut Model, root: &str) -> Out {
     let c = cfg(m).clone();
     let root = root.to_string();
     let k = keeper(m);
+    let read = reading_of(m, |l| l.current);
     m.later(
         move || {
             if let Some(k) = k {
                 let _ = k.ready_login(&c); // it logs how that went
             }
-            let (n, _) = relogin_hosts(&root, &c, &BTreeMap::new(), host_spawn);
+            let (n, _) = relogin_hosts(&root, &c, &BTreeMap::new(), &read, host_spawn);
             rush_events::log(
                 "limit-carry-on",
                 obj(json!({"account": root, "resumed": n, "why": "stopped under an account rush switched away from; the one in use has room"})),

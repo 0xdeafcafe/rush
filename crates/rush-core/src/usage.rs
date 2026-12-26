@@ -571,9 +571,32 @@ pub struct Reading {
     pub problem: String,
     /// Asked of the provider by rush, not the agent's own cache.
     pub fetched: bool,
+    /// The limits on one model alone that stopped a session and haven't
+    /// reset yet: no window says how full those are. Rust-only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub out: Vec<ModelOut>,
+}
+
+/// A model an account is out of, until its limit resets.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct ModelOut {
+    /// In lower case, matched as part of a model's id, so "opus" covers
+    /// every Opus.
+    pub model: String,
+    #[serde(with = "wire::time")]
+    pub until: Ms,
 }
 
 impl Reading {
+    /// Whether the account is out of model alone.
+    pub fn out_for(&self, model: &str) -> bool {
+        let m = model.to_lowercase();
+        self.out
+            .iter()
+            .any(|o| o.model == m || !o.model.is_empty() && m.contains(&o.model))
+    }
+
     /// The reading's limits, kept under key.
     pub fn quota(&self, key: &str) -> Quota {
         Quota {
@@ -602,6 +625,7 @@ impl Reading {
             .since(now)
             .windows;
         }
+        r.out.retain(|o| o.until > now);
         r
     }
 }
@@ -1547,6 +1571,30 @@ mod tests {
             assert_eq!(q.room("", LEAD, now), room, "{credits:?}");
         }
         assert!(week(now, 10.0, 0, HOUR).room("", LEAD, now));
+    }
+
+    #[test]
+    fn out_of_one_model_until_it_resets() {
+        let now = time::now();
+        let out = |model: &str| ModelOut {
+            model: model.into(),
+            until: now + HOUR,
+        };
+        let r = Reading {
+            out: vec![out("opus"), out("own-model")],
+            ..Reading::default()
+        };
+        for (model, want) in [
+            ("claude-opus-5-6", true),
+            ("Opus", true),
+            ("own-model", true),
+            ("claude-sonnet-5", false),
+            ("", false),
+        ] {
+            assert_eq!(r.out_for(model), want, "{model:?}");
+            assert!(!r.clone().since(now + HOUR).out_for(model), "{model:?}");
+        }
+        assert!(r.since(now).out_for("opus"));
     }
 
     #[test]

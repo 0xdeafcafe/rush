@@ -1362,17 +1362,20 @@ login and carries it on, whether or not a view is open. With one that
 leads (`instances::led`), the view does it (`auto_switch`). With none,
 the session's host does (`server/limitmove.rs`). Nothing is watched and
 no timer runs: the turn's end is the only thing that starts it. The rules
-are one set, rush-fleet's `next_login`, with the profile that waits,
-borrowed logins and the runaway guard (`guard::past_pace`, from
-`weekuse.json` and `guard-held.json`).
+are one set, rush-fleet's `after_limit` over `next_login`, with the
+profile that waits, borrowed logins and the runaway guard
+(`guard::past_pace`, from `weekuse.json` and `guard-held.json`). Given
+the logins and the model the session ran, it says to carry on in the
+login in use, to switch to another, or to stay stopped.
 
 1. The limit is kept with the login's reading in `usage.json`
    (`FetchedUsage.out`, `LoginKeeper::ran_out`): the window reads as
    100% until it resets, for the view too. The reset is the error's, else
    the reading's, else an hour on. A later reading under 90% clears it,
    once: hit again, it holds until the reset. A limit that's one model's
-   is kept for that model alone (`out_for`) and the login stays in for
-   the others.
+   is kept for that model alone (`Reading::out`) and the login stays in
+   for the others. It's kept before the session reads as stopped, so a
+   view never takes its login for one with room.
 2. The host takes `logins.lock`, so hosts stopped together go one after
    another. The first switches and tells the other stopped sessions; one
    that then finds the login in use changed and with room only carries on
@@ -1392,6 +1395,16 @@ picked again before it resets, so there are at most as many as logins.
 The view's 10 minutes between switches hold for what it does early, on a
 reading, and not when the login in use is out by a limit. Handing on to
 another provider is the view's alone.
+
+A view asks `after_limit` for each stopped session at each reading that
+changes a login, and when the stopped sessions or the login in use are
+others than it last saw (`limits_changed`): the list can show a session
+stopped after the reading with its limit. Those that carry on are told at
+most once a minute. One whose model no login has room for gets one
+`limit-no-login` event and is left stopped until a limit resets, while
+the others carry on and early switches go on as ever. Whoever moves the
+sessions, one stopped on a model the login in use is out of isn't sent
+the carry-on message (`relogin`, how "none").
 
 A session that pays with credentials from its environment has no part in
 this, in a host or a view. `ownpay.rs` looks for a token or key
@@ -2257,7 +2270,9 @@ conversation, session_core's `bare.rs`, `RUSH_RENDER_BARE=1` for
 `--render`) never leads either,
 so `leads()` is neither. What only the rush that leads does:
 
-- ends what agents left running and orphans past their grace
+- ends what agents left running and orphans past their grace, with each
+  process's command line in the log (`orphans-ended`, `leftover-ended`:
+  200 characters, secrets left out by rush-fleet's `endedcmd.rs`)
   (`projects_machine/tidy.rs` `to_end`, `due_orphans`; cleanup.go:79,
   snapload.go:84 reap);
 - watches disk and memory and offers the cleanup agent, which tidies

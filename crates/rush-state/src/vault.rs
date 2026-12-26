@@ -286,11 +286,6 @@ pub trait LoginKeeper: Send + Sync {
     /// stopped by a limit: the login is out until the limit resets, for
     /// every model or for the one the limit is for.
     fn ran_out(&self, _path: &str, _id: &str, _hit: &LimitHit) {}
-    /// Whether login id is kept as out for model alone, by a limit that's
-    /// only that model's.
-    fn out_for(&self, _path: &str, _id: &str, _model: &str) -> bool {
-        false
-    }
     /// Makes l the login new sessions run as.
     fn use_login(&self, cfg: &crate::Config, l: &Login) -> io::Result<()>;
     /// Readies the sign-in new sessions now run on (after use_login) for

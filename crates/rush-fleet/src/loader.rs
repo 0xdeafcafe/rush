@@ -28,7 +28,7 @@ use std::time::SystemTime;
 use rush_core::adapter::{
     AdapterRef, Compaction, Profile, Registry, Session, SpendTarget, SubagentRuns,
 };
-use rush_core::agent::{Agent, Job, Spend, State, SubagentStats, SubagentTile, Task};
+use rush_core::agent::{Agent, Job, Limited, Spend, State, SubagentStats, SubagentTile, Task};
 use rush_core::time::{Ms, now as clock_now};
 use rush_core::usage::{Quota, Reading};
 use rush_gh::ghpr::Gh;
@@ -1908,6 +1908,11 @@ impl Loader {
             profile: info.profile.clone(),
             started_by: info.started_by.clone(),
             own_pay: info.own_pay,
+            limited: info.limit.as_ref().map(|_| {
+                Box::new(Limited {
+                    model: info.model.clone(),
+                })
+            }),
             why: info.meta.get("why").cloned().unwrap_or_default(),
             peer: info.remote.clone(),
             decides: blocked && info.decisions.is_some(),

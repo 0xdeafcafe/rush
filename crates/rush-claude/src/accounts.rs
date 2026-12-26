@@ -420,9 +420,6 @@ impl rush_state::vault::LoginKeeper for Claude {
     fn ran_out(&self, path: &str, id: &str, hit: &LimitHit) {
         let _ = usage::record_out(Path::new(path), id, hit);
     }
-    fn out_for(&self, path: &str, id: &str, model: &str) -> bool {
-        usage::out_for(Path::new(path), id, model)
-    }
     fn use_login(&self, cfg: &Config, l: &Login) -> std::io::Result<()> {
         Claude::use_login(self, cfg, l)
     }
