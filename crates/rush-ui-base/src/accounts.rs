@@ -109,10 +109,18 @@ pub struct LoginOps {
 /// What runs once a switch is done.
 pub type AfterSwitch = Box<dyn FnOnce(&mut Model) -> Out + Send>;
 
-/// Whether a rush session on the login folder named root was stopped by a
-/// usage limit, under a profile that moves on from it; set by the screens
-/// that host sessions.
-pub type LimitStopped = fn(&Model, &str) -> bool;
+/// The rush sessions on the login folder named root stopped by a usage
+/// limit under a profile that moves on from it; set by the screens that
+/// host sessions.
+pub type LimitStopped = fn(&Model, &str) -> Vec<LimitedOn>;
+
+/// A rush session a usage limit stopped, by its rush id, and the model it
+/// ran.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LimitedOn {
+    pub id: String,
+    pub model: String,
+}
 /// Tells every rush session in the folder named root that it runs as
 /// another login now, carrying on those a limit stopped (reloginHosts);
 /// set by the screens that host sessions.
@@ -265,9 +273,15 @@ pub struct Accounts {
     /// When sessions a limit stopped were last told to carry on in the
     /// login in use (m.resumedAt).
     pub resumed_at: Ms,
-    /// Whether a rush session is stopped by a limit: set by the screens
-    /// that host sessions.
+    /// The rush sessions stopped by a limit: set by the screens that host
+    /// sessions.
     pub limit_stopped: Option<LimitStopped>,
+    /// The login in use, and those stopped, as auto_switch last looked.
+    /// Rust-only.
+    pub limits_seen: (String, Vec<LimitedOn>),
+    /// Those that no login has room for, by rush id: each is said once
+    /// (limit-no-login). Rust-only.
+    pub no_login: std::collections::HashSet<String>,
     /// Carries on the sessions a limit stopped: set by the screens that
     /// host sessions.
     pub relogin: Option<Relogin>,
@@ -418,8 +432,11 @@ impl Read {
             .unwrap_or_default();
         let mut fetched = readings(&dir.join("usage.json"));
         for (k, r) in kept {
-            if fetched.get(k).is_none_or(|f| f.fetched_at <= r.fetched_at) {
-                fetched.insert(k.clone(), r.clone());
+            let shared = fetched.get(k);
+            if shared.is_none_or(|f| f.fetched_at <= r.fetched_at) {
+                // A session's host adds what it's out of to the file.
+                let out = shared.map_or_else(|| r.out.clone(), |f| f.out.clone());
+                fetched.insert(k.clone(), Reading { out, ..r.clone() });
             }
         }
         let root = signed_in_as(claude_json);

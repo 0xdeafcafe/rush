@@ -4442,7 +4442,6 @@ impl Host {
         }
         self.ask_context(st);
         if self.stalled(st, &e) {
-            self.publish(st);
             let moves = conn.homed().is_some_and(|m| m.moved());
             if st.info.limit.is_some() {
                 // Out on the account it was due to move off, it moves now;
@@ -4451,6 +4450,7 @@ impl Host {
                 let said = if e.err.is_empty() { &e.text } else { &e.err };
                 self.at_limit(st, conn, said, moves);
             }
+            self.publish(st);
             self.turn_done(st, &e);
             return;
         }

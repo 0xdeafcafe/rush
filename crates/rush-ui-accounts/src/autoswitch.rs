@@ -38,32 +38,115 @@ pub const EARLY_GAP: Ms = HOUR;
 
 // Which login is next is the fleet's: a session's host asks it too, with
 // no view open (rush-host's server/limitmove.rs).
-pub use rush_fleet::next_login;
+pub use rush_fleet::{AfterLimit, next_login};
 
 // What the screens that host sessions set is the base's (crate::accounts).
-pub use crate::accounts::{LimitStopped, Relogin};
+pub use crate::accounts::{LimitStopped, LimitedOn, Relogin};
+
+/// What a session on model that a limit stopped does next, by the rule its
+/// host has too. Rust-only.
+pub fn after_limit(m: &Model, model: &str) -> AfterLimit {
+    let logins = &peek(m).logins;
+    if logins.len() < 2 {
+        return AfterLimit::Stay; // no other to have moved from or to
+    }
+    let now = m.clock.unwrap_or_else(rush_core::time::now);
+    let over = |l: &LoginView| super::guard::over(m, LOGINS_KIND, &l.id);
+    rush_fleet::after_limit(logins, model, over, now)
+}
+
+/// Whether this rush may switch logins now: only the one that leads does
+/// (model.go:1100), one switch at a time.
+fn switches_logins(m: &Model) -> bool {
+    let a = peek(m);
+    m.leads() && !a.hosted && !a.switching && a.store.is_some()
+}
+
+/// The sessions on the logins' folder a limit stopped.
+fn limited_on(m: &Model) -> Vec<LimitedOn> {
+    let f = peek(m).limit_stopped;
+    f.map_or_else(Vec::new, |f| f(m, &cfg(m).active_account().name))
+}
+
+/// The id of the login in use.
+fn in_use(m: &Model) -> &str {
+    let mut logins = peek(m).logins.iter();
+    logins.find(|l| l.current).map_or("", |l| l.id.as_str())
+}
+
+/// Whether a limit stopped other sessions than auto_switch last saw, or
+/// the same ones on another login: the list may show one stopped only
+/// after the reading its limit changed was looked at, or while a switch
+/// was under way. Rust-only.
+pub fn limits_changed(m: &Model) -> bool {
+    let (login, seen) = &peek(m).limits_seen;
+    if !switches_logins(m) {
+        return false;
+    }
+    let limited = limited_on(m);
+    &limited != seen || !limited.is_empty() && in_use(m) != login
+}
+
+/// Says of each of stay, sessions a limit stopped that no login has room
+/// for, that it stays stopped: once, until it isn't one of them.
+fn say_no_login(m: &mut Model, stay: &[LimitedOn], now: Ms) {
+    let a = accounts(m);
+    a.no_login.retain(|id| stay.iter().any(|s| &s.id == id));
+    // Not before the login in use was read, or known out: nothing has room
+    // until then.
+    let known = |l: &&LoginView| {
+        l.current
+            && (l.quota.fetched_at != 0 || !l.usage.out.is_empty() || !l.usage.problem.is_empty())
+    };
+    let Some(from) = a.logins.iter().find(known).map(|l| l.id.clone()) else {
+        return;
+    };
+    for s in stay {
+        if a.no_login.insert(s.id.clone()) {
+            rush_host::relogin::log_no_login(&s.id, &from, &a.logins, &s.model, now);
+        }
+    }
+}
 
 /// Moves new sessions to another login when the one in use is nearly out
 /// of its 5-hour or weekly usage, or a rush session was stopped by a
 /// limit on it, unless the default profile waits and so do the sessions a
-/// limit stopped (autoSwitch). Called after each reading of the logins.
+/// limit stopped (autoSwitch). Called after each reading of the logins
+/// that changed one, or once the sessions a limit stopped are others
+/// (limits_changed).
 pub fn auto_switch(m: &mut Model) -> Out {
     let now = m.clock.unwrap_or_else(rush_core::time::now);
-    let a = peek(m);
-    // Only the rush that leads switches logins (model.go:1100).
-    if !m.leads() || a.hosted || a.switching || a.store.is_none() {
+    if !switches_logins(m) {
         return Out::Idle;
     }
     let root = cfg(m).active_account();
-    let stopped = a.limit_stopped.is_some_and(|f| f(m, &root.name));
+    let limited = limited_on(m);
+    accounts(m).limits_seen = (in_use(m).to_string(), limited.clone());
+    let a = peek(m);
+    // What each does next; the sessions no login has room for wait for a
+    // reset, and hold nothing else up.
+    let (mut carry_on, mut switch, mut stay) = (false, None, Vec::new());
+    for s in &limited {
+        match after_limit(m, &s.model) {
+            AfterLimit::CarryOn => carry_on = true,
+            AfterLimit::Switch(to) => switch = switch.or(Some(*to)),
+            AfterLimit::Stay => stay.push(s.clone()),
+        }
+    }
+    let stopped = carry_on || switch.is_some();
     // A limit that stopped a session is proof, no reading to wait for: the
     // login it ran on is kept as out until it resets, so moving on from it
     // at once can't go back and forth.
-    let out = a
-        .logins
-        .iter()
-        .any(|l| l.current && l.quota.used("") >= 100.0);
-    if now - a.login_switched_at < SWITCH_GAP && !(stopped && out) {
+    let out = a.logins.iter().find(|l| l.current).is_some_and(|l| {
+        l.quota.used("") >= 100.0 || limited.iter().any(|s| l.usage.out_for(&s.model))
+    });
+    say_no_login(m, &stay, now);
+    if !stay.is_empty() && !has_room(m) && super::handoff::hand_off_stopped(m) == Out::Draw {
+        // The sessions whose profile hands on went to the next provider
+        // (handOffStopped).
+        return Out::Draw;
+    }
+    if now - peek(m).login_switched_at < SWITCH_GAP && !(stopped && out) {
         return Out::Idle;
     }
     if cfg(m).default_profile().limit() == LIMIT_WAIT && !stopped {
@@ -77,7 +160,7 @@ pub fn auto_switch(m: &mut Model) -> Out {
         .filter(|l| l.current || !super::guard::over(m, LOGINS_KIND, &l.id))
         .cloned()
         .collect();
-    if stopped && has_room(m) && logins.len() > 1 {
+    if carry_on {
         // Stopped under a login rush has switched away from since: the
         // one in use has room, so they carry on in it.
         let a = accounts(m);
@@ -97,13 +180,7 @@ pub fn auto_switch(m: &mut Model) -> Out {
             None => Out::Idle,
         };
     }
-    let to = next_login(&logins, stopped, now);
-    let (Some(to), true) = (to, logins.len() >= 2) else {
-        // With no login left with room, the sessions whose profile hands
-        // on go to the next provider (handOffStopped).
-        if stopped && !has_room(m) {
-            return super::handoff::hand_off_stopped(m);
-        }
+    let Some(to) = switch.or_else(|| next_login(&logins, false, now)) else {
         return Out::Idle;
     };
     // Early: the one in use still has room, so only sessions that start

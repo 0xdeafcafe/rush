@@ -169,6 +169,7 @@ pub fn logins(
         {
             v.usage = root.usage.clone();
             v.usage.problem = f.map(|f| f.problem.clone()).unwrap_or_default();
+            v.usage.out = f.map(|f| f.out.clone()).unwrap_or_default();
         } else {
             v.usage = f.cloned().unwrap_or_default();
         }
@@ -286,6 +287,42 @@ pub fn next_login(logins: &[LoginView], stopped: bool, now: Ms) -> Option<LoginV
             .unwrap_or(std::cmp::Ordering::Equal)
     })?;
     (best.quota.used("") < 100.0).then(|| (*best).clone())
+}
+
+/// What a session a usage limit stopped does next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AfterLimit {
+    /// The login in use has room for it: it carries on there.
+    CarryOn,
+    /// This login has: rush switches to it.
+    Switch(Box<LoginView>),
+    /// None has: it stays stopped until a limit resets.
+    Stay,
+}
+
+/// What a session on model that a limit stopped does next, in a view or in
+/// its own host. A login out of that model alone has no room for it,
+/// however little of its windows is used, nor is one over its pace moved
+/// to. Rust-only.
+pub fn after_limit(
+    logins: &[LoginView],
+    model: &str,
+    over: impl Fn(&LoginView) -> bool,
+    now: Ms,
+) -> AfterLimit {
+    let has_model = |l: &LoginView| !l.usage.out_for(model);
+    if has_room(logins, now) && logins.iter().any(|l| l.current && has_model(l)) {
+        return AfterLimit::CarryOn;
+    }
+    let fit: Vec<LoginView> = logins
+        .iter()
+        .filter(|l| l.current || has_model(l) && !over(l))
+        .cloned()
+        .collect();
+    match next_login(&fit, true, now) {
+        Some(to) => AfterLimit::Switch(Box::new(to)),
+        None => AfterLimit::Stay,
+    }
 }
 
 /// How fast q must be spent, in percent an hour, not to lose any of the

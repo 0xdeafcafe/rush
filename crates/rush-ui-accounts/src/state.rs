@@ -99,7 +99,7 @@ pub fn read(m: &mut Model) {
             // Other agents' accounts, with each reading of the list: a
             // session a limit stopped is in the list's (checkLimits).
             super::autoswitch::check_limits(m);
-            if !changed {
+            if !changed && !super::autoswitch::limits_changed(m) {
                 return Out::Idle;
             }
             // A session's usage reading arrives with the list's reading.

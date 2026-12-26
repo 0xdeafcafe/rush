@@ -542,7 +542,7 @@ impl Leftover {
         }
         rush_sys::events::log(
             "leftover-ended",
-            json!({"pid": self.pid, "cmd": self.cmd, "agent": self.agent, "procs": pids.len(),
+            json!({"pid": self.pid, "cmd": crate::endedcmd::safe_cmd(&self.cmd), "agent": self.agent, "procs": pids.len(),
                 "killed": killed, "why": "its agent exited and left it running"}),
         );
     }

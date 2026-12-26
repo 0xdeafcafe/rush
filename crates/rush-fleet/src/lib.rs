@@ -11,6 +11,7 @@ mod caches;
 pub mod disk;
 mod diskmap;
 mod emeritus;
+pub mod endedcmd;
 mod folder;
 mod git;
 mod hosted;
@@ -58,8 +59,8 @@ pub use loader::{
     Handle, Loader, ProcSource, STUCK_NEEDS, Snapshot, System, background_kind, is_print,
 };
 pub use logins::{
-    AccountView, Link, LoginView, chain, freshest, has_room, left as window_left, login_views,
-    next_login, read_lately, reading_key, urgency, week,
+    AccountView, AfterLimit, Link, LoginView, after_limit, chain, freshest, has_room,
+    left as window_left, login_views, next_login, read_lately, reading_key, urgency, week,
 };
 pub use machine::{
     Leftover, Machine, ProcRow, Reaper, Role, machine_rows, orphan_label, shell_cmd,

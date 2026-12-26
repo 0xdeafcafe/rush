@@ -14,6 +14,7 @@ use std::time::Duration;
 use rush_core::time::Ms;
 use rush_fleet::Leftover;
 use rush_fleet::Role;
+use rush_fleet::endedcmd::{safe_cmd, tree_cmds};
 use rush_sys::proc::Pid;
 
 use super::data::*;
@@ -40,7 +41,7 @@ pub fn after_reading(m: &mut Model, left: Vec<Leftover>) {
     left.retain(|l| {
         !rush_core::dryrun::would(
             "end-leftover",
-            &format!("pid {} {}", l.pid, rush_host::events::clip(&l.cmd)),
+            &format!("pid {} {}", l.pid, safe_cmd(&l.cmd)),
             &format!(
                 "still running after its agent “{}” stopped",
                 one_line(&l.agent)
@@ -50,7 +51,7 @@ pub fn after_reading(m: &mut Model, left: Vec<Leftover>) {
     due.retain(|r| {
         !rush_core::dryrun::would(
             "end-orphan",
-            &format!("pid {} {}", r.pid, rush_host::events::clip(&r.cmd)),
+            &format!("pid {} {}", r.pid, safe_cmd(&r.cmd)),
             &format!("orphaned for over 2m0s ({})", r.label),
         )
     });
@@ -127,7 +128,8 @@ fn end_leftovers(m: &mut Model, mut left: Vec<Leftover>) {
                     "leftover-ended",
                     serde_json::json!({
                         "agent": l.agent, "pid": l.pid, "procs": l.procs,
-                        "cmd": rush_host::events::clip(&l.cmd), "why": "still running after its agent stopped",
+                        "cmd": safe_cmd(&l.cmd),
+                        "cmds": tree_cmds(l.pid), "why": "still running after its agent stopped",
                     }),
                 );
             }

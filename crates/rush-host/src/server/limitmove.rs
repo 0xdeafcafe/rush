@@ -1,7 +1,7 @@
 //! A session a usage limit stopped moves to another login and carries on,
 //! with no view open to do it. The rules are the view's (rush-ui-accounts'
 //! autoswitch.rs): the profile that waits, borrowed logins, the runaway
-//! guard and rush-fleet's next_login. Rust-only.
+//! guard and rush-fleet's after_limit. Rust-only.
 //!
 //! A turn that ends on a limit is the only thing that starts it: nothing
 //! is watched and no timer waits. The limit is first kept with the
@@ -15,15 +15,14 @@
 //! that pays with its environment's credentials (Homed::own_pay) has no
 //! part in any of it: its limit isn't a saved login's.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use rush_core::adapter::Conn;
 use rush_core::guard::{self, Acct, Sample};
 use rush_core::time::{Ms, now};
-use rush_core::usage;
-use rush_fleet::{LoginView, login_views, next_login};
+use rush_core::usage::ModelOut;
+use rush_fleet::{AfterLimit, LoginView, after_limit, login_views};
 use rush_state::config::SWITCH_AT;
 use rush_state::vault::{LimitHit, LoginKeeper};
 use rush_state::{Config, LOGINS_KIND};
@@ -31,13 +30,15 @@ use serde_json::json;
 
 use super::{Host, State, same_conn};
 use crate::events::{log, log_event};
-use crate::relogin::{carry_on_stopped, host_spawn, mark_moved};
+use crate::relogin::{carry_on_stopped, host_spawn, log_no_login, mark_moved};
 
 type Keeper = Arc<dyn LoginKeeper>;
 
 impl Host {
     /// A turn of conn's ended on a usage limit, saying said. moves: the
-    /// session was due to move to the login in use, so it does.
+    /// session was due to move to the login in use, so it does. The limit
+    /// is kept before this returns: a view told of the session stopped
+    /// then never reads its login as one with room.
     pub(super) fn at_limit(&self, st: &State, conn: &Arc<dyn Conn>, said: &str, moves: bool) {
         let login = st.info.login.clone();
         let pays = st.cfg.kind == LOGINS_KIND && !login.is_empty() && !st.info.own_pay;
@@ -57,11 +58,11 @@ impl Host {
             said: said.to_string(),
             model: model.clone(),
         };
+        if let Some(k) = &keeper {
+            k.ran_out(&readings_path().to_string_lossy(), &login, &hit);
+        }
         let (h, conn) = (self.clone(), conn.clone());
         self.go("limit", move |_| {
-            if let Some(k) = &keeper {
-                k.ran_out(&readings_path().to_string_lossy(), &login, &hit);
-            }
             if moves {
                 h.relogin_from(conn);
             } else if let Some(k) = keeper {
@@ -105,41 +106,50 @@ impl Host {
         }
         let path = readings_path().to_string_lossy().into_owned();
         let in_use = k.login_in_use(&c);
-        let has_model = |l: &LoginView| !k.out_for(&path, &l.id, model);
-        let kept = read(k, &c, &path, &in_use, true);
-        if in_use != ran_on
-            && let Some(l) = kept.iter().find(|l| l.current)
-            && l.quota.room("", usage::LEAD, now())
-            && has_model(l)
-        {
+        let carry_on = |l: &[LoginView]| {
+            let to = l.iter().find(|l| l.current).map(|l| l.name.clone());
             log_event(
                 &id,
                 "limit-carry-on",
-                json!({"from": ran_on, "to": l.name, "why": "the login in use has room"}),
+                json!({"from": ran_on, "to": to, "why": "the login in use has room"}),
             );
-            self.relogin_from(conn);
-            return;
+            self.relogin_from(conn.clone());
+        };
+        // The login that just stopped it isn't one to carry on in, whatever
+        // its reading says.
+        let left = |mut all: Vec<LoginView>| {
+            for l in all.iter_mut().filter(|l| l.id == ran_on) {
+                l.usage.out.push(ModelOut {
+                    model: model.to_lowercase(),
+                    until: Ms::MAX,
+                });
+            }
+            all
+        };
+        let kept = left(read(k, &c, &path, &in_use, true));
+        if after_limit(&kept, model, |_| false, now()) == AfterLimit::CarryOn {
+            return carry_on(&kept);
         }
-        let mut logins = read(k, &c, &path, &in_use, false);
+        let mut logins = left(read(k, &c, &path, &in_use, false));
         let at = now();
         let over = past_pace(&c, &logins, at);
-        logins.retain(|l| l.current || has_model(l) && !over.contains(&guard_id(l)));
-        while let Some(to) = next_login(&logins, true, at) {
-            match switch(k, &c, &to) {
-                Ok(()) => return,
-                Err(e) => log_event(&id, "limit-switch-failed", json!({"to": to.name, "err": e})),
+        loop {
+            match after_limit(&logins, model, |l| over.contains(&guard_id(l)), at) {
+                AfterLimit::CarryOn => return carry_on(&logins),
+                AfterLimit::Switch(to) => {
+                    match switch(k, &c, &to) {
+                        Ok(()) => return,
+                        Err(e) => {
+                            log_event(&id, "limit-switch-failed", json!({"to": to.name, "err": e}))
+                        }
+                    }
+                    logins.retain(|l| l.id != to.id);
+                }
+                AfterLimit::Stay => break,
             }
-            logins.retain(|l| l.id != to.id);
         }
-        let why: BTreeMap<String, String> = read(k, &c, &path, &in_use, true)
-            .iter()
-            .map(|l| (l.name.clone(), why_not(l, at)))
-            .collect();
-        log_event(
-            &id,
-            "limit-no-login",
-            json!({"from": ran_on, "logins": why}),
-        );
+        let logins = read(k, &c, &path, &in_use, true);
+        log_no_login(&id, ran_on, &logins, model, at);
     }
 }
 
@@ -164,7 +174,7 @@ fn switch(k: &Keeper, c: &Config, to: &LoginView) -> Result<(), String> {
         Ok(false) => {}
     }
     mark_moved();
-    f["resumed"] = carry_on_stopped(&root, c, host_spawn).into();
+    f["resumed"] = carry_on_stopped(&root, c, &to.usage, host_spawn).into();
     log("login-switch", f);
     Ok(())
 }
@@ -217,21 +227,6 @@ fn past_pace(c: &Config, logins: &[LoginView], at: Ms) -> std::collections::Hash
 
 fn guard_id(l: &LoginView) -> String {
     format!("{LOGINS_KIND}:{}", l.id)
-}
-
-/// Why l wasn't moved to, for the events.
-fn why_not(l: &LoginView, at: Ms) -> String {
-    if l.borrowed {
-        return "borrowed".into();
-    }
-    if !l.usage.problem.is_empty() {
-        return l.usage.problem.clone();
-    }
-    if l.quota.fetched_at == 0 {
-        return "never read".into();
-    }
-    let mins = (at - l.quota.fetched_at) / 60_000;
-    format!("{:.0}% used, read {mins} min ago", l.quota.used(""))
 }
 
 /// Where every rush and session shares the logins' readings.

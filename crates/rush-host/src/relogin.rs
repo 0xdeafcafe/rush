@@ -7,6 +7,9 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
+use rush_core::time::Ms;
+use rush_core::usage::Reading;
+use rush_fleet::LoginView;
 use serde_json::json;
 
 use crate::events::log_event;
@@ -40,22 +43,30 @@ pub fn host_spawn(c: Config) -> Result<Config, String> {
 /// and once its turn is done when busy. One whose profile waits at a
 /// limit is moved all the same but left to wait; one running on a login
 /// in roomy (by id) that no limit stopped stays on it (reloginHosts). One
-/// that pays with its environment's credentials isn't told.
+/// that pays with its environment's credentials isn't told, nor one a
+/// limit stopped on a model the login in use, read as in_use, is out of:
+/// it would only stop again.
 pub fn relogin_hosts(
     root: &str,
     c: &rush_state::Config,
     roomy: &BTreeMap<String, String>,
+    in_use: &Reading,
     spawn: HostSpawn,
 ) -> (usize, usize) {
-    relogin_some(root, c, roomy, spawn, |_| true)
+    relogin_some(root, c, roomy, in_use, spawn, |_| true)
 }
 
 /// relogin_hosts for only the sessions on one of the logins agent's logins
 /// that a usage limit stopped: how many carry on. The others are left to
 /// move when they next start, or once their cache has cooled. Rust-only.
-pub fn carry_on_stopped(root: &str, c: &rush_state::Config, spawn: HostSpawn) -> usize {
+pub fn carry_on_stopped(
+    root: &str,
+    c: &rush_state::Config,
+    in_use: &Reading,
+    spawn: HostSpawn,
+) -> usize {
     let stopped = |i: &Info| i.limit.is_some() && !i.login.is_empty();
-    relogin_some(root, c, &BTreeMap::new(), spawn, stopped).0
+    relogin_some(root, c, &BTreeMap::new(), in_use, spawn, stopped).0
 }
 
 /// relogin_hosts for the sessions which picks.
@@ -63,6 +74,7 @@ pub fn relogin_some(
     root: &str,
     c: &rush_state::Config,
     roomy: &BTreeMap<String, String>,
+    in_use: &Reading,
     spawn: HostSpawn,
     which: impl Fn(&Info) -> bool,
 ) -> (usize, usize) {
@@ -78,7 +90,7 @@ pub fn relogin_some(
                 let dirs = dirs.clone();
                 s.spawn(move || {
                     rush_state::set_thread_dirs(dirs);
-                    relogin_host(info, root, c, roomy, spawn)
+                    relogin_host(info, root, c, roomy, in_use, spawn)
                 })
             })
             .collect();
@@ -95,6 +107,7 @@ fn relogin_host(
     root: &str,
     c: &rush_state::Config,
     roomy: &BTreeMap<String, String>,
+    in_use: &Reading,
     spawn: HostSpawn,
 ) -> (usize, usize) {
     if (info.account != root && !info.account.is_empty())
@@ -111,6 +124,14 @@ fn relogin_host(
             &info.id,
             "relogin",
             json!({"account": root, "how": "stays", "login": name, "why": "its own login still has room"}),
+        );
+        return (0, 0);
+    }
+    if info.limit.is_some() && in_use.out_for(&info.model) {
+        log_event(
+            &info.id,
+            "relogin",
+            json!({"account": root, "how": "none", "why": "the login in use is out of its model"}),
         );
         return (0, 0);
     }
@@ -182,6 +203,33 @@ fn relogin_host(
     } else {
         (0, 0)
     }
+}
+
+/// Says why session id, stopped by a limit on login from, goes to none of
+/// logins, each as it reads for model. Rust-only.
+pub fn log_no_login(id: &str, from: &str, logins: &[LoginView], model: &str, at: Ms) {
+    let why: BTreeMap<&str, String> = logins
+        .iter()
+        .map(|l| (l.name.as_str(), why_not(l, model, at)))
+        .collect();
+    log_event(id, "limit-no-login", json!({"from": from, "logins": why}));
+}
+
+fn why_not(l: &LoginView, model: &str, at: Ms) -> String {
+    if l.borrowed {
+        return "borrowed".into();
+    }
+    if !l.usage.problem.is_empty() {
+        return l.usage.problem.clone();
+    }
+    if l.usage.out_for(model) {
+        return format!("out of {model} until its limit resets");
+    }
+    if l.quota.fetched_at == 0 {
+        return "never read".into();
+    }
+    let mins = (at - l.quota.fetched_at) / 60_000;
+    format!("{:.0}% used, read {mins} min ago", l.quota.used(""))
 }
 
 /// Waits up to 3 s for a session a limit stopped, as was says, to carry on

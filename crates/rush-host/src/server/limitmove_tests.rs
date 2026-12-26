@@ -132,9 +132,6 @@ impl LoginKeeper for World {
     fn ran_out(&self, path: &str, id: &str, hit: &LimitHit) {
         plans::record_out(path.as_ref(), id, hit).unwrap();
     }
-    fn out_for(&self, path: &str, id: &str, model: &str) -> bool {
-        plans::out_for(path.as_ref(), id, model)
-    }
     fn use_login(&self, _: &Rush, l: &Login) -> std::io::Result<()> {
         self.did.lock().unwrap().push(format!("use {}", l.id));
         *self.using.lock().unwrap() = l.id.clone();
@@ -474,10 +471,32 @@ fn one_models_limit() {
     for id in ["a", "b"] {
         let u = &kept[&plans::login_key(id)].usage;
         assert!(u.seven_day.percent < 50.0, "{id} out for all: {u:?}");
-        let path = rush_state::dir().join("usage.json");
-        assert!(plans::out_for(&path, id, "claude-opus-5-5"));
-        assert!(!plans::out_for(&path, id, "claude-sonnet-5"));
+        assert!(u.reading().out_for("claude-opus-5-5"));
+        assert!(!u.reading().out_for("claude-sonnet-5"));
     }
+}
+
+// A view that moves them all to a login leaves the ones a limit stopped on
+// a model it's out of: told, each would only stop again.
+#[test]
+fn one_out_of_its_model_isnt_told_to_carry_on() {
+    let r = Rig::new(&["a"]);
+    let w = &r.world;
+    w.set("a", (0.0, 30.0), Some("seven_day_opus"));
+    r.start("opus", |_| {});
+    r.send("opus");
+    r.gave_up("opus");
+    assert_eq!(w.did("sent on ").len(), 1);
+    let c = Store::load().config;
+    let root = c.active_account().name;
+    let kept = plans::load_fetched_usage(&rush_state::dir().join("usage.json"));
+    let a = kept[&plans::login_key("a")].usage.reading();
+    let told = crate::relogin::relogin_hosts(&root, &c, &BTreeMap::new(), &a, |_| Err("no".into()));
+    assert_eq!(told, (0, 0));
+    crate::events::flush();
+    let how = r.events("opus", "relogin");
+    assert!(how.len() == 1 && how[0]["how"] == "none", "{how:?}");
+    assert_eq!(w.did("carried on on "), [""; 0]);
 }
 
 /// How a case of picks sets up its readings.
@@ -687,7 +706,10 @@ fn a_session_on_a_token_of_its_own_stays() {
     // As a view tells them all once it has switched, by hand or not.
     let root = Store::load().config.active_account().name;
     let c = Store::load().config;
-    let told = crate::relogin::relogin_hosts(&root, &c, &BTreeMap::new(), |_| Err("no".into()));
+    let told =
+        crate::relogin::relogin_hosts(&root, &c, &BTreeMap::new(), &Reading::default(), |_| {
+            Err("no".into())
+        });
     assert_eq!(told, (0, 0));
     // As one from before this build does all the same.
     let cl = Client::dial("token").unwrap();
@@ -696,6 +718,8 @@ fn a_session_on_a_token_of_its_own_stays() {
     r.until("token", "was told", |_| {
         !r.events("token", "account-move").is_empty()
     });
+    let how = r.events("token", "account-move");
+    assert!(how[0]["stays"].is_string(), "{how:?}");
     assert!(r.events("token", "relogin").is_empty());
     assert_eq!(w.did("sent on token").len(), 2);
     assert_eq!(w.did("carried on on "), ["b"]);

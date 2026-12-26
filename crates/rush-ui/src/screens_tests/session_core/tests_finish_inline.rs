@@ -219,4 +219,19 @@ fn a_handled_limit_is_noted_quietly() {
             ..a.clone()
         }
     ));
+    a.own_pay = true;
+    assert!(!limit_handled(&m, &a), "no login's room is for it");
+    a.own_pay = false;
+    // One that no login has room for on its model says so too.
+    a.limited = Some(Box::new(rush_core::agent::Limited {
+        model: "claude-opus-5-6".into(),
+    }));
+    assert!(limit_handled(&m, &a));
+    for l in &mut crate::accounts::accounts(&mut m).logins {
+        l.usage.out = vec![rush_core::usage::ModelOut {
+            model: "opus".into(),
+            until: now + 3_600_000,
+        }];
+    }
+    assert!(!limit_handled(&m, &a), "no login has room for its model");
 }

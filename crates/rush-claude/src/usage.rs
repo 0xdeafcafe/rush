@@ -85,6 +85,9 @@ pub struct Usage {
     pub org_type: String,
     #[serde(deserialize_with = "nd")]
     pub extra: bool,
+    /// The models it's out of alone, from FetchedUsage.out.
+    #[serde(skip)]
+    pub out: Vec<usage::ModelOut>,
 }
 
 impl Usage {
@@ -163,6 +166,7 @@ impl Usage {
             fetched_at: self.fetched_at,
             problem: self.problem.clone(),
             fetched: self.fetched,
+            out: self.out.clone(),
         }
     }
 }
@@ -420,8 +424,10 @@ impl OutOf {
     }
 }
 
-/// Reading u with the windows in out that still hold as full.
+/// Reading u with the windows in out that still hold as full, and the
+/// models it's out of alone.
 fn with_out(mut u: Usage, out: &[OutOf], now: Ms) -> Usage {
+    u.out.clear();
     for o in out {
         if !o.holds(&u, now) {
             continue;
@@ -429,7 +435,13 @@ fn with_out(mut u: Usage, out: &[OutOf], now: Ms) -> Usage {
         let w = match o.window.as_str() {
             "five_hour" => &mut u.five_hour,
             "seven_day" => &mut u.seven_day,
-            _ => continue,
+            _ => {
+                u.out.push(usage::ModelOut {
+                    model: o.model.clone(),
+                    until: o.until,
+                });
+                continue;
+            }
         };
         *w = Window {
             present: true,
@@ -539,18 +551,6 @@ pub fn record_out(path: &Path, id: &str, hit: &LimitHit) -> io::Result<()> {
         }
         true
     })
-}
-
-/// Whether login id is kept as out for model alone.
-pub fn out_for(path: &Path, id: &str, model: &str) -> bool {
-    let now = now();
-    load_fetched_usage(path)
-        .get(&login_key(id))
-        .is_some_and(|f| {
-            f.out
-                .iter()
-                .any(|o| o.window.is_empty() && o.until > now && o.model == family(model))
-        })
 }
 
 fn is_zero(t: &Ms) -> bool {
