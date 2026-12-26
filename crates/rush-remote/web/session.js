@@ -55,8 +55,7 @@ const callBody = c => {
 };
 const callWhat = c => { const i = c.Input || {};
   switch (c.Kind) {
-    // a harness that wraps each command in a shell of its own: the command
-    case K.SHELL: return i.Description || (i.Command || '').replace(/^\S*\/(?:ba|z)?sh -l?i?c\s+['"]?/, '').split('\n')[0] || '';
+    case K.SHELL: return i.Description || (i.Command || '').split('\n')[0] || '';
     case K.READ: case K.EDIT: case K.WRITE: case K.NOTE: case K.DELETE: return home(i.Path || i.Edits?.[0]?.Path);
     case K.MOVE: return `${home(i.Path)} → ${home(i.To)}`;
     case K.SEARCH: case K.GLOB: return i.Pattern || '';
@@ -239,15 +238,7 @@ function conversation(log, nameOf = () => '') {
         put(n, i, box);
       }
     },
-    // once, though the agent said it as its answer too; one another account
-    // would get past offers them
-    err(text, i, box) {
-      const same = t => t.replace(/\W+/g, ''), last = (box || log).lastElementChild;
-      if (last?.matches('.say,.err-line') && same(last._err || last.textContent) === same(text)) last.remove();
-      const n = el(`<div class=err-line><p>${esc(text).replace(/https?:\/\/[^\s)]+/g, u => `<a href="${u}" target=_blank rel=noopener>${u}</a>`)}</p>${ACCOUNT.test(text) ? '<button class="key key-on" data-switch>Switch account</button>' : ''}</div>`);
-      n._err = text;
-      return put(n, i, box);
-    },
+    err(text, i, box) { return put(el(`<div class=err-line>✗ ${esc(text)}</div>`), i, box); },
     // box's nodes above the log's, a run at the seam made one
     above(box) {
       const a = box.lastElementChild, b = log.firstElementChild;
@@ -284,8 +275,6 @@ function conversation(log, nameOf = () => '') {
   };
   return api;
 }
-// what an agent says when it's the account that's in the way
-const ACCOUNT = /subscription|billing|usage limit|rate limit|limit reached|quota|credit|log ?in|sign(ed)? ?in|logged (in|out)|authenticat|unauthori[sz]ed|api key|oauth|token (has )?expired/i;
 const drawn = new Set(['sent', 'message', 'call_updated', 'exchange', 'turn_end', 'error', 'plan']);
 
 // ── what an agent asks ──
@@ -442,13 +431,6 @@ function sessionScreen(m, id, init) {
   };
   $('#send').onclick = () => { if ($('#send').dataset.is !== 'stop') return say(false); if (Date.now() - stopAt > 700) op({op: 'interrupt'}); };
   $('#steer').onclick = () => say(true);
-  // your last message, sent again once the session is on another account
-  const sayAgain = async () => {
-    const e = evts.findLast(e => e.t === 'sent' && e.e?.Text && !e.e.Exchange && !e.from), text = e && said(e.e.Text)[0];
-    if (!sc.live || !text || text.from || text.note) return;
-    if (await op({op: 'send', text: text.text})) { stick = true; down(); }
-  };
-  log.addEventListener('click', e => { if (e.target.closest('[data-switch]')) accountSheet(m, info.kind || 'claude', sayAgain); });
   $('#halt').onclick = () => op({op: 'interrupt'});
 
   // Typing, pasting and dictation land in the box wherever you last
@@ -757,9 +739,9 @@ function sessionScreen(m, id, init) {
         }
       }
       const loose = u.trim().split('\n').filter(Boolean), MOST = 1500;
-      pane.innerHTML = `<div class=pane-head><span class=text-dim title="${esc(info.cwd)}">${files.length ? plural(files.length, 'file') + ' changed' : 'Nothing changed'} in ${esc(project(info.cwd))}, not committed</span><button class="key key-plain" data-again>refresh</button></div>
+      pane.innerHTML = `<div class=pane-head><span class=text-dim>${esc(home(info.cwd))}, not committed</span><button class="key key-plain" data-again>refresh</button></div>
         ${files.map((f, i) => `<details class=change${files.length <= 5 && f.lines.length < 300 ? ' open' : ''} data-i=${i}><summary><span class=what>${pathWords(f.name)}</span>${f.note ? `<span class=text-dim>${esc(f.note)}</span>` : ''}<span class=more>${counts(f.a, f.d)}</span></summary><div></div></details>`).join('')}
-        ${loose.length ? `<details${loose.length <= 8 ? ' open' : ''}><summary class=pane-title>${plural(loose.length, 'new file')}, not added to git</summary>${loose.slice(0, 200).map(x => `<div class=loose>${pathWords(x)}</div>`).join('')}${loose.length > 200 ? `<p class=text-dim>and ${loose.length - 200} more</p>` : ''}</details>` : ''}
+        ${loose.length ? `<h3 class=pane-title>new, not added to git</h3>${loose.slice(0, 200).map(x => `<div class=file>${pathWords(x)}</div>`).join('')}${loose.length > 200 ? `<p class=text-dim>and ${loose.length - 200} more</p>` : ''}` : ''}
         ${files.length || loose.length ? '' : '<div class=empty>nothing changed since the last commit</div>'}`;
       const fill = d => { const f = files[d.dataset.i], b = d.lastElementChild; if (d.open && !b.childElementCount) b.innerHTML = diffLines(f.lines.slice(0, MOST)) + (f.lines.length > MOST ? `<p class=text-dim>${f.lines.length - MOST} more lines not shown</p>` : ''); };
       $$('.change', pane).forEach(d => { fill(d); d.addEventListener('toggle', () => fill(d)); });
@@ -839,13 +821,10 @@ function sessionScreen(m, id, init) {
     if (!sc.live || tab !== 'overview') return;
     if (!v.turns && !v.window) { pane.innerHTML = '<div class=empty>nothing to count yet</div>'; return; }
     const tok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n || 0), mins = Math.round((v.workingMs || 0) / 6e4);
-    const pct = v.window ? Math.min(100, Math.round(100 * (v.context || 0) / v.window)) : 0;
-    // a history with no times in it (Claude Code's, read back) can't say how
-    // many turns it had or how long they took: those are left out
-    const timed = v.first > 0, stat = (k, x, more = '') => x ? `<div class=stat><small>${k}</small><b>${x}</b>${more}</div>` : '', models = Object.entries(v.models || {}).filter(([, c]) => c > 0);
-    pane.innerHTML = `<div class=stats>${stat('Spent', money(v.cost))}${stat('Context', v.window ? pct + '%' : tok(v.context), v.window ? `<small>${tok(v.context)} of ${tok(v.window)}</small><meter min=0 max=100 value=${pct}></meter>` : '')}${timed ? stat('Turns', v.turns) + stat('Working', mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : mins + 'm') : ''}${stat('Written', v.output ? tok(v.output) : '', '<small>tokens</small>')}${stat('Read from cache', v.cacheRead ? tok(v.cacheRead) : '', '<small>tokens</small>')}</div>
-      ${models.length > 1 ? `<h3 class=pane-title>Models</h3><table class=ttable>${models.sort((a, b) => b[1] - a[1]).map(([k, c]) => `<tr><td>${esc(modelName(k))}</td><td>${money(c)}</td></tr>`).join('')}</table>` : ''}
-      ${v.tools?.length ? `<h3 class=pane-title>Tools</h3><table class=ttable>${v.tools.map(t => `<tr><td>${esc(toolWords(t.name))}</td><td>${t.calls || 0}</td><td class=text-red>${t.failed ? `${t.failed} failed` : ''}</td></tr>`).join('')}</table>` : ''}`;
+    const pct = v.window ? Math.min(100, Math.round(100 * (v.context || 0) / v.window)) : 0, fact = (k, x) => x ? `<dt>${k}</dt><dd>${x}</dd>` : '';
+    pane.innerHTML = `<dl class=facts>${fact('turns', v.turns)}${fact('working', mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : mins + 'm')}${fact('spent', money(v.cost))}${fact('context', v.window ? `${tok(v.context)} of ${tok(v.window)} (${pct}%)` : tok(v.context))}${fact('in / out', `${tok(v.input)} / ${tok(v.output)}`)}${fact('cache', `${tok(v.cacheRead)} read, ${tok(v.cacheWrite)} written`)}
+        ${Object.entries(v.models || {}).filter(([, c]) => c > 0).map(([k, c]) => fact(esc(k), money(c))).join('')}${fact('MCP', (v.mcp || []).map(esc).join(', '))}</dl>
+      ${v.tools?.length ? `<h3 class=pane-title>tools</h3><table class=ttable>${v.tools.map(t => `<tr><td>${esc(t.name)}</td><td>${t.calls || 0}</td><td class=text-red>${t.failed ? `✗ ${t.failed}` : ''}</td></tr>`).join('')}</table>` : ''}`;
   };
   const drawMore = () => {
     const on = agentsNow(), sh = shellsNow();
@@ -903,7 +882,6 @@ function sessionScreen(m, id, init) {
     const pick = (k, label, l, now) => l.length ? `<label class=ask-for>${label}<select class=field data-set=${k}>${(l.some(x => x.id === now) ? l : [{id: now || ''}, ...l]).map(x => `<option value="${esc(x.id)}"${x.id === (now || '') ? ' selected' : ''}>${esc(x.name || x.id || 'default')}</option>`).join('')}</select></label>` : '';
     const html = `<dl class=facts><dt>agent</dt><dd>${esc(agentName(info.kind))}</dd><dt>folder</dt><dd>${esc(home(info.cwd))}</dd><dt>machine</dt><dd>${esc(m.name)}</dd>${info.costUsd ? `<dt>spent</dt><dd>${money(info.costUsd)}</dd>` : ''}</dl>
       <div class=ask-for><span>model</span><button class="field pick" data-model>${esc(modelWords(v, info.model) || 'default')}</button></div>
-      <div class=ask-for><span>account</span><button class="field pick" data-account>Switch account</button></div>
       ${pick('effort', 'effort', v?.efforts || [], info.effort)}${pick('mode', 'permissions', modes, info.permissionMode)}
       ${lim ? `<p>usage limit until ${hm(lim.resetsAt)}; it ${lim.continue ? 'carries on then' : 'waits for you'} <button class=key data-l=${lim.continue ? 0 : 1}>${lim.continue ? "don't carry on" : 'carry on then'}</button></p>` : ''}
       <div>${info.away ? `<p class=text-sub>${away ? "you're away" : 'your away is over'}${held_ ? ` · ${held_} held for you` : ''}</p><button class=key data-back>${away ? "I'm back" : 'ok'}</button>` : `<p class=text-dim>going away? it carries on without asking, for</p><div class="flex flex-wrap gap-1.5 pt-1">${[1, 2, 4, 8].map(h => `<button class=key data-h=${h}>${h}h</button>`).join('')}</div>`}</div>`;
@@ -921,7 +899,6 @@ function sessionScreen(m, id, init) {
       const t = e.target.closest('button');
       if (!t) return;
       if (t.dataset.model !== undefined) { const got = await pickModel(m, info.kind || 'claude', info.model); if (got && got !== info.model && await op({op: 'model', model: got})) { usedModel(m, info.kind || 'claude', got); toast('model: ' + modelWords(v, got)); } }
-      if (t.dataset.account !== undefined) { open?.close(); return accountSheet(m, info.kind || 'claude'); }
       if (t.dataset.l) op({op: 'limit', now: t.dataset.l === '1'});
       if (t.dataset.back !== undefined) op({op: 'away'});
       if (t.dataset.h) { const now = new Date(); if (await op({op: 'away', away: {from: now.toISOString(), until: new Date(+now + t.dataset.h * 3600e3).toISOString(), next: '0001-01-01T00:00:00Z'}})) toast(`away for ${t.dataset.h}h`); }

@@ -6,8 +6,7 @@
 // lists.js has the lists and forms, session.js a session, app.js the start.
 //
 // Routes are the hash, and the hash alone says what's on screen: #/ every
-// machine's sessions, #/s/<machine>/<id> one, #/new, #/feed, #/devices,
-// #/accounts.
+// machine's sessions, #/s/<machine>/<id> one, #/new, #/feed, #/devices.
 // Each screen is a scope: leaving it ends its streams and timers, and
 // anything still in flight from it is dropped, so nothing late ever draws
 // over the screen you're on. A request always names its machine.
@@ -88,11 +87,6 @@ const modelName = id => { const x = String(id || '').match(/^claude-([a-z]+)-(\d
 const marks = {blocked: '●', working: '✻', starting: '✻', idle: '◆', asleep: '◇', stopped: '·'};
 const stateWords = (st, needs) => st === 'blocked' ? 'needs ' + (needs || 'you') : st;
 const state = (st, needs) => `<span class="st-${esc(st)}"><i>${marks[st] || '·'}</i> ${esc(stateWords(st, needs))}</span>`;
-// what an agent says it's at, as a line of words: no markdown, and no
-// start of a script, which reads as noise
-const atWords = s => { const t = String(s || '').replace(/[*`#]+/g, '').replace(/\s+/g, ' ').trim(); return /^running\s+\S*[(){}$=;|]/.test(t) ? 'running a script' : t; };
-// a tool by its name as words: mcp__rush__contact_sheet is "contact sheet"
-const toolWords = n => { const own = String(n || '').startsWith('mcp__') ? n.split('__').pop() : String(n || ''); return own.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, (_, a, b) => a + ' ' + b.toLowerCase()); };
 const atWork = st => st === 'working' || st === 'starting';
 // md is the markdown agents write: fenced code, headings, lists, tables,
 // quotes, rules and paragraphs; inline code, bold, italic, strikethrough and

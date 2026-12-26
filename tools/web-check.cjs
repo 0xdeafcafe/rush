@@ -24,7 +24,7 @@ const out = (CallID, o = {}) => ({t: 'message', e: {ID: 'o' + CallID, Role: 'use
 const says = (Text, ID = Text) => ({t: 'message', e: {ID, Role: 'assistant', Parts: [{Kind: 0, Text}]}});
 const info = (o = {}) => ({t: 'info', e: {id: 'first', name: 'Index the library', kind: 'claude', state: 'working', cwd: '/Users/x/src/reader', model: 'claude-opus-5-6', ...o}});
 
-async function open(browser, opts, at = '', over = {}, app = false) {
+async function open(browser, opts, at = '', over = {}) {
   const ctx = await browser.newContext({serviceWorkers: 'block', colorScheme: 'dark', ...opts}), page = await ctx.newPage();
   page.setDefaultTimeout(5000);
   const x = {page, posts: [], errors: []};
@@ -32,7 +32,7 @@ async function open(browser, opts, at = '', over = {}, app = false) {
   await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url()), p = url.pathname, send = (json, status = 200) => route.fulfill({json, status});
     if (url.host !== 'rush.test') return route.abort();
-    if (['/', '/core.js', '/lists.js', '/session.js', '/term.js', '/app.js', '/app.css', '/icon.svg'].includes(p)) return route.fulfill({path: path.join(web, p === '/' ? 'index.html' : p), headers: {'Content-Security-Policy': CSP}});
+    if (['/', '/core.js', '/lists.js', '/session.js', '/app.js', '/app.css', '/icon.svg'].includes(p)) return route.fulfill({path: path.join(web, p === '/' ? 'index.html' : p), headers: {'Content-Security-Policy': CSP}});
     if (req.method() === 'POST') x.posts.push({p, ...req.postDataJSON()});
     for (const [k, f] of Object.entries(over)) if (p.endsWith(k)) return f(route, send, req);
     if (p === '/api/machines') return send([{name: 'desk', self: true}, {name: 'lab'}]);
@@ -48,8 +48,6 @@ async function open(browser, opts, at = '', over = {}, app = false) {
     if (p.endsWith('/feed')) return send({on: false});
     return send({error: 'no fixture'}, 404);
   });
-  // the pages, where the terminal app itself would be
-  if (!app) await page.addInitScript(() => localStorage.setItem('rush.pages', 'true'));
   await page.addInitScript(([d, l]) => {
     window.streams = [];
     window.EventSource = class {
@@ -64,7 +62,7 @@ async function open(browser, opts, at = '', over = {}, app = false) {
     window.talk = (...es) => { const s = streams.findLast(s => !s.closed && s.url.includes('/events')); es.forEach(e => s.emit(e)); };
     window.frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   }, [desk, lab]);
-  x.talk = async (...es) => { await page.waitForFunction(() => streams.some(s => !s.closed && s.url.includes('/events'))); await page.evaluate(async es => { talk(...es); await frames(); }, es); };
+  x.talk = async (...es) => { await page.evaluate(async es => { talk(...es); await frames(); }, es); };
   x.start = (...es) => x.talk({t: 'reset', e: {replay: true}}, ...es, {t: 'ready'}, info());
   x.shot = async name => { if (process.env.RUSH_KEEP) { await page.evaluate(() => frames()); await page.screenshot({path: path.join(process.env.RUSH_KEEP, 'web-' + name + '.png')}); } };
   x.fits = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'wider than the screen');
@@ -124,47 +122,6 @@ const checks = {
     await x.fits();
     return x;
   },
-  // a plan that ended: its error is said once, another account is a press
-  // away, and what failed is sent again on it
-  async accounts(b) {
-    const ended = "Claude Code can't use your Claude subscription, usually because your plan has ended · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)";
-    let now = 'a', steps = 0;
-    const acct = (id, name, o = {}) => ({id, name, email: name + '@example.com', plan: 'max', current: id === now, problem: '', limits: [], ...o});
-    const x = await open(b, PHONE, FIRST, {
-      '/accounts': (r, send) => send([{kind: 'claude', name: 'Claude Code', accounts: [acct('a', 'home', {problem: 'plan ended'}), acct('b', 'work', {limits: [{name: 'weekly', percent: 29, resets: Date.now() + 2 * 864e5}]})]}, {kind: 'codex', name: 'Codex', accounts: []}]),
-      '/accounts/use': (r, send, req) => { now = req.postDataJSON().id; return send({name: 'work', resumed: 0, waiting: 0, problem: ''}); },
-      '/accounts/signin': (r, send) => send({id: 'run', url: '', asks: false, code: '', ended: false, name: '', error: ''}),
-      '/accounts/signin/run': (r, send, req) => { if (req.method() === 'POST') steps = 1; return send({id: 'run', url: 'https://claude.ai/oauth', asks: true, code: '', ended: !!steps, name: steps ? 'third' : '', error: ''}); },
-    }), {page} = x;
-    await x.start({t: 'sent', e: {Text: 'look for unfinished work'}}, says(ended), {t: 'turn_end', e: {Err: ended}});
-    assert.equal((await page.innerText('#log')).split('usually because').length - 1, 1, 'the error is said once');
-    await x.shot('account-error');
-    await page.tap('[data-switch]');
-    await page.waitForSelector('#accounts .acct');
-    assert.equal(await page.locator('#accounts .accts').count(), 1, "only this session's agent");
-    await x.shot('account-pick');
-    await page.tap('.acct-pick:has-text("work")');
-    await page.waitForFunction(() => !document.querySelector('#accounts'));
-    await page.waitForTimeout(50);
-    assert.deepEqual(x.posts.slice(-2).map(({p, ...q}) => q), [{kind: 'claude', id: 'b'}, {op: 'send', text: 'look for unfinished work'}]);
-    await page.evaluate(() => { location.hash = '#/accounts'; });
-    await page.waitForSelector('#accts [data-add=claude]');
-    assert.equal(await page.locator('#accts .acct-pick[aria-pressed=true] b').innerText(), 'work');
-    await x.fits(); await x.shot('accounts');
-    await page.evaluate(() => { location.hash = '#/new'; });
-    await page.waitForFunction(() => /on work/.test(document.querySelector('#how small')?.textContent));
-    await page.tap('#how'); await page.tap('#acct');
-    await page.tap('#accounts .acct-pick:has-text("home")');
-    await page.waitForFunction(() => /on home/.test(document.querySelector('#how small').textContent));
-    await page.evaluate(() => { location.hash = '#/accounts'; });
-    await page.tap('[data-add=claude]');
-    await page.waitForSelector('#signinto a[href="https://claude.ai/oauth"]');
-    await x.shot('account-signin');
-    await page.fill('#signinto [name=code]', ' abc#def '); await page.tap('#signinto form .key');
-    await page.waitForFunction(() => !document.querySelector('#signinto'));
-    assert.equal(x.posts.at(-1).code, 'abc#def');
-    return x;
-  },
   // what an agent is told is drawn as whoever's it is, once
   async said(b) {
     const x = await open(b, PHONE, FIRST), {page} = x;
@@ -218,7 +175,8 @@ const checks = {
     assert.equal(await is(), 'Stop');
     await page.tap('#txt'); await page.keyboard.type('more'); assert.equal(await is(), 'Send');
     assert(await page.isVisible('#steer'));
-    await page.evaluate(() => { const b = document.querySelector('#send'); b.click(); b.click(); }); assert.equal(await is(), 'Stop');
+    await page.tap('#send'); assert.equal(await is(), 'Stop');
+    await page.tap('#send');
     assert.equal(x.posts.filter(p => p.op === 'interrupt').length, 0, 'a second tap meant for send stops nothing');
     await page.waitForTimeout(800); await page.tap('#send');
     await page.waitForFunction(() => true); assert.equal(x.posts.filter(p => p.op === 'interrupt').length, 1);
@@ -457,52 +415,6 @@ const checks = {
     await page.fill('#tok', 'right'); await page.press('#tok', 'Enter');
     await page.waitForSelector('#list .row');
     assert.equal(await page.isVisible('.machs'), false, 'one machine needs no picking');
-    return x;
-  },
-  // a keyboard and room: the terminal app itself, drawn as it's written,
-  // with keys, a paste and the mouse sent back as a terminal sends them
-  async terminal(b) {
-    const x = await open(b, WIDE, '#/s/desk/first', {'/term': (r, send) => send({id: 'x'}), '/term/x': r => r.fulfill({status: 204})}, true), {page} = x;
-    await page.waitForFunction(() => streams.some(s => s.url.endsWith('/term/x')));
-    const first = x.posts.find(p => p.p === '/api/term');
-    assert.equal(first.open, 'first'); assert(first.cols > 100 && first.rows > 40); assert.match(first.ground, /^#[0-9a-f]{6}$/);
-    const put = o => page.evaluate(async o => { streams.findLast(s => s.url.endsWith('/term/x')).emit(o); await frames(); }, o);
-    // cut inside a code, as a read of a pty may be
-    await put({o: '\x1b[?1049h\x1b[2J\x1b[1;1H\x1b[48;2;255;0;0m  \x1b[0m\x1b[3;1H\x1b[38;2;0;255;0m████\x1b[4;1H\x1b[48;2;0;'});
-    await put({o: '0;255m    \x1b]2;Index\x07\x1b[0m\x1b[6;1H日本\x1b[48;2;255;0;0m  '});
-    const at = (c, r) => page.evaluate(([c, r, first]) => { const v = document.querySelector('#term canvas'), w = v.width / first.cols, h = v.height / first.rows; return [...v.getContext('2d').getImageData((c + .5) * w, (r + .5) * h, 1, 1).data].slice(0, 3).join(); }, [c, r, first]);
-    assert.equal(await at(1, 0), '255,0,0'); assert.equal(await at(3, 2), '0,255,0'); assert.equal(await at(2, 3), '0,0,255');
-    assert.equal(await at(5, 5), '255,0,0', 'a wide character takes two cells');
-    assert.equal(await page.title(), 'Index');
-    const typed = () => x.posts.filter(p => p.p.endsWith('/term/x')).map(p => p.keys || '').join('');
-    await page.keyboard.type('hé'); await page.keyboard.press('Enter'); await page.keyboard.press('ArrowUp'); await page.keyboard.press('Shift+Enter'); await page.keyboard.press('Control+k'); await page.keyboard.press('Escape');
-    await page.evaluate(() => { const d = new DataTransfer(); d.setData('text/plain', 'a\r\nb\x1b[201~'); document.querySelector('#keys').dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, cancelable: true})); });
-    for (let i = 0; i < 40 && !typed().includes('\x1b[201~'); i++) await page.waitForTimeout(50);
-    assert(typed().includes('hé\r\x1b[A\x1b[13;2u\x1b[107;5u\x1b[27u\x1b[200~a\nb[201~\x1b[201~'), JSON.stringify(typed()));
-    const box = await page.locator('#term canvas').boundingBox();
-    await page.mouse.click(box.x + 2, box.y + 2); await page.mouse.wheel(0, 40);
-    for (let i = 0; i < 40 && !typed().includes('\x1b[<65'); i++) await page.waitForTimeout(50);
-    assert(typed().includes('\x1b[<0;1;1M\x1b[<0;1;1m')); assert.match(typed(), /\x1b\[<65;1;1M/);
-    await page.setViewportSize({width: 1000, height: 700});
-    for (let i = 0; i < 40 && !x.posts.some(p => p.size && p.size.cols < first.cols && p.size.rows < first.rows); i++) await page.waitForTimeout(50);
-    assert(x.posts.some(p => p.size && p.size.cols < first.cols && p.size.rows < first.rows), JSON.stringify([first, x.posts.filter(p => p.size)]));
-    // left, a session goes back to all of rush; closed, it's opened again
-    await put({end: true});
-    for (let i = 0; i < 40 && x.posts.filter(p => p.p === '/api/term').length < 2; i++) await page.waitForTimeout(50);
-    await page.waitForFunction(() => streams.filter(s => s.url.endsWith('/term/x')).length > 1);
-    assert.equal(x.posts.filter(p => p.p === '/api/term').at(-1).open, ''); assert.equal(await page.evaluate(() => location.hash), '#/');
-    await put({end: true}); await page.click('#termnote button'); await page.waitForFunction(() => streams.filter(s => s.url.endsWith('/term/x')).length > 2);
-    assert.equal(x.posts.filter(p => p.p === '/api/term').length, 3);
-    // and the pages are there for who wants them
-    await page.evaluate(() => { location.hash = '#/pages'; }); await page.waitForSelector('#list .row');
-    return x;
-  },
-  // a machine with an older rush has no terminal to give: the pages
-  async older(b) {
-    const x = await open(b, WIDE, FIRST, {}, true), {page} = x;
-    await page.waitForFunction(() => streams.some(s => s.url.includes('/events')));
-    assert.equal(await page.evaluate(() => location.hash), FIRST);
-    await x.start(says('Read it.')); assert.match(await page.innerText('#log'), /Read it/);
     return x;
   },
   async gone(b) {
