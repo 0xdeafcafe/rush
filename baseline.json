@@ -1,6 +1,6 @@
 {
- "commit": "e9d02ef1d76d29cc3a03281b117166cc91949353",
- "at": "2026-12-26T06:07:09Z",
+ "commit": "43c3d511bc26a91d29d349195172f704ce69d732",
+ "at": "2026-12-26T08:47:06Z",
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
@@ -647,34 +647,9 @@
    "value": 7977,
    "commit": "9df70072d538cf062bd62d6d87f31b6102a0691c"
   },
-  "serve: CPU to start, s": {
-   "kind": "info",
-   "value": 0.271,
-   "commit": "9df70072d538cf062bd62d6d87f31b6102a0691c"
-  },
   "serve: a listing, retained": {
    "kind": "heap",
    "value": 2408518,
-   "commit": "9df70072d538cf062bd62d6d87f31b6102a0691c"
-  },
-  "serve: footprint": {
-   "kind": "footprint",
-   "value": 6374656,
-   "commit": "9df70072d538cf062bd62d6d87f31b6102a0691c"
-  },
-  "serve: idle CPU": {
-   "kind": "cpu",
-   "value": 0.2762,
-   "commit": "9df70072d538cf062bd62d6d87f31b6102a0691c"
-  },
-  "serve: idle wake-ups": {
-   "kind": "wakeups",
-   "value": 92.7,
-   "commit": "9df70072d538cf062bd62d6d87f31b6102a0691c"
-  },
-  "serve: threads": {
-   "kind": "threads",
-   "value": 7,
    "commit": "9df70072d538cf062bd62d6d87f31b6102a0691c"
   },
   "ui: CPU to start, s": {
