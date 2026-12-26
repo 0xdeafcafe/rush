@@ -4184,8 +4184,8 @@ is made. Everything below is in `rush_ui::frame`.
 - **Provider usage and conversation density** (Rust-only). The top bar's
   Every account segment groups readings by provider, active account
   first and bold, using each account's first window or its cash balance.
-  Single-plan providers such as Kimi supply their own row. GLM in several
-  harnesses contributes the newest reading for its shared plan. Names
+  Single-plan providers such as Kimi supply their own row. GLM in Pi and
+  Claude Code contributes one reading from the shared Coding Plan key, using the fresher of the two harness caches. A separate ZCode account keeps its own meter. Names
   give way to glyphs, then a count of further providers, as space runs
   out. The conversation title and speaker omit a handle that just repeats
   the title. Overview still has it. Tabs lose counts before whole tabs
