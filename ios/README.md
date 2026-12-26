@@ -48,7 +48,7 @@ Tests: `xcodebuild -project Rush.xcodeproj -scheme Rush -destination
 ```sh
 RH=$(mktemp -d); python3 crates/rush-remote/testdata/mkfixture.py $RH $RH/acct $RH/proj
 RUSH_HOME=$RH CLAUDE_CONFIG_DIR=$RH/acct rush serve -listen 127.0.0.1:7979 &
-curl -s -X POST -H "Authorization: Bearer $(cat $RH/remote-token)" \
+curl -s -X POST -H "Authorization: Bearer $(RUSH_HOME=$RH rush remote token)" \
   -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:7979/api/pair
 ```
 

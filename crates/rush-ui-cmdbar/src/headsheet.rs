@@ -516,10 +516,34 @@ pub fn parse_new(s: &HeadStart, arg: &str) -> (HeadStart, String) {
             })
             .map(|a| a.kind.clone())
     };
+    // PROVIDER/MODEL as #new has it here: the first of its harnesses that
+    // runs that provider's models (headsheet's own order: Claude Code,
+    // Codex, Pi, then any).
+    let provider = |p: &str| {
+        let own = match p.to_ascii_lowercase().as_str() {
+            "anthropic" => find("claude"),
+            "openai" => find("codex"),
+            _ => None,
+        };
+        own.or_else(|| {
+            ["claude", "codex", "pi"]
+                .iter()
+                .find_map(|h| find(&format!("{p}-{h}")))
+        })
+        .or_else(|| {
+            let from = format!("{}-", p.to_ascii_lowercase());
+            s.agents
+                .iter()
+                .find(|a| !p.is_empty() && a.kind.to_ascii_lowercase().starts_with(&from))
+                .map(|a| a.kind.clone())
+        })
+    };
     word(&mut |w| {
         let (a, model) = match (find(w), w.split_once('/')) {
             (Some(a), _) => (Some(a), ""),
-            (None, Some((a, model))) => (find(a), model),
+            (None, Some((a, model))) if !model.is_empty() => {
+                (find(a).or_else(|| provider(a)), model)
+            }
             _ => (None, ""),
         };
         let Some(a) = a else { return false };

@@ -5,6 +5,7 @@
 //! current :138, SaveConfig :159, Peer :176, Token :188, the *Or ports
 //! :215-236).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -79,27 +80,121 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// Another machine's serve.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Peer {
     pub name: String,
     pub url: String,
+    /// What signs a request to it: "" when the keychain has it (key).
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub token: String,
+    /// The keychain item its token is in, a new one each sign-in, where
+    /// there's a keychain (Rust-only).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
     /// token is a sign-in of this rush's own, from a pairing code, which
     /// that machine can end by itself; else it's the machine's.
     #[serde(skip_serializing_if = "is_false")]
     pub paired: bool,
 }
 
+/// Never its token: a Peer in a log or a failed test says no secret.
+impl std::fmt::Debug for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Peer")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("key", &self.key)
+            .field("paired", &self.paired)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The tokens read from the keychain, by item: asking it starts a program.
+static TOKENS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
 impl Peer {
+    /// Its token, from the keychain when that's where it is. Never on the
+    /// UI thread the first time.
+    pub fn secret(&self) -> Result<String, String> {
+        if !self.token.is_empty() || self.key.is_empty() {
+            return Ok(self.token.clone());
+        }
+        let mut have = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+        let have = have.get_or_insert_default();
+        if let Some(t) = have.get(&self.key) {
+            return Ok(t.clone());
+        }
+        let t = rush_state::vault()
+            .get(&self.key)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "the keychain wouldn't give this rush its sign-in to {}: unlock it, or connect again",
+                    self.name
+                )
+            })?;
+        have.insert(self.key.clone(), t.clone());
+        Ok(t)
+    }
+
     /// The header that signs a request to it.
-    pub fn sign(&self) -> (&'static str, String) {
-        if self.paired {
-            ("Cookie", format!("rush_token={}", self.token))
+    pub fn sign(&self) -> Result<(&'static str, String), String> {
+        let t = self.secret()?;
+        Ok(if self.paired {
+            ("Cookie", format!("rush_token={t}"))
         } else {
-            ("Authorization", format!("Bearer {}", self.token))
+            ("Authorization", format!("Bearer {t}"))
+        })
+    }
+
+    /// Puts its token in the keychain, where there is one, so remote.json
+    /// says only which item it's in.
+    pub fn keep(&mut self) -> Result<(), String> {
+        let v = rush_state::vault();
+        if self.token.is_empty() || v.service().is_none() {
+            return Ok(());
+        }
+        let key = format!("machine-{}", hex(&rand_bytes(8)));
+        v.put(&key, self.token.as_bytes())
+            .map_err(|e| format!("the keychain didn't take the sign-in: {e}"))?;
+        // Only let go of here once it's sure to be there.
+        if v.get(&key).ok().as_deref() != Some(self.token.as_bytes()) {
+            let _ = v.forget(&key);
+            return Err("the keychain didn't keep the sign-in: unlock it and try again".into());
+        }
+        (self.key, self.token) = (key, String::new());
+        Ok(())
+    }
+
+    /// Takes its token out of the keychain, once nothing signs with it.
+    pub fn forget(&self) {
+        if self.key.is_empty() {
+            return;
+        }
+        let _ = rush_state::vault().forget(&self.key);
+        let mut have = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = have.as_mut() {
+            h.remove(&self.key);
         }
     }
+}
+
+/// Moves the sign-ins a remote.json from before still has written in it to
+/// the keychain. Those it won't take stay as they are.
+pub fn keep_tokens() {
+    if rush_state::vault().service().is_none()
+        || !load_raw().is_ok_and(|c| c.peers.iter().any(|p| !p.token.is_empty()))
+    {
+        return;
+    }
+    let _ = update_config(|c| {
+        for p in &mut c.peers {
+            let _ = p.keep();
+        }
+    });
 }
 
 /// How serve is reached (Config.reach).
@@ -166,9 +261,32 @@ pub fn load_raw() -> Result<Config, String> {
     }
 }
 
+/// Holds remote.json for one change; let go when dropped.
+fn lock_config() -> Result<std::fs::File, String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(dir().join("remote.json.lock"))
+        .map_err(|e| e.to_string())?;
+    // SAFETY: flock on a file this holds open.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(f)
+}
+
 /// Changes remote.json with f; a running serve sees it within a few
 /// seconds.
 pub fn update_config(f: impl FnOnce(&mut Config)) -> Result<(), String> {
+    // One at a time over every rush and serve: a change made from what
+    // another was changing would bring back a machine just taken away
+    // (Rust-only).
+    let _one = lock_config()?;
     let mut c = load_raw()?;
     f(&mut c);
     save_config(&c)
@@ -199,7 +317,8 @@ pub fn current() -> Config {
     plugins::with_switches(live.as_ref().map(|l| l.2.clone()).unwrap_or_default())
 }
 
-/// Writes remote.json, readable only by you: it holds peers' tokens.
+/// Writes remote.json, readable only by you: where there's no keychain it
+/// holds peers' tokens.
 pub fn save_config(c: &Config) -> Result<(), String> {
     let b = serde_json::to_vec_pretty(c).map_err(|e| e.to_string())?;
     write_private(&config_path(), &b)
@@ -279,36 +398,75 @@ pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// This machine's serve token, made on first use. Delete the file and
-/// restart serve to change it.
+/// The keychain item with this machine's own token, and the file that says
+/// it's there: a keychain that won't answer isn't one that has none, and
+/// making another token would sign out every hub.
+const OWN: &str = "serve-token";
+const OWN_KEPT: &str = "remote-token.kept";
+
+fn good(t: &str) -> bool {
+    t.len() >= 32
+}
+
+/// This machine's serve token, made on first use: in the keychain where
+/// there is one, else in a file only you can read (Go's, everywhere). One
+/// in the file from before moves to the keychain. `rush remote token new`
+/// changes it, once serve restarts.
 pub fn token() -> Result<String, String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = dir().join("remote-token");
-    if let Ok(b) = std::fs::read_to_string(&path)
-        && b.trim().len() >= 32
-    {
-        return Ok(b.trim().to_string());
+    let _one = lock_config()?;
+    let v = rush_state::vault();
+    let (file, kept) = (dir().join("remote-token"), dir().join(OWN_KEPT));
+    let written = std::fs::read_to_string(&file)
+        .map(|b| b.trim().to_string())
+        .ok()
+        .filter(|t| good(t));
+    if v.service().is_none() {
+        return match written {
+            Some(t) => Ok(t),
+            None => new_token_in(&file),
+        };
     }
-    let t = hex(&rand_bytes(32));
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    // create_new: two serves starting at once agree on one token.
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path);
-    match f {
-        Ok(mut f) => {
-            f.write_all(format!("{t}\n").as_bytes())
-                .map_err(|e| e.to_string())?;
-            Ok(t)
+    if written.is_none() && kept.exists() {
+        return v
+            .get(OWN)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|t| good(t))
+            .ok_or_else(|| {
+                "the keychain wouldn't give this machine's token: unlock it, or make another with rush remote token new".into()
+            });
+    }
+    let t = written.unwrap_or_else(|| hex(&rand_bytes(32)));
+    if v.put(OWN, t.as_bytes()).is_err() || v.get(OWN).ok().as_deref() != Some(t.as_bytes()) {
+        // No keychain to use (a locked one, over SSH): as before it.
+        if !file.exists() {
+            write_private(&file, format!("{t}\n").as_bytes())?;
         }
-        Err(e) => match std::fs::read_to_string(&path) {
-            Ok(b) => Ok(b.trim().to_string()),
-            Err(_) => Err(e.to_string()),
-        },
+        return Ok(t);
     }
+    write_private(&kept, b"in the keychain\n")?;
+    let _ = std::fs::remove_file(&file);
+    Ok(t)
+}
+
+fn new_token_in(file: &std::path::Path) -> Result<String, String> {
+    let t = hex(&rand_bytes(32));
+    write_private(file, format!("{t}\n").as_bytes())?;
+    Ok(t)
+}
+
+/// Another token for this machine, the old one no use once serve restarts.
+pub fn renew_token() -> Result<String, String> {
+    {
+        let _one = lock_config()?;
+        for f in ["remote-token", OWN_KEPT] {
+            match std::fs::remove_file(dir().join(f)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                _ => {}
+            }
+        }
+    }
+    token()
 }
 
 /// Where bin is on PATH, as exec.LookPath finds it.
@@ -337,7 +495,7 @@ mod tests {
                 name: "mini".into(),
                 url: "http://x".into(),
                 token: "t".into(),
-                paired: false,
+                ..Peer::default()
             }],
             web: true,
             ..Config::default()

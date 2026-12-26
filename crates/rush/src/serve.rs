@@ -14,7 +14,7 @@ use std::time::Duration;
 use rush_core::adapter::Registry;
 use rush_host::BinStamp;
 use rush_remote::others::Other;
-use rush_remote::{Ctx, Peer, Server, Session, StartRequest, load_config, save_config, token};
+use rush_remote::{Ctx, Peer, Server, Session, StartRequest, load_config, token};
 
 use crate::flags::Flags;
 use serde_json::{Value, json};
@@ -23,7 +23,10 @@ pub const REMOTE_USAGE: &str = "rush serve [--listen ADDR]
         serve this machine's sessions to the web app and to rush elsewhere;
         127.0.0.1:7878 unless remote.json or --listen says. See docs/remote.md.
   rush remote token                    this machine's serve token
-  rush remote add NAME URL TOKEN       show another machine's serve here
+  rush remote connect LINK             add another machine by the link its Pair a device shows, and
+                                       show its agents here
+  rush remote add NAME URL TOKEN       the same with its serve token; - reads the token from stdin,
+                                       where ps and the shell's history don't see it
   rush remote attach NAME              keep NAME's sessions in this machine's rush (list, view, send,
                                        answer, stop) until it ends; start them with rush session --on NAME start
   rush remote remove NAME
@@ -41,6 +44,7 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
     if !fs.s("listen").is_empty() {
         cfg.listen = fs.s("listen");
     }
+    rush_remote::config::keep_tokens();
     let tok = token()?;
     let push = rush_remote::push::Push::load(&cfg.origin)?;
     let mut srv = Server::new(cfg.clone(), tok, reg.clone());
@@ -161,13 +165,17 @@ fn move_onto(exe: &Path) -> String {
     format!("couldn't start the installed rush: {err}")
 }
 
-/// rush remote token|list|add|attach|remove.
+/// rush remote token|list|connect|add|attach|remove.
 pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
-    let mut cfg = load_config()?;
+    let cfg = load_config()?;
     let sub = args.first().map_or("", String::as_str);
     match (sub, args.len()) {
-        ("token", _) => {
-            let t = token();
+        ("token", n) => {
+            let t = if n == 2 && args[1] == "new" {
+                rush_remote::config::renew_token()
+            } else {
+                token()
+            };
             let _ = writeln!(stdout, "{}", t.as_deref().unwrap_or(""));
             return t.map(|_| ());
         }
@@ -177,22 +185,49 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
             }
             return Ok(());
         }
+        ("connect", 2) => {
+            let (at, code) = rush_remote::connect::parse_link(&args[1]);
+            let (name, left) = rush_remote::connect::connect(&at, &code)?;
+            let _ = writeln!(stdout, "connected to {name}");
+            if left {
+                let _ = writeln!(
+                    stdout,
+                    "its Devices still list this machine's earlier sign-in: unpair it there"
+                );
+            }
+            return Ok(());
+        }
         ("add", 4) => {
-            let (name, u, tok) = (&args[1], args[2].trim_end_matches('/'), &args[3]);
+            let (name, u, mut tok) = (&args[1], args[2].trim_end_matches('/'), args[3].clone());
+            if tok == "-" {
+                tok.clear();
+                std::io::stdin()
+                    .read_line(&mut tok)
+                    .map_err(|e| e.to_string())?;
+                tok = tok.trim().to_string();
+            }
             if let Some(why) = rush_remote::client::unsafe_url(u) {
                 return Err(why);
             }
             if name.is_empty() || name.contains(['/', ' ']) {
                 return Err("a machine's name has no spaces or slashes".into());
             }
-            cfg.peers.retain(|p| &p.name != name);
-            cfg.peers.push(Peer {
+            let mut p = Peer {
                 name: name.clone(),
                 url: u.into(),
-                token: tok.clone(),
-                paired: false,
-            });
-            return save_config(&cfg);
+                token: tok,
+                ..Peer::default()
+            };
+            p.keep()?;
+            let mut was = Vec::new();
+            rush_remote::config::update_config(|c| {
+                was.extend(c.peers.extract_if(.., |p| &p.name == name));
+                c.peers.push(p);
+            })?;
+            for p in was {
+                p.forget();
+            }
+            return Ok(());
         }
         ("attach", 2) => {
             let Some(p) = cfg.peer(&args[1]) else {
@@ -218,8 +253,10 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
             return rush_remote::attach::attach(&ctx, &p, &log);
         }
         ("remove", 2) => {
-            cfg.peers.retain(|p| p.name != args[1]);
-            return save_config(&cfg);
+            if let Some(l) = rush_remote::connect::disconnect(&args[1])? {
+                let _ = writeln!(stdout, "{l}");
+            }
+            return Ok(());
         }
         _ => {}
     }
@@ -278,23 +315,20 @@ fn remote_session(
     let rest = &args[1..];
     let as_json = rest.iter().any(|a| a == "--json" || a == "--json=true");
     let call = |method: &str, path: &str, body: Option<Value>| -> Result<Vec<u8>, String> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent: ureq::Agent = rush_remote::client::agent_for(&p)?.build().into();
         let url = format!("{}{path}", p.url);
-        let auth = format!("Bearer {}", p.token);
+        let (by, auth) = p.sign()?;
         let res = if method == "POST" {
             let b = serde_json::to_vec(&body.unwrap_or(Value::Null)).unwrap_or_default();
             agent
                 .post(&url)
-                .header("Authorization", &auth)
+                .header(by, &auth)
                 .header("Content-Type", "application/json")
                 .send(&b[..])
         } else {
             agent
                 .get(&url)
-                .header("Authorization", &auth)
+                .header(by, &auth)
                 .header("Content-Type", "application/json")
                 .call()
         };
@@ -448,13 +482,11 @@ fn remote_session(
 /// Prints a remote session's events as they come: each as a JSON line
 /// with --json, else what's said.
 fn remote_watch(p: &Peer, id: &str, as_json: bool, stdout: &mut dyn Write) -> Result<(), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent: ureq::Agent = rush_remote::client::agent_for(p)?.build().into();
+    let (by, auth) = p.sign()?;
     let res = agent
         .get(&format!("{}/api/sessions/{id}/events", p.url))
-        .header("Authorization", &format!("Bearer {}", p.token))
+        .header(by, &auth)
         .call()
         .map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
@@ -554,14 +586,13 @@ mod tests {
     #[test]
     fn remote_list_add_remove() {
         let mut out = Vec::new();
-        remote_cmd(&s(&["add", "box", "http://box:7878/", "tok"]), &mut out).unwrap();
+        remote_cmd(&s(&["add", "box", "https://box:7878/", "tok"]), &mut out).unwrap();
         remote_cmd(&s(&["list"]), &mut out).unwrap();
-        assert_eq!(String::from_utf8_lossy(&out), "box  http://box:7878\n");
+        assert_eq!(String::from_utf8_lossy(&out), "box  https://box:7878\n");
         assert!(remote_cmd(&s(&["add", "b x", "http://x", "t"]), &mut out).is_err());
-        assert_eq!(
-            remote_cmd(&s(&["add", "x", "ftp://x", "t"]), &mut out).unwrap_err(),
-            "the URL starts https:// (or http:// over a tailnet)"
-        );
+        for url in ["ftp://x", "http://box:7878"] {
+            assert!(remote_cmd(&s(&["add", "x", url, "t"]), &mut out).is_err());
+        }
         remote_cmd(&s(&["remove", "box"]), &mut out).unwrap();
         out.clear();
         remote_cmd(&s(&["list"]), &mut out).unwrap();

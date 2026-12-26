@@ -232,6 +232,12 @@ fn limit_stopped_sessions() {
     m.agents = vec![a.clone()];
     assert!(limit_stopped(&m, &root));
     assert!(!limit_stopped(&m, "elsewhere"));
+    m.agents[0].peer = "studio".into();
+    assert!(
+        !limit_stopped(&m, &root),
+        "another machine's moves no login"
+    );
+    m.agents[0].peer.clear();
     m.agents[0].job.state = State::Stopped;
     assert!(
         !limit_stopped(&m, &root),

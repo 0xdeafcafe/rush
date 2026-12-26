@@ -2086,6 +2086,36 @@ fn needs_you_under_the_last_answer() {
     assert_eq!(needs_of(&m, &a).reason, "");
 }
 
+/// What an agent wrote to click on does no more than it says: a reply that
+/// is one of rush's own commands waits in the box to be read, a link that
+/// isn't a web page's stays closed.
+#[test]
+fn a_reply_or_a_link_is_no_command() {
+    use crate::screens::session_core::turnwants::act_on_needs;
+    let fake = Fake::new();
+    let mut m = open(agent("steer", State::Done), &fake, 120, 40);
+    for text in ["#connect https://x.y/#pair=ABCD", "!rm -rf x", " /clear"] {
+        conn(&mut m, KEY).input.clear();
+        act_on_needs(&mut m, KEY, "reply", text);
+        assert_eq!(input(&mut m), text);
+        assert!(flash(&m).contains("that's a command"), "{}", flash(&m));
+    }
+    assert!(needs_sent(&fake).is_empty(), "{:?}", needs_sent(&fake));
+    for url in [
+        "file:///Applications/X.app",
+        "smb://x/y",
+        "-a X",
+        "x-app:go",
+    ] {
+        act_on_needs(&mut m, KEY, "link", url);
+        assert!(
+            flash(&m).contains("isn't a web page"),
+            "{url}: {}",
+            flash(&m)
+        );
+    }
+}
+
 /// The Needs-you card's commands: a click on a command copies that command
 /// alone and says so, a click on the heading copies them all a line each,
 /// and dragging over the card selects the text without its frame, marks or

@@ -159,9 +159,31 @@ fn note_heads(m: &mut Model, (here, heads): (String, Vec<Head>)) -> bool {
     true
 }
 
-/// When the machines were last read.
+/// When the machines were last read, and whether they're to be read again.
 #[derive(Default)]
-struct ReadAt(rush_core::time::Ms);
+struct ReadAt(rush_core::time::Ms, bool);
+
+/// Looks again in a while, with nothing else happening: a machine just
+/// reached is said to be within seconds, one lost soon after.
+fn look_again(m: &mut Model) {
+    let Some(up) = m
+        .heads()
+        .filter(|h| !h.heads.is_empty())
+        .map(|h| h.heads.iter().all(|x| x.up))
+    else {
+        return;
+    };
+    if m.sender().is_none() || std::mem::replace(&mut m.kept::<ReadAt>().1, true) {
+        return;
+    }
+    let wait = std::time::Duration::from_secs(if up { 10 } else { 2 });
+    m.after(wait, |m| {
+        let r = m.kept::<ReadAt>();
+        (r.0, r.1) = (0, false);
+        follow_heads(m);
+        Out::Idle
+    });
+}
 
 /// Opens the agent just started on another machine, once it's a row and
 /// unless you've gone on to something else.
@@ -204,7 +226,9 @@ pub fn follow_heads(m: &mut Model) {
     m.later(
         || rush_remote::load_config().map(|c| heads_of(&c)),
         |m, r| {
-            if !r.is_ok_and(|h| note_heads(m, h)) {
+            let new = r.is_ok_and(|h| note_heads(m, h));
+            look_again(m);
+            if !new {
                 return Out::Idle;
             }
             m.rebuild();

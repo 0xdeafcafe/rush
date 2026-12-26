@@ -84,6 +84,7 @@ fn sign_in(url: &str, code: &str) -> Result<Peer, String> {
                 url: url.into(),
                 token,
                 paired: true,
+                ..Peer::default()
             })
         }
         (401, _) => Err("that code was used, or ran out: get a new one there".into()),
@@ -126,8 +127,9 @@ fn name_of(said: &str, url: &str) -> String {
 }
 
 /// Signs in to the machine at url with a one-time code and keeps it, its
-/// agents listed here from then on. Its name here.
-pub fn connect(url: &str, code: &str) -> Result<String, String> {
+/// agents listed here from then on. Its name here, and whether an earlier
+/// sign-in there is still to be ended by hand.
+pub fn connect(url: &str, code: &str) -> Result<(String, bool), String> {
     if url.is_empty() {
         return Err("paste the link Pair a device shows there".into());
     }
@@ -143,6 +145,11 @@ pub fn connect(url: &str, code: &str) -> Result<String, String> {
     let same = |a: &str, b: &str| {
         a == b || rush_providers::apis::origin(a) == rush_providers::apis::origin(b)
     };
+    if let Err(e) = p.keep() {
+        // Not kept, it isn't left signed in there with nobody holding it.
+        sign_out(&p);
+        return Err(e);
+    }
     let mut was = None;
     let kept = update_config(|c| {
         // The same machine again is its new sign-in, under the name it has.
@@ -161,14 +168,16 @@ pub fn connect(url: &str, code: &str) -> Result<String, String> {
         c.attach_peers = true;
     });
     if let Err(e) = kept {
-        // Not kept, it isn't left signed in there with nobody holding it.
         sign_out(&p);
+        p.forget();
         return Err(e);
     }
-    if let Some(old) = was {
-        sign_out(&old);
-    }
-    Ok(p.name)
+    let left = was.is_some_and(|old| {
+        let left = old.paired && !sign_out(&old);
+        old.forget();
+        left
+    });
+    Ok((p.name, left))
 }
 
 /// Whether p is this machine's own serve: both say the same devices, the
@@ -213,7 +222,10 @@ fn sign_out(p: &Peer) -> bool {
 pub fn disconnect(name: &str) -> Result<Option<String>, String> {
     let p = current().peer(name);
     update_config(|c| c.peers.retain(|p| p.name != name))?;
-    Ok(p.filter(|p| !sign_out(p)).map(|p| {
+    let Some(p) = p else { return Ok(None) };
+    let out = sign_out(&p);
+    p.forget();
+    Ok((!out).then(|| {
         if p.paired {
             format!("unpair this machine there too: {name} › Settings › Remote › Devices")
         } else {

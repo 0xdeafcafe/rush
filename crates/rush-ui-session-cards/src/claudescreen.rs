@@ -338,6 +338,9 @@ pub fn open_screen(m: &mut Model, key: &str, screen: &str) -> Out {
     let Some(a) = crate::sess::agent(m, key).cloned() else {
         return Out::Idle;
     };
+    if m.elsewhere(key, &format!("/{screen} is set")) {
+        return Out::Draw;
+    }
     let harness = harness_name(&m.reg, &a.kind);
     let Some(ad) = m
         .reg
@@ -503,6 +506,12 @@ pub fn rush_screen(m: &mut Model, key: &str, screen: &str) -> Out {
     let Some(a) = crate::sess::agent(m, key).cloned() else {
         return Out::Pass;
     };
+    // What these change is this machine's: not what its agent goes by.
+    if !matches!(screen, "status" | "context" | "usage" | "stats")
+        && m.elsewhere(key, &format!("/{screen} is set"))
+    {
+        return Out::Draw;
+    }
     let kind = kind_of(m, key);
     let cwd = session_cwd(m, key, &a);
     let p = acct_of(m, &a);

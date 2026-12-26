@@ -97,7 +97,7 @@ server in front of those hosts. This is the simpler plan that replaced
   machines (`name`, `url`, `token`). The hub proxies `/m/<name>/api/…` to them
   with their token. Peers come from local config only, never from requests.
   Machines reach each other over Tailscale, with no enrolment or node channel.
-- **Auth.** Each serve has one random token in `remote-token` (0600). Native
+- **Auth.** Each serve has one random token in the keychain, or `remote-token` (0600) where there's none. Native
   clients (rush on another machine, a hub) send it as `Authorization: Bearer`.
   A browser signs in once, with the token or a pairing code, at `/api/login`,
   and becomes a **device** of its own (`remote-devices.json`, 0600): its
@@ -268,9 +268,9 @@ server in front of those hosts. This is the simpler plan that replaced
   kept in remote.json with `"paired": true` and sent as the cookie a device
   sends, so it works with any serve that pairs phones. That machine lists it
   under Devices and can end it; its own token never leaves it. The code goes
-  to no address the link redirects to, and never over plain `http://` except
-  to this machine, a private network or Tailscale. Connecting a machine again
-  is a new sign-in, not a second one. `x` twice on its row takes it away.
+  to no address the link redirects to, and only over https (or to this
+  machine itself). Connecting a machine again is a new sign-in, not a second
+  one. `x` twice on its row takes it away.
   An open rush follows the connected machines itself, so this one needs no
   serve; where a serve or another rush follows one already, it's left to that.
   `rush remote add NAME URL TOKEN`, with the machine's token, still works.
@@ -285,17 +285,54 @@ server in front of those hosts. This is the simpler plan that replaced
   - *A stolen sign-in.* It can't make a pairing code, here or through a hub
     (`/m/<name>/`, which passes on only named routes), so unpairing it ends
     it. Taking a machine away, or connecting again, signs the old one out
-    there (`/api/logout` revokes); one unused for 90 days runs out. Pairings
+    there (`/api/logout` revokes), and says so when that couldn't be done, to
+    unpair it there by hand; one unused for 90 days runs out. Pairings
     and their ends are in events.jsonl.
-  - *A machine that's been taken over.* What it sends is shown, never acted
-    on here. Its folders are made clean and put under the placeholder nothing
-    can enter; the images, logins, sessions and folders its records name are
-    dropped (`local_info`); its ids are letters, digits, `-`, `_` and `:`; its
-    commands' ▶ and `!` in its conversations don't run here; lines and lists
-    have a limit; and control characters never reach the terminal.
-  - *What's left.* The sign-in is in remote.json, readable by you alone: any
-    program running as you can read it, as it can your SSH keys. And a
-    machine you connect to sees what you send it.
+  - *A machine that's been taken over.* It can say anything, so what it says
+    is put right as it comes in (`attach.rs`: `local_info`, `local_event`),
+    before any screen has it: its folders are made clean and put under a
+    placeholder nothing can enter, in its records and in its conversations'
+    own events; the logins, sessions, profiles, plugins, pictures' paths and
+    output files it names are dropped; its agents are all under one account,
+    `@NAME`, that no login here has. Its ids are letters, digits, `-`, `_`
+    and `:`; lines and lists have a limit; control characters never reach the
+    terminal. Then each place that acts asks again (`Model::peer_of`, true
+    even once the row has gone): ▶ and `!` run nothing, its usage limit moves
+    no login, resume, fork and hand over start nothing, no process here is
+    signalled for it, `/permissions`, `/hooks` and the like, and Memory,
+    aren't opened on this machine's own. A link it wrote opens only when
+    it's a web page's, else it's copied; a path in a reply it suggests isn't
+    turned into a picture sent to it. What you click can still send it words.
+  - *What an agent writes, wherever it is.* A suggested reply that is itself
+    a command (`#…`, `/…`, `!…`) waits in the message box instead of going on
+    the click, and "opens the link" opens web pages only.
+  - *Sharing a connection.* What's in front of serve may put several people's
+    requests on one connection, so a request whose body's end isn't plain
+    (`Transfer-Encoding`, two lengths, one too long) is refused and its
+    connection closed (`http.rs`): a body never becomes the next request.
+  - *Keeping the keys.* On a Mac the sign-in to each machine is in the
+    keychain, one item a sign-in, and so is this machine's own token
+    (`rush_state::vault`); remote.json says only which item. A plain one from
+    before is moved there and its file removed. A keychain that won't answer
+    is said to be so; it never makes another token by itself. With no
+    keychain (Linux) both are in files only you can read. serve keeps only a
+    hash of what its devices sign in with, and a `Peer` printed says no token.
+  - *Unpairing.* A device could run agents here, and an agent reads what you
+    can, this machine's token too. So unpairing one also changes that token
+    (`rush remote token new` does it by hand): whoever signed in with it, a
+    machine added with `rush remote add` for one, is let go. What the device's
+    agents already did, or read, stays done: if it was stolen, stop those
+    agents and unpair this machine from others too. A device that takes
+    itself away only signs out.
+  - *Strangers.* Before it's signed in, a request may send 1 MB; a request's
+    head has 10 seconds in all and its body a minute and what 50 KB a second
+    takes; 512 connections are open at most. Ten wrong pairing codes void the
+    live ones; a new one starts with all its guesses.
+  - *Through a hub.* A machine's answer comes from the hub's address, so only
+    its content headers pass, as JSON, events, plain text or bytes: it sets no
+    cookie there and is no page. A path with a step up in it is refused.
+  - *What's left.* A program running as you can ask the keychain as rush does,
+    and read what you can. And a machine you connect to sees what you send it.
 - **Which machine you're on.** With a machine connected, the rule under the
   header of the Agents screen is a switch: all machines, this one, or one
   other (click it, `ctrl+] e` or `alt+e` for the next, or `#on MACHINE`). With another
@@ -412,7 +449,7 @@ server in front of those hosts. This is the simpler plan that replaced
   it can locally. Clients don't retry ops on their own.
 - Renaming devices, and pairing without rush open on the machine (a code
   comes only from Settings there, or `POST /api/pair` with the token). Rotate
-  a machine's token by deleting `remote-token` and restarting serve; that
+  a machine's token with `rush remote token new` and restarting serve; that
   doesn't sign out devices, which have their own.
 - SSH port forwarding, `exec`, subsystems (sftp) and agent forwarding: a
   session is rush and nothing else.

@@ -75,16 +75,22 @@ fn send(m: &mut Model) {
     }
 }
 
-fn came(m: &mut Model, at: &str, r: Result<String, String>) -> Out {
+fn came(m: &mut Model, at: &str, r: Result<(String, bool), String>) -> Out {
     super::remote::changed(m);
     match r {
-        Ok(name) => {
+        Ok((name, left)) => {
             if m.sheet_as::<ConnectSheet>().is_some() {
                 m.sheet = None;
             }
-            m.flash(&format!(
-                "connected to {name} · its agents list here in a moment · ctrl+] e shows only its"
-            ));
+            if left {
+                m.flash(&format!(
+                    "connected to {name} · its Devices still list this machine's earlier sign-in: unpair it there"
+                ));
+            } else {
+                m.flash(&format!(
+                    "connected to {name} · its agents list here in a moment · ctrl+] e shows only its"
+                ));
+            }
         }
         Err(e) => match m.sheet_as::<ConnectSheet>() {
             // The address stays: a code works once, so only it is asked

@@ -51,7 +51,7 @@ pub fn unsafe_url(url: &str) -> Option<String> {
 
 /// What asks p: never somewhere p points it to, nor through a proxy that
 /// would read it.
-pub(crate) fn agent_for(p: &Peer) -> Result<ureq::config::ConfigBuilder<AgentScope>, String> {
+pub fn agent_for(p: &Peer) -> Result<ureq::config::ConfigBuilder<AgentScope>, String> {
     if let Some(why) = unsafe_url(&p.url) {
         return Err(why);
     }
@@ -71,9 +71,10 @@ fn agent(p: &Peer, most: Duration) -> Result<ureq::Agent, String> {
 
 /// Reads JSON from a peer's serve.
 pub fn peer_get<T: DeserializeOwned>(p: &Peer, path: &str, most: Duration) -> Result<T, String> {
+    let (by, sign) = p.sign()?;
     let mut r = agent(p, most)?
         .get(&format!("{}{path}", p.url))
-        .header(p.sign().0, &p.sign().1)
+        .header(by, &sign)
         .call()
         .map_err(|e| e.to_string())?;
     let status = r.status().as_u16();
@@ -97,9 +98,10 @@ pub fn peer_post<B: Serialize, T: DeserializeOwned>(
     most: Duration,
 ) -> Result<T, String> {
     let b = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+    let (by, sign) = p.sign()?;
     let mut r = agent(p, most)?
         .post(&format!("{}{path}", p.url))
-        .header(p.sign().0, &p.sign().1)
+        .header(by, &sign)
         .header("Content-Type", "application/json")
         .send(&b[..])
         .map_err(|e| e.to_string())?;
@@ -133,9 +135,10 @@ pub fn peer_sessions(p: &Peer) -> Result<Vec<Session>, String> {
 /// server's to read and check, never resolved here.
 pub fn start_on(p: &Peer, r: &StartRequest) -> Result<Session, String> {
     let body = serde_json::to_vec(r).map_err(|e| e.to_string())?;
+    let (by, sign) = p.sign()?;
     let res = agent(p, Duration::from_secs(30))?
         .post(&format!("{}/api/sessions", p.url))
-        .header(p.sign().0, &p.sign().1)
+        .header(by, &sign)
         .header("Content-Type", "application/json")
         .send(&body[..]);
     let mut res =

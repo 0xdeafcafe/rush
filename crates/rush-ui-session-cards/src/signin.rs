@@ -43,6 +43,10 @@ pub fn rows(m: &Model, key: &str, i: &HostInfo, c: &mut Conn, w: usize) -> Vec<L
         .map(|a| a.acct.name.clone())
         .unwrap_or_default();
     let error = i.error.strip_prefix(AUTH_STOPPED).unwrap_or(&i.error);
+    if let Some(there) = m.peer_of(key) {
+        // The accounts here aren't that machine's to carry on as.
+        return rush_ui_accounts::signedout::signed_out_there(&there, error, &c.signin, w);
+    }
     let from = from(m, key, i);
     c.signin.focus = c.card_focus;
     let now = super::now(m);
@@ -53,6 +57,9 @@ pub fn rows(m: &Model, key: &str, i: &HostInfo, c: &mut Conn, w: usize) -> Vec<L
 /// and enter (or y) carries on as the one picked; direct when its letters
 /// answer without ↑ (cardKey's signin, signinKey).
 pub fn key(m: &mut Model, key: &str, i: &HostInfo, c: &mut Conn, s: &str, direct: bool) -> Out {
+    if m.peer_of(key).is_some() {
+        return Out::Pass;
+    }
     let from = from(m, key, i);
     c.signin.focus = c.card_focus;
     match signin_key(m, &from, &mut c.signin, s, direct) {

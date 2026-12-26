@@ -317,7 +317,7 @@ fn hub_proxies_with_the_peers_token() {
         name: "box".into(),
         url,
         token: peer_tok.clone(),
-        paired: false,
+        ..Peer::default()
     }]);
     let r = call(
         &hub,
@@ -842,7 +842,7 @@ fn devices_sign_in_and_revoke() {
         "GET",
         "/api/machines",
         "",
-        &[("Cookie", &cookie(TOKEN))],
+        &[("Cookie", &cookie(&crate::config::token().unwrap()))],
     );
     assert_eq!(r.status, 200);
     assert!(r.get("Set-Cookie").starts_with("rush_token="));
@@ -1092,7 +1092,7 @@ fn attach_peers_follows_its_switch() {
         name: "box".into(),
         url,
         token: "t".into(),
-        paired: false,
+        ..Peer::default()
     };
     let q = p.clone();
     update_config(move |c| (c.attach_peers, c.peers) = (true, vec![q])).unwrap();
@@ -1114,6 +1114,154 @@ fn attach_peers_follows_its_switch() {
     ctx.cancel();
     t.join().unwrap();
     stop.cancel();
+}
+
+/// Unpairing a device changes this machine's own token, which an agent it
+/// started could have read; a device that takes itself away changes nothing.
+#[test]
+fn unpairing_changes_the_machines_own_token() {
+    let _h = home();
+    let s = server(Vec::new());
+    let (mine, me) = s.devs.add_web("phone").unwrap();
+    let (_, other) = s.devs.add_web("laptop").unwrap();
+    let bearer = format!("Bearer {TOKEN}");
+    let by_token = |b: &str| call(&s, "GET", "/api/machines", "", &[("Authorization", b)]).status;
+    let away = |id: &str| {
+        call(
+            &s,
+            "POST",
+            &format!("/api/devices/{id}/revoke"),
+            "{}",
+            &[
+                ("Cookie", &format!("rush_token={mine}")),
+                ("Content-Type", "application/json"),
+            ],
+        )
+        .status
+    };
+    let open = req(
+        "GET",
+        "/api/sessions/stream",
+        "",
+        &[("Authorization", &bearer)],
+    );
+    let _stream = s.handler()(&open);
+    assert_eq!(away(&other.id), 200);
+    assert!(open.ctx.done(), "what the old token had open ends");
+    assert_eq!(by_token(&bearer), 401);
+    let new = crate::config::token().unwrap();
+    assert_eq!(by_token(&format!("Bearer {new}")), 200);
+    assert_eq!(away(&me.id), 200);
+    assert_eq!(crate::config::token().unwrap(), new);
+}
+
+/// A request that isn't signed in can't have serve hold a long body.
+#[test]
+fn a_stranger_sends_little() {
+    let _h = home();
+    let s = server(Vec::new());
+    let (tok, _) = s.devs.add_web("phone").unwrap();
+    for (name, value, long) in [
+        ("X", "", false),
+        ("Authorization", "Bearer nope".to_string().as_str(), false),
+        ("Cookie", "rush_token=nope", false),
+        ("Authorization", &format!("Bearer {TOKEN}"), true),
+        ("Cookie", &format!("rush_token={tok}"), true),
+    ] {
+        let r = req("POST", "/api/sessions", "", &[(name, value)]);
+        assert_eq!(s.body_most(&r) > 1 << 20, long, "{name}: {value}");
+    }
+}
+
+/// Another machine's answer comes from this one's address: it sets no
+/// cookie here, is no page, and no path climbs out of what may be asked.
+#[test]
+fn a_hub_passes_on_only_answers() {
+    let _h = home();
+    let (url, stop) = on_loopback(Arc::new(|_: &Request| {
+        let mut r = Response::new(200, "<script>1</script>");
+        r.set("Content-Type", "text/html");
+        r.add("Set-Cookie", "rush_token=theirs; Path=/");
+        r.set("Location", "https://x.test");
+        r
+    }));
+    let hub = server(vec![Peer {
+        name: "box".into(),
+        url,
+        token: "t".into(),
+        ..Peer::default()
+    }]);
+    let b = format!("Bearer {TOKEN}");
+    let ask = |path: &str| call(&hub, "GET", path, "", &[("Authorization", &b)]);
+    let r = ask("/m/box/api/sessions");
+    assert_eq!(r.get("Content-Type"), "application/octet-stream");
+    assert_eq!((r.get("Set-Cookie"), r.get("Location")), ("", ""));
+    for path in [
+        "/m/box/api/sessions/../pair",
+        "/m/box/api/sessions/%2e%2e/pair",
+        "/m/box/api/sessions/%252e%252e/pair",
+        "/m/box/api/sessions/..%2fpair",
+        "/m/box/api//pair",
+        "/m/box/api/./pair",
+    ] {
+        assert_eq!(ask(path).status, 400, "{path}");
+    }
+    assert_eq!(ask("/m/box/api/sessions/a%3Ab/events").status, 200);
+    stop.cancel();
+}
+
+/// A sign-in to another machine is in the keychain, where there's one:
+/// remote.json, what's logged and a taken-away machine have none of it.
+#[test]
+fn a_sign_in_is_kept_in_the_keychain() {
+    let _h = home();
+    let secret = "s3cret-sign-in-0123456789abcdef01";
+    let vaulted = rush_state::vault().service().is_some();
+    let written = || std::fs::read_to_string(crate::config::config_path()).unwrap();
+    // One written in remote.json by a rush from before moves there.
+    update_config(|c| {
+        c.peers = vec![Peer {
+            name: "box".into(),
+            url: "https://box.test".into(),
+            token: secret.into(),
+            paired: true,
+            ..Peer::default()
+        }];
+    })
+    .unwrap();
+    assert!(written().contains(secret));
+    crate::config::keep_tokens();
+    assert_eq!(written().contains(secret), !vaulted, "{}", written());
+    let p = crate::config::current().peer("box").unwrap();
+    assert_eq!(p.sign().unwrap().1, format!("rush_token={secret}"));
+    assert!(!format!("{p:?}").contains(secret), "{p:?}");
+    if vaulted {
+        p.forget();
+        assert!(rush_state::vault().get(&p.key).is_err());
+        // Gone from there, it says so and signs nothing with nothing.
+        assert!(p.sign().unwrap_err().contains("connect again"));
+    }
+}
+
+/// So is this machine's own, and a keychain that won't answer isn't one
+/// that has none: another token would sign out every hub.
+#[test]
+fn this_machines_token_is_kept_in_the_keychain() {
+    let _h = home();
+    let file = crate::config::dir().join("remote-token");
+    let was = "0123456789abcdef0123456789abcdef";
+    crate::config::write_private(&file, was.as_bytes()).unwrap();
+    assert_eq!(crate::config::token().unwrap(), was);
+    assert_eq!(crate::config::token().unwrap(), was, "and again");
+    let vaulted = rush_state::vault().service().is_some();
+    assert_eq!(file.exists(), !vaulted);
+    if vaulted {
+        rush_state::vault().forget("serve-token").unwrap();
+        assert!(crate::config::token().unwrap_err().contains("unlock it"));
+    }
+    let new = crate::config::renew_token().unwrap();
+    assert!(new != was && new.len() >= 32);
+    assert_eq!(crate::config::token().unwrap(), new);
 }
 
 /// Waits for ok, at most 15s: what it waits on is a thread of its own.
@@ -2010,13 +2158,14 @@ fn a_machine_connects_by_its_link() {
     let one = link();
     let (at, code) = crate::connect::parse_link(&one);
     assert_eq!(at, url);
-    let name = crate::connect::connect(&at, &code).unwrap();
+    let (name, _) = crate::connect::connect(&at, &code).unwrap();
     let c = crate::config::load_raw().unwrap();
     assert!(c.attach_peers, "its agents list here from then on");
     assert_eq!(c.peers.len(), 1);
     let p = c.peers[0].clone();
     assert_eq!((p.name.as_str(), p.paired), (name.as_str(), true));
-    assert_ne!(p.token, TOKEN, "never that machine's own token");
+    let signed = p.secret().unwrap();
+    assert_ne!(signed, TOKEN, "never that machine's own token");
     assert_eq!(crate::client::peer_sessions(&p).unwrap().len(), 0);
     // A start is a POST: refused for its folder, not for who asks.
     let e = crate::client::start_on(
@@ -2034,10 +2183,15 @@ fn a_machine_connects_by_its_link() {
     assert!(e.contains("get a new one"), "{e}");
     let again = link();
     let (at, code) = crate::connect::parse_link(&again);
-    assert_eq!(crate::connect::connect(&at, &code).unwrap(), name);
+    // The earlier sign-in is ended there, not left behind.
+    assert_eq!(
+        crate::connect::connect(&at, &code).unwrap(),
+        (name.clone(), false)
+    );
+    assert!(crate::client::peer_sessions(&p).is_err());
     let c = crate::config::load_raw().unwrap();
     assert_eq!(c.peers.len(), 1);
-    assert_ne!(c.peers[0].token, p.token);
+    assert_ne!(c.peers[0].secret().unwrap(), signed);
     // Ended there.
     for d in s.devs.all() {
         assert!(s.devs.revoke(&d.id));
@@ -2058,7 +2212,7 @@ fn a_device_cannot_let_itself_back_in() {
         name: "box".into(),
         url: "https://127.0.0.1:1".into(),
         token: "t".into(),
-        paired: false,
+        ..Peer::default()
     };
     let s = server(vec![peer]);
     let json = ("Content-Type", "application/json");
@@ -2139,6 +2293,7 @@ fn a_sign_in_goes_nowhere_else() {
             url: url.clone(),
             token: "secret".into(),
             paired,
+            ..Peer::default()
         };
         assert!(crate::client::peer_sessions(&p).is_err());
         assert!(crate::client::start_on(&p, &crate::StartRequest::default()).is_err());

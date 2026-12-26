@@ -114,6 +114,40 @@ pub fn card_hint(c: &Card, keys: Line) -> Line {
     keys
 }
 
+/// The card of one on another machine, there: the accounts here aren't
+/// that machine's, so it says where to sign in instead (Rust-only).
+pub fn signed_out_there(there: &str, error: &str, c: &Card, w: usize) -> Vec<Line> {
+    let lines = [
+        line([sp("✗ ", RED), spb(format!("Signed out on {there}"), TEXT)]),
+        line([plain("  "), sp(error.to_string(), SUB)]),
+        line([
+            plain("  "),
+            sp(
+                format!("Sign in on {there}, then send your message again."),
+                DIM,
+            ),
+        ]),
+    ];
+    let mut out = Vec::new();
+    for (i, l) in lines.into_iter().enumerate() {
+        if i == 1 && error.is_empty() {
+            continue;
+        }
+        let mut row = if c.in_modal {
+            line([plain(" ")])
+        } else {
+            line([sp("▍", RED), plain(" ")])
+        };
+        join(&mut row, l);
+        out.push(if c.in_modal {
+            fit(row, w)
+        } else {
+            on_ground(row, w, CHROME_BG)
+        });
+    }
+    out
+}
+
 /// The card a signed-out session waits on, w wide: who is the account's
 /// name, error what stopped it (without host.AuthStopped), from what the
 /// session runs as (signedOutRows).

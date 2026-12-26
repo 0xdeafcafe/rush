@@ -7,8 +7,9 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -34,6 +35,8 @@ pub struct Request {
     pub ctx: Ctx,
     /// The body was longer than BODY_MOST.
     pub too_big: bool,
+    /// Where its body ends can't be told for sure, so it isn't answered.
+    pub unclear: bool,
 }
 
 impl Request {
@@ -49,6 +52,7 @@ impl Request {
             tls: false,
             ctx: Ctx::new(),
             too_big: false,
+            unclear: false,
         }
     }
 
@@ -108,6 +112,11 @@ impl Request {
     pub fn host(&self) -> &str {
         self.header("host")
     }
+}
+
+/// %xx in a part of a path, where a + is itself.
+pub(crate) fn unescape_path(s: &str) -> String {
+    unescape(&s.replace('+', "%2B"))
 }
 
 /// %xx and + in a query part.
@@ -232,6 +241,27 @@ pub type Handler = Arc<dyn Fn(&Request) -> Response + Send + Sync>;
 /// its requests one after another. The end stops the accepting at once;
 /// a stream running then ends with ctx, as its handler watches it.
 pub fn serve(ctx: &Ctx, ln: TcpListener, h: Handler) -> std::io::Result<()> {
+    serve_with(ctx, ln, h, Arc::new(|_| BODY_MOST))
+}
+
+/// The most connections open at once: each has a thread. A phone's and a
+/// few machines' streams are tens.
+const CONNS_MOST: usize = 512;
+
+/// How long a body a request may have, by its head.
+pub type BodyMost = Arc<dyn Fn(&Request) -> usize + Send + Sync>;
+
+/// One connection counted while it's open.
+struct Open(Arc<AtomicUsize>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// serve, with what may be sent asked of most before it's read.
+pub fn serve_with(ctx: &Ctx, ln: TcpListener, h: Handler, most: BodyMost) -> std::io::Result<()> {
     let addr = ln.local_addr()?;
     {
         // The end wakes the accept by connecting to it.
@@ -244,6 +274,7 @@ pub fn serve(ctx: &Ctx, ln: TcpListener, h: Handler) -> std::io::Result<()> {
             })?;
     }
     let writes = Writes::default();
+    let open = Arc::new(AtomicUsize::new(0));
     loop {
         let (conn, _) = match ln.accept() {
             Ok(c) => c,
@@ -262,10 +293,19 @@ pub fn serve(ctx: &Ctx, ln: TcpListener, h: Handler) -> std::io::Result<()> {
             writes.finish();
             return Ok(());
         }
+        if open.fetch_add(1, Ordering::Relaxed) >= CONNS_MOST {
+            open.fetch_sub(1, Ordering::Relaxed);
+            continue; // closed as it's dropped
+        }
+        let counted = Open(open.clone());
         let (h, ctx, writes) = (h.clone(), ctx.clone(), writes.clone());
+        let most = most.clone();
         let _ = std::thread::Builder::new()
             .name("serve-conn".into())
-            .spawn(move || connection(conn, &h, &ctx, &writes));
+            .spawn(move || {
+                let _counted = counted;
+                connection(conn, &h, &ctx, &writes, &most);
+            });
     }
 }
 
@@ -298,17 +338,47 @@ impl Drop for Write1 {
     }
 }
 
+/// A connection read until a moment, however little comes at a time: a
+/// timeout for each read alone lets one byte every few seconds hold it for
+/// good (Rust-only).
+struct Timed {
+    conn: TcpStream,
+    until: Instant,
+}
+
+impl Read for Timed {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.conn.set_read_timeout(Some(left))?;
+        self.conn.read(b)
+    }
+}
+
+/// How long a request's head may take, and its body: a minute, and what
+/// it takes at 50 KB a second.
+const HEAD_FOR: Duration = Duration::from_secs(10);
+
+fn body_for(n: usize) -> Duration {
+    Duration::from_secs(60 + n as u64 / 50_000)
+}
+
 /// Serves one connection's requests until it closes or a stream ends it.
-fn connection(conn: TcpStream, h: &Handler, ctx: &Ctx, writes: &Writes) {
+fn connection(conn: TcpStream, h: &Handler, ctx: &Ctx, writes: &Writes, most: &BodyMost) {
     let Ok(w) = conn.try_clone() else {
         return;
     };
-    let mut r = BufReader::new(conn);
+    let mut r = BufReader::new(Timed {
+        conn,
+        until: Instant::now(),
+    });
     let mut w = w;
     loop {
         // ReadHeaderTimeout, and an idle connection is let go after a while.
-        let _ = r.get_ref().set_read_timeout(Some(Duration::from_secs(10)));
-        let Some(mut req) = read_request(&mut r) else {
+        r.get_mut().until = Instant::now() + HEAD_FOR;
+        let Some(mut req) = read_request(&mut r, most) else {
             return;
         };
         if ctx.done() {
@@ -316,8 +386,14 @@ fn connection(conn: TcpStream, h: &Handler, ctx: &Ctx, writes: &Writes) {
         }
         let write = (req.method != "GET" && req.method != "HEAD").then(|| writes.begin());
         req.ctx = ctx.child();
-        let close = req.header("connection").eq_ignore_ascii_case("close");
-        let resp = if req.too_big {
+        // A request whose body wasn't read leaves it on the connection,
+        // where it would be read as the next one: whoever is in front of
+        // serve may put somebody else's requests on the same connection.
+        let close =
+            req.too_big || req.unclear || req.header("connection").eq_ignore_ascii_case("close");
+        let resp = if req.unclear {
+            Response::new(400, "a body needs one Content-Length\n")
+        } else if req.too_big {
             Response::new(413, "request too large\n")
         } else {
             h(&req)
@@ -333,12 +409,12 @@ fn connection(conn: TcpStream, h: &Handler, ctx: &Ctx, writes: &Writes) {
 }
 
 /// Reads one request; None when the connection ends or isn't HTTP.
-fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
+fn read_request(r: &mut BufReader<Timed>, most: &BodyMost) -> Option<Request> {
     let mut line = String::new();
     // Blank lines before a request are allowed.
     loop {
         line.clear();
-        if r.read_line(&mut line).ok()? == 0 {
+        if head_line(r, &mut line)? == 0 {
             return None;
         }
         if !line.trim().is_empty() {
@@ -352,7 +428,7 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
     let mut size = line.len();
     loop {
         line.clear();
-        if r.read_line(&mut line).ok()? == 0 {
+        if head_line(r, &mut line)? == 0 {
             return None;
         }
         size += line.len();
@@ -364,19 +440,59 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
             break;
         }
         let (n, v) = l.split_once(':')?;
+        // A name with a space in it (or a line carried on from the one
+        // before) is read differently by different servers.
+        if n.is_empty() || n.contains(|c: char| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
         req.headers
-            .push((n.trim().to_ascii_lowercase(), v.trim().to_string()));
+            .push((n.to_ascii_lowercase(), v.trim().to_string()));
     }
-    let n: usize = req.header("content-length").parse().unwrap_or(0);
-    if n > BODY_MOST {
+    let Some(n) = body_len(&req.headers) else {
+        req.unclear = true;
+        return Some(req);
+    };
+    if n > 0 && n > most(&req).min(BODY_MOST) {
         req.too_big = true;
         return Some(req);
     }
-    let _ = r.get_ref().set_read_timeout(Some(Duration::from_secs(60)));
-    let mut body = vec![0; n];
-    r.read_exact(&mut body).ok()?;
+    r.get_mut().until = Instant::now() + body_for(n);
+    // It takes what has come, not what was said would.
+    let mut body = Vec::new();
+    r.take(n as u64).read_to_end(&mut body).ok()?;
+    if body.len() != n {
+        return None;
+    }
     req.body = body;
     Some(req)
+}
+
+/// The longest one line of a request's head.
+const LINE_MOST: u64 = 64 << 10;
+
+/// Reads one line of a request's head; None once it's too long.
+fn head_line(r: &mut BufReader<Timed>, line: &mut String) -> Option<usize> {
+    let n = r.take(LINE_MOST).read_line(line).ok()?;
+    (n == 0 || line.ends_with('\n')).then_some(n)
+}
+
+/// How long the body is: None when that can't be told for sure. Bodies in
+/// pieces (Transfer-Encoding) aren't read here, and nothing of rush's
+/// sends one; two lengths, or one that isn't a number, are somebody's try
+/// at having a body taken for the next request.
+fn body_len(headers: &[(String, String)]) -> Option<usize> {
+    let all = |name: &'static str| headers.iter().filter(move |(n, _)| n == name);
+    if all("transfer-encoding").next().is_some() || all("host").count() > 1 {
+        return None;
+    }
+    let mut lens = all("content-length").map(|(_, v)| v.as_str());
+    let Some(one) = lens.next() else {
+        return Some(0);
+    };
+    if lens.next().is_some() || one.is_empty() || !one.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    one.parse().ok()
 }
 
 /// Writes resp; whether the connection may carry another request.
@@ -720,6 +836,62 @@ mod tests {
         assert!(gone.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty));
         go.send(()).unwrap();
         assert!(gone.recv().is_err(), "held past the stream's end");
+        ctx.cancel();
+        t.join().unwrap().unwrap();
+    }
+
+    /// What's in front of serve may share one connection between people:
+    /// a body never becomes a request of its own, however its length is
+    /// written, and the connection it came on is closed.
+    #[test]
+    fn a_body_is_never_the_next_request() {
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = ln.local_addr().unwrap();
+        let ctx = Ctx::new();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (c, s2) = (ctx.clone(), seen.clone());
+        let t = std::thread::spawn(move || {
+            serve(
+                &c,
+                ln,
+                Arc::new(move |r: &Request| {
+                    s2.lock().unwrap().push(r.path.clone());
+                    Response::new(200, "ok")
+                }),
+            )
+        });
+        let next = "GET /smuggled HTTP/1.1\r\nHost: h\r\n\r\n";
+        for (how, head) in [
+            ("in pieces", "Transfer-Encoding: chunked".to_string()),
+            (
+                "both ways",
+                "Content-Length: 4\r\nTransfer-Encoding: chunked".into(),
+            ),
+            (
+                "two lengths",
+                "Content-Length: 0\r\nContent-Length: 44".into(),
+            ),
+            ("not a number", "Content-Length: +44".into()),
+            ("a list", "Content-Length: 0, 44".into()),
+            ("too long", format!("Content-Length: {}", BODY_MOST + 1)),
+            (
+                "past a number",
+                "Content-Length: 99999999999999999999999".into(),
+            ),
+            ("a space in the name", "Content-Length : 44".into()),
+            ("carried on", "X: y\r\n Content-Length: 44".into()),
+            ("two hosts", "Host: other".into()),
+        ] {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let _ = s.write_all(
+                format!("POST /a HTTP/1.1\r\nHost: h\r\n{head}\r\n\r\n{next}").as_bytes(),
+            );
+            let mut out = Vec::new();
+            let _ = s.read_to_end(&mut out); // to its close
+            let out = String::from_utf8_lossy(&out);
+            assert!(!out.contains(" 200 "), "{how}: {out}");
+        }
+        assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
         ctx.cancel();
         t.join().unwrap().unwrap();
     }

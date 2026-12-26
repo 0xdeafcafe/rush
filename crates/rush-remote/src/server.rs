@@ -99,9 +99,16 @@ pub type StartFn = Arc<dyn Fn(&StartRequest) -> Result<Info, String> + Send + Sy
 const COOKIE: &str = "rush_token";
 
 /// What a device may ask of another machine through this one.
-const PROXIED: [&str; 8] = [
-    "sessions", "agents", "machines", "others", "git", "feed", "devices", "push",
+const PROXIED: [&str; 7] = [
+    "sessions", "agents", "machines", "others", "git", "feed", "push",
 ];
+
+/// What a sign-in made with nothing but a request may send.
+const STRANGER_MOST: usize = 1 << 20;
+
+/// The bearer token's place among what's open (LiveConns), which no
+/// device's id is.
+const BY_TOKEN: &str = "token";
 
 /// One machine's rush serve.
 pub struct Server {
@@ -109,7 +116,8 @@ pub struct Server {
     /// The peers are remote.json's as it is now, not config's as serve
     /// began: one added, changed or removed is so at once. Rust-only.
     pub live_peers: bool,
-    pub token: String,
+    /// Another once a device is unpaired: see revoke_device.
+    token: Mutex<String>,
     /// Starts a session as rush session start does.
     pub start: Option<StartFn>,
     /// Sends notifications, when set up.
@@ -132,7 +140,7 @@ impl Server {
         Server {
             config,
             live_peers: false,
-            token,
+            token: Mutex::new(token),
             start: None,
             push: None,
             reg,
@@ -187,7 +195,24 @@ impl Server {
     }
 
     fn token_ok(&self, t: &str) -> bool {
-        !t.is_empty() && same(t.as_bytes(), self.token.as_bytes())
+        let own = self.token.lock().unwrap_or_else(|e| e.into_inner());
+        !t.is_empty() && same(t.as_bytes(), own.as_bytes())
+    }
+
+    /// How long a body r may send: one that isn't signed in has nothing
+    /// long to say, and it's read before it's answered (Rust-only).
+    pub(crate) fn body_most(&self, r: &Request) -> usize {
+        let known = match r.header("authorization").strip_prefix("Bearer ") {
+            Some(b) => self.token_ok(b),
+            None => r
+                .cookie(COOKIE)
+                .is_some_and(|c| self.devs.web(&c).is_some()),
+        };
+        if known {
+            http::BODY_MOST
+        } else {
+            STRANGER_MOST
+        }
     }
 
     /// Lets through a request with the token, as a bearer (rush on another
@@ -198,7 +223,10 @@ impl Server {
             if !self.token_ok(b) {
                 return fail(401, "bad token");
             }
-            return self.api(r, None);
+            let live = self.live.add(BY_TOKEN, r.ctx.clone());
+            let mut resp = self.api(r, None);
+            resp.hold = Some(Box::new((live, resp.hold.take())));
+            return resp;
         }
         let Some(c) = r.cookie(COOKIE) else {
             return fail(401, "sign in");
@@ -316,7 +344,7 @@ impl Server {
             ["api", "pair"] => allow(m == "POST", "POST").unwrap_or_else(|| self.pair(r)),
             ["api", "devices"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.list_devices()),
             ["api", "devices", id, "revoke"] if !id.is_empty() => {
-                allow(m == "POST", "POST").unwrap_or_else(|| self.revoke_device(id))
+                allow(m == "POST", "POST").unwrap_or_else(|| self.revoke_device(id, cookie))
             }
             ["api", "push"] => match m {
                 "GET" | "HEAD" => self.push_key(),
@@ -679,14 +707,19 @@ impl Server {
         let Some(p) = peer.filter(|_| rest.starts_with("/api/")) else {
             return fail(404, "no such machine");
         };
+        if !plain_path(rest) {
+            return fail(400, "that isn't a path rush has");
+        }
         let mut url = format!("{}{rest}", p.url.trim_end_matches('/'));
         if !r.query.is_empty() {
             url.push('?');
             url.push_str(&r.query);
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
+        let agent = match crate::client::agent_for(&p) {
+            Ok(a) => a,
+            Err(e) => return fail(502, &format!("{name}: {e}")),
+        };
+        let agent: ureq::Agent = agent
             // A machine that's asleep says nothing at all. The body has no
             // limit: a stream's is as long as it's open.
             .timeout_resolve(Some(Duration::from_secs(5)))
@@ -719,7 +752,10 @@ impl Server {
             }
             b = b.header(k.as_str(), v.as_str());
         }
-        let (k, v) = p.sign();
+        let (k, v) = match p.sign() {
+            Ok(s) => s,
+            Err(e) => return fail(502, &e),
+        };
         b = b.header(k, v);
         let sent = match b.body(r.body.clone()) {
             Ok(req) => agent.run(req),
@@ -745,16 +781,35 @@ impl Server {
         }
         let mut headers = Vec::new();
         for (k, v) in res.headers() {
+            // Its answer comes from this machine's address: it sets no
+            // cookie here and is no page or script (Rust-only).
             let k = k.as_str();
-            if matches!(
+            if !matches!(
                 k,
-                "connection" | "content-length" | "transfer-encoding" | "keep-alive"
+                "content-type"
+                    | "content-encoding"
+                    | "cache-control"
+                    | "etag"
+                    | "last-modified"
+                    | "vary"
+                    | "allow"
+                    | "retry-after"
+                    | "x-accel-buffering"
             ) {
                 continue;
             }
-            if let Ok(v) = v.to_str() {
-                headers.push((k.to_string(), v.to_string()));
-            }
+            let Ok(v) = v.to_str() else { continue };
+            let kind = v.split(';').next().unwrap_or_default().trim();
+            let v = if k == "content-type"
+                && !["application/json", "text/event-stream", "text/plain"]
+                    .iter()
+                    .any(|t| kind.eq_ignore_ascii_case(t))
+            {
+                "application/octet-stream"
+            } else {
+                v
+            };
+            headers.push((k.to_string(), v.to_string()));
         }
         let mut body = res.into_body().into_reader();
         let mut out = Response::stream(
@@ -823,11 +878,36 @@ impl Server {
         write_json(&(!list.is_empty()).then_some(list))
     }
 
-    fn revoke_device(&self, id: &str) -> Response {
+    /// Unpairs a device. It could run agents here, and an agent can read
+    /// what you can, this machine's own token too: so that's another from
+    /// now on, and who signed in with the old one is let go. A device that
+    /// takes itself away only signs out (Rust-only).
+    fn revoke_device(&self, id: &str, cookie: Option<String>) -> Response {
+        let itself = cookie
+            .and_then(|c| self.devs.web(&c))
+            .is_some_and(|d| d.id == id);
         if !self.devs.revoke(id) {
             return fail(404, "no such device");
         }
         self.ended(id, "unpaired");
+        if itself {
+            return write_json(&json!({}));
+        }
+        match crate::config::renew_token() {
+            Ok(t) => {
+                *self.token.lock().unwrap_or_else(|e| e.into_inner()) = t;
+                self.live.drop_device(BY_TOKEN);
+                rush_events::log("serve-token-renewed", fields(json!({ "why": "unpaired" })));
+            }
+            Err(e) => {
+                return fail(
+                    500,
+                    &format!(
+                        "it's unpaired, but this machine's own token couldn't be changed: {e}"
+                    ),
+                );
+            }
+        }
         write_json(&json!({}))
     }
 
@@ -1548,7 +1628,8 @@ impl Server {
                 .map_err(|e| e.to_string())?;
         }
         let exposed = expose(&ctx, self.config.clone(), addr.port(), log.clone(), sshd);
-        let r = http::serve(&ctx, ln, self.handler());
+        let s = self.clone();
+        let r = http::serve_with(&ctx, ln, self.handler(), Arc::new(move |r| s.body_most(r)));
         ctx.cancel();
         let _ = exposed.join();
         rush_events::log("serve-stopped", serde_json::Map::new());
@@ -2631,4 +2712,17 @@ fn text(code: u16, msg: &str) -> Response {
     r.set("Content-Type", "text/plain; charset=utf-8");
     r.set("X-Content-Type-Options", "nosniff");
     r
+}
+
+/// Whether every part of a path is itself: none a step up, or one that
+/// what's in front of the other machine would read as another path.
+fn plain_path(p: &str) -> bool {
+    p.strip_prefix('/').is_some_and(|p| {
+        p.split('/').all(|seg| {
+            let read = http::unescape_path(seg);
+            !matches!(read.as_str(), "" | "." | "..")
+                && !read.contains(['/', '\\', '%', '?', '#', ';'])
+                && !read.contains(char::is_control)
+        })
+    })
 }

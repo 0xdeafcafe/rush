@@ -283,7 +283,14 @@ fn the_next_agent_there_is_picked_from_what_it_has() {
 fn new_there_is_read_against_what_it_has() {
     use rush_ui_cmdbar::headsheet::parse_new;
     let mut m = with_studio();
-    let s = m.kept::<Heads>().start("studio").clone();
+    let mut s = m.kept::<Heads>().start("studio").clone();
+    for kind in ["acme-pi", "acme-claude", "zed-other"] {
+        s.agents.push(rush_ui_base::heads::ThereAgent {
+            kind: kind.into(),
+            name: kind.into(),
+            default: false,
+        });
+    }
     for (arg, agent, model, effort, task) in [
         ("fix the tests", "", "", "", "fix the tests"),
         ("codex fix it", "codex", "", "", "fix it"),
@@ -296,6 +303,19 @@ fn new_there_is_read_against_what_it_has() {
         ),
         ("claude/new-one fix it", "claude", "new-one", "", "fix it"),
         ("haiku", "", "haiku", "", ""),
+        (
+            "acme/acme-large say hello",
+            "acme-claude",
+            "acme-large",
+            "",
+            "say hello",
+        ),
+        ("Anthropic/opus hi", "claude", "opus", "", "hi"),
+        ("openai/gpt-9 hi", "codex", "gpt-9", "", "hi"),
+        ("zed/z1 hi", "zed-other", "z1", "", "hi"),
+        // Neither is one: a path and a word are the task's.
+        ("src/main.rs is broken", "", "", "", "src/main.rs is broken"),
+        ("acme/ is a folder", "", "", "", "acme/ is a folder"),
     ] {
         let (h, t) = parse_new(&s, arg);
         assert_eq!(

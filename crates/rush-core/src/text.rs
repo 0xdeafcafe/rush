@@ -354,6 +354,13 @@ pub fn graphemes_width(s: &str) -> usize {
     graphemes(s).map(|(_, _, w)| w).sum()
 }
 
+/// Whether url is a web page's. An agent writes the links it shows, and
+/// `open` would as soon start an app or mount a disk (Rust-only).
+pub fn web_url(url: &str) -> bool {
+    let u = url.trim_start().to_ascii_lowercase();
+    u.starts_with("https://") || u.starts_with("http://")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

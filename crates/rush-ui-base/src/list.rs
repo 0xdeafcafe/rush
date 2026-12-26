@@ -718,7 +718,11 @@ impl Model {
                 let a = of(it);
                 cost += a.spend.cost;
                 if names.len() < 4 {
-                    names.push(one_line(&a.display_name));
+                    names.push(one_line(if self.picked_head().is_some() {
+                        crate::heads::row_name(a)
+                    } else {
+                        &a.display_name
+                    }));
                 }
             }
             let fold = self.folded(&g.name);

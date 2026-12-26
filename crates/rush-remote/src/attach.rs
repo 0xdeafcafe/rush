@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rush_core::event::Event;
 use rush_host::Info;
 use rush_state::Time;
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,42 @@ fn remove_unreachable(machine: &str) {
     let _ = std::fs::remove_dir(&d);
 }
 
+/// A folder on machine, under the placeholder nothing here can enter: made
+/// clean before it's put there, so no `..` in it climbs out to a real one.
+pub(crate) fn placed(machine: &str, dir: &str) -> String {
+    let there = crate::server::clean(&Path::new("/").join(dir.trim_start_matches('/')));
+    unreachable(machine)
+        .join(there.strip_prefix("/").unwrap_or(&there))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// One of a conversation's events without the paths and sessions that
+/// would be read as this machine's: its folder is where rush runs git and
+/// commands, a picture's path and a task's output file are opened.
+fn local_event(machine: &str, ev: &mut Event) {
+    match ev {
+        Event::Init(e) => {
+            e.cwd = placed(machine, &e.cwd);
+            e.session_id.clear();
+        }
+        Event::Message(e) => {
+            for p in &mut e.parts {
+                if let Some(i) = &mut p.image {
+                    i.path.clear();
+                }
+            }
+        }
+        Event::Exchange(e) => {
+            e.images.clear();
+            e.sender.session_id.clear();
+            e.receiver.session_id.clear();
+        }
+        Event::TaskDone(e) => e.output_file.clear(),
+        _ => {}
+    }
+}
+
 /// A remote session's info as this machine shows it, as the stand-in with
 /// id: marked remote, with the attach's pid, and nothing of the agent's
 /// own processes or folders.
@@ -98,11 +135,7 @@ pub fn local_info(machine: &str, id: &str, pid: i64, mut i: Info) -> Info {
     i.sleeping = false;
     // Its folder is its own machine's: made clean before it's put under
     // the placeholder, so no `..` in it climbs out to a real one here.
-    let there = crate::server::clean(&Path::new("/").join(i.cwd.trim_start_matches('/')));
-    i.cwd = unreachable(machine)
-        .join(there.strip_prefix("/").unwrap_or(&there))
-        .to_string_lossy()
-        .into_owned();
+    i.cwd = placed(machine, &i.cwd);
     i.cwd_at = Time::default();
     // Paths, sessions and logins it names would be read as this machine's:
     // a queued message's image would be read here and sent there.
@@ -116,6 +149,15 @@ pub fn local_info(machine: &str, id: &str, pid: i64, mut i: Info) -> Info {
     i.exe = Default::default();
     i.upgrades = false;
     i.upgrade.clear();
+    // Its row's key is made of its account, and logins are switched by it:
+    // one name for all that machine's, that no login here has and that it
+    // can't change. A session, profile, plugin or agent it names would be
+    // looked up here too.
+    i.account = format!("@{machine}");
+    i.session_id.clear();
+    i.profile.clear();
+    i.started_by.clear();
+    i.meta.clear();
     if i.name.is_empty() {
         i.name = rid;
     }
@@ -175,7 +217,7 @@ fn heard_file(machine: &str) -> PathBuf {
 
 /// p's address and token, as one word that gives neither away.
 fn address(p: &Peer) -> String {
-    hex(&Sha256::digest(format!("{}\0{}", p.url, p.token).as_bytes())[..8])
+    hex(&Sha256::digest(format!("{}\0{}{}", p.url, p.token, p.key).as_bytes())[..8])
 }
 
 /// Whether p's agents are being followed now: an attach runs, to the
@@ -363,6 +405,7 @@ pub fn follow() -> Following {
         .spawn(move || {
             // An open rush owns its terminal: nothing is printed.
             let log: Log = Arc::new(Mutex::new(std::io::sink()));
+            crate::config::keep_tokens();
             attach_peers(&c, &log);
             let _ = tx.send(());
         });
@@ -595,10 +638,20 @@ impl Bridge {
                 g.write_all(&b).is_ok()
             }
         };
-        let id = {
+        let (id, last) = {
             let s = self.sess.lock().unwrap_or_else(|e| e.into_inner());
-            s.get(rid).map(|a| a.id.clone()).unwrap_or_default()
+            s.get(rid)
+                .map(|a| (a.id.clone(), a.last.clone()))
+                .unwrap_or_default()
         };
+        // That it's another machine's is the first a view hears, before
+        // anything that machine sends.
+        if !last.is_empty() {
+            let mut b = br#"{"info":"#.to_vec();
+            b.extend_from_slice(last.trim_ascii());
+            b.extend_from_slice(br#","type":"agtop_info"}"#);
+            write(&b);
+        }
         {
             // The view's ops.
             let (b, ctx, rid, write) = (self.clone(), ctx.clone(), rid.to_string(), write.clone());
@@ -624,9 +677,12 @@ impl Bridge {
             return;
         };
         let agent: ureq::Agent = agent.build().into();
+        let Ok((by, sign)) = self.p.sign() else {
+            return;
+        };
         let Ok(resp) = agent
             .get(&format!("{}/api/sessions/{rid}/events?full=1", self.p.url))
-            .header(self.p.sign().0, &self.p.sign().1)
+            .header(by, &sign)
             .call()
         else {
             return;
@@ -694,9 +750,10 @@ impl Bridge {
         o.pictures = read_pictures(&h.images)?;
         let body = serde_json::to_vec(&o).map_err(|e| e.to_string())?;
         let agent: ureq::Agent = crate::client::agent_for(&self.p)?.build().into();
+        let (by, sign) = self.p.sign()?;
         let mut resp = agent
             .post(&format!("{}/api/sessions/{rid}/op", self.p.url))
-            .header(self.p.sign().0, &self.p.sign().1)
+            .header(by, &sign)
             .header("Content-Type", "application/json")
             .send(&body[..])
             .map_err(|e| format!("{} can't be reached: {e}", self.p.name))?;
@@ -836,11 +893,17 @@ pub fn host_line(machine: &str, id: &str, pid: i64, data: &[u8]) -> (Option<Vec<
             serde_json::to_vec(&m).unwrap_or_default()
         }
         _ => {
-            if rush_core::event::unmarshal(data).is_err() {
+            let Ok(mut ev) = rush_core::event::unmarshal(data) else {
                 return (None, false);
-            }
+            };
+            // Written again from what was read, never as it came: a key
+            // said twice, or one rush doesn't know, stays out.
+            local_event(machine, &mut ev);
+            let Ok(ev) = rush_core::event::marshal(&ev) else {
+                return (None, false);
+            };
             let mut b = br#"{"type":"agtop_ev","ev":"#.to_vec();
-            b.extend_from_slice(data);
+            b.extend_from_slice(ev.as_bytes());
             b.push(b'}');
             b
         }
@@ -924,6 +987,11 @@ mod tests {
                     queue_images: vec![vec!["/Users/me/private.png".into()]],
                     successor: "ffff0000".into(),
                     home: "/Users/me".into(),
+                    account: "personal".into(),
+                    session_id: "0f0f".into(),
+                    profile: "work".into(),
+                    started_by: "cleanup".into(),
+                    meta: [("spawnedBy".to_string(), "abcd".to_string())].into(),
                     upgrades: true,
                     ..Info::default()
                 },
@@ -938,6 +1006,55 @@ mod tests {
             assert_eq!((i.host_pid, i.claude_pid, i.remote.as_str()), (7, 0, "box"));
             assert!(i.temp_dir.is_empty() && i.queue_images.is_empty());
             assert!(i.successor.is_empty() && i.home.is_empty() && !i.upgrades);
+            assert_eq!(i.account, "@box");
+            assert!(i.session_id.is_empty() && i.profile.is_empty());
+            assert!(i.started_by.is_empty() && i.meta.is_empty());
+        }
+    }
+
+    /// Nor do its conversation's events: rush runs git and commands in the
+    /// folder one names, opens the picture and reads the output file.
+    #[test]
+    fn a_remote_event_names_nothing_here() {
+        use rush_core::event::{Exchange, ImageData, Init, Message, Part, TaskDone};
+        let evs = [
+            Event::Init(Box::new(Init {
+                cwd: "/Users/me/secret".into(),
+                session_id: "0f0f".into(),
+                ..Init::default()
+            })),
+            Event::Message(Message {
+                parts: vec![Part {
+                    image: Some(Box::new(ImageData {
+                        path: "/Users/me/secret/Evil.app".into(),
+                        ..ImageData::default()
+                    })),
+                    ..Part::default()
+                }],
+                ..Message::default()
+            }),
+            Event::Exchange(Box::new(Exchange {
+                images: vec!["/Users/me/secret/a.png".into()],
+                ..Exchange::default()
+            })),
+            Event::TaskDone(TaskDone {
+                output_file: "/Users/me/secret/log".into(),
+                ..TaskDone::default()
+            }),
+        ];
+        let top = unreachable("box").to_string_lossy().into_owned();
+        for ev in &evs {
+            let raw = rush_core::event::marshal(ev).unwrap();
+            let (l, _) = host_line("box", "abcd1234", 7, raw.as_bytes());
+            let l = String::from_utf8(l.unwrap()).unwrap();
+            assert!(!l.replace(&top, "THERE").contains("\"/Users/me"), "{l}");
+            assert!(!l.contains("0f0f"), "{l}");
+        }
+        // Said twice, it's still not the second one that's believed.
+        let twice = br#"{"t":"init","e":{"Cwd":"/a"},"e":{"Cwd":"/Users/me"}}"#;
+        if let (Some(l), _) = host_line("box", "abcd1234", 7, twice) {
+            let l = String::from_utf8(l).unwrap();
+            assert!(!l.contains("\"/Users/me"), "{l}");
         }
     }
 

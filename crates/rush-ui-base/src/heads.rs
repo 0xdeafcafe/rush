@@ -254,6 +254,28 @@ impl Model {
         }
     }
 
+    /// The machine session key runs on, when that isn't this one: as its row
+    /// has it, else as its key says (an attach names every one of a
+    /// machine's `@machine/…`), so one whose row has gone from the list is
+    /// still never taken for this machine's.
+    pub fn peer_of(&self, key: &str) -> Option<String> {
+        let p = match self.agents.iter().find(|a| a.key == key) {
+            Some(a) => a.peer.as_str(),
+            None => key.strip_prefix('@')?.split_once("/a:")?.0,
+        };
+        (!p.is_empty()).then(|| p.to_string())
+    }
+
+    /// Says what isn't done here for session key, as it's on another
+    /// machine; false when it's this one's.
+    pub fn elsewhere(&mut self, key: &str, what: &str) -> bool {
+        let Some(there) = self.peer_of(key) else {
+            return false;
+        };
+        self.flash_err(&format!("{what} on {there}: open rush there"));
+        true
+    }
+
     /// The head what's on screen is on: the opened Session's, else the one
     /// picked.
     pub fn on_head(&self) -> Option<&str> {
