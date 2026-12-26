@@ -111,8 +111,9 @@ fn look_left_one(mut it: LeftItem) -> LeftItem {
     }
     let b = born(&it.path);
     let began = born(&host_root().join(&it.agent.job.id).to_string_lossy());
+    // Made in the same tick of the file system's clock, either may be first.
     it.before = match (b, began) {
-        (Some(b), Some(began)) => b < began,
+        (Some(b), Some(began)) => b <= began,
         _ => true,
     };
     let (size, newest) = scratch_walk(&it.path);

@@ -244,7 +244,9 @@ fn look_left_classes() {
     let tmp = tempfile::tempdir_in("/tmp").unwrap(); // a system temp folder, whatever runs the test
     let before = tmp.path().join("before");
     std::fs::create_dir(&before).unwrap();
-    std::fs::create_dir_all(host_root().join("s1")).unwrap(); // the session begins
+    let began = host_root().join("s1");
+    std::fs::create_dir_all(&began).unwrap(); // the session begins
+    std::thread::sleep(Duration::from_millis(20)); // a tick of the file system's clock
     let made = tmp.path().join("clone");
     std::fs::create_dir_all(made.join("sub")).unwrap();
     let left = |p: &Path| Left {
@@ -263,6 +265,13 @@ fn look_left_classes() {
     };
     a.job.id = "s1".into();
     a.job.updated_at = now();
+    // Made at the very time the session began: not known to be the agent's.
+    let same = LeftItem {
+        path: s(&began),
+        agent: a.clone(),
+        ..LeftItem::default()
+    };
+    assert!(same.again().before);
     let items = look_left(std::slice::from_ref(&a));
     assert_eq!(items.len(), 3, "nested not folded: {items:#?}");
     let got: HashMap<&str, &LeftItem> = items.iter().map(|i| (i.path.as_str(), i)).collect();
