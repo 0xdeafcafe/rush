@@ -1,6 +1,6 @@
 {
- "commit": "f9218a2ec179b92a18fe0efbc80f3f9ba8f9eb71",
- "at": "2026-12-26T01:21:57Z",
+ "commit": "e9d02ef1d76d29cc3a03281b117166cc91949353",
+ "at": "2026-12-26T05:12:31Z",
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
@@ -705,6 +705,9 @@
  },
  "flagged": [
   "binary: rush, release",
+  "frame, the list: down or up, then the frame, allocations",
+  "frame, the list: frame drawn (rows + cells), allocations",
+  "frame, the list: rows (Model::frame), allocations",
   "open last 2 MB: allocations made",
   "open whole file, fetch+apply: allocations made",
   "open whole file: allocations made",
@@ -717,6 +720,7 @@
   "render 3000 turns w120: code: cold frame at the end, bytes",
   "render 3000 turns w120: cold frame at the end, bytes",
   "render 3000 turns w120: cold jump to the top (window), bytes",
-  "render 3000 turns w120: normal: cold frame at the end, bytes"
+  "render 3000 turns w120: normal: cold frame at the end, bytes",
+  "ui: threads"
  ]
 }
