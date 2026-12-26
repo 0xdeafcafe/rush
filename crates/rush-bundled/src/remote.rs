@@ -59,7 +59,7 @@ pub fn bundles() -> Vec<Bundle> {
         ),
         (
             PLUGIN_CLOUDFLARED,
-            "Lets rush serve's web app be reached through your own Cloudflare tunnel, with the installed cloudflared \
+            "Lets rush serve be reached through your own Cloudflare tunnel, with the installed cloudflared \
              and the tunnel's token in cloudflared-token in rush's folder. Off stops only that tunnel.",
             Requires {
                 bin: vec!["cloudflared".into()],

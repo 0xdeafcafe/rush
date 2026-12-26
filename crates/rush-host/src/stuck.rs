@@ -270,7 +270,10 @@ mod tests {
         loop {
             tab = proc::snapshot();
             let w = shells[2];
-            if tab.children.get(&w).is_some_and(|k| !k.is_empty()) {
+            // Forked isn't enough: till it's sleep, it's another shell.
+            if (tab.children.get(&w))
+                .is_some_and(|k| k.iter().any(|c| sleeping(&proc::command_line(*c))))
+            {
                 break;
             }
             std::thread::yield_now();

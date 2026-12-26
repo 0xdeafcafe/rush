@@ -23,6 +23,7 @@ pub mod finish_card;
 mod finish_card_tests;
 pub mod frame;
 pub mod header;
+pub mod heads;
 pub mod host;
 pub mod imagerefs;
 pub mod jobprocs;

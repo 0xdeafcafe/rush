@@ -1,5 +1,5 @@
      !
-    ▄▄▄▄      rush    Agents   Projects   Harnesses   Settings                                                                                                                                                                                             default
+    ▄▄▄▄      rush    Agents   Projects   Models   Settings                                                                                                                                                                                                default
    ▀▀▀▀▀▀             Agents   Wall   [ ]                                                                                                                                                                                            0% cpu · – · 37.0G free · 80%
     RUSH      ● 1 needs you   ✻ 2 working
    ▀▀▀▀▀▀

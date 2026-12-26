@@ -169,11 +169,11 @@ pub fn no_agent(reg: &Registry, name: &str, model: &str, ps: &[Pick]) -> String 
     }
     if names.is_empty() {
         return format!(
-            "rush has no agent matching {q}, nor any other it can start here: Settings › Config switches harnesses and providers on"
+            "rush has no agent matching {q}, nor any other it can start here: Models › Config switches harnesses and providers on"
         );
     }
     format!(
-        "rush has no agent matching {q}. Name one of these: {}; or a harness ({}), a model, or both (\"codex astra\"). A harness switched off in Settings › Config isn't offered",
+        "rush has no agent matching {q}. Name one of these: {}; or a harness ({}), a model, or both (\"codex astra\"). A harness switched off in Models › Config isn't offered",
         names.join(", "),
         harnesses.join(", ")
     )

@@ -50,6 +50,7 @@ pub fn hand_off_stopped_in(
     let mut picks: Vec<(Agent, Pick, Profile)> = Vec::new();
     for a in &m.agents {
         if !a.rush
+            || !a.peer.is_empty()
             || !a.job.detail.starts_with("usage limit")
             || peek(m).handed_off.contains(&a.key)
         {

@@ -1,4 +1,4 @@
-//! What Settings › Harnesses and Providers ask of accounts (Go reads
+//! What Models › Harnesses and Providers ask of accounts (Go reads
 //! them off one Model: settings_providers.go's accountRows, problem,
 //! addAccount, loginKey and signInKey are accounts.go's and logins.go's),
 //! handed over through settings::acct::provide. Until accounts has read

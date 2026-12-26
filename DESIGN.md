@@ -80,21 +80,20 @@ speed or memory claim has a number behind it.
 | `rush`        | the binary: same commands and flags as Go rush; registers the adapters | `cmd/rush`                                 |
 | `rush-ollama` | Ollama's models in Claude Code, Codex, Pi and Vibe: one `Local` per server (what each model reads, models found without loading one, context sizes), tuned per model, a local server started only when needed | `internal/adapters/ollama` |
 | `rush-copilot` | Copilot: the CLI run over ACP (rush-acp's `Agent`), its profile, gh's accounts, premium requests, the coding agent's sessions on GitHub and their logs | `internal/adapters/copilot` |
-| `rush-providers` | DeepSeek's dsh (run over ACP by rush-acp's `Agent`; its balance), and one provider's models in another's harness (DeepSeek and GLM in Claude Code; Anthropic, OpenAI, DeepSeek and GLM in Pi); a pair's transcript parts are its harness's, said in the pair's own profile, so a finished pair session's history is located and read back like the harness's own (Rust-only: Go said History No, "not for a provider in another's harness yet", and a done pair session's conversation left the list with its last turn). GLM's pairs are on its Coding Plan's endpoints: their key is the plan's, and they read its limits (rush's own) Apple's on-device model in Pi (`apple`, new in the port): rush starts `fm serve` on 127.0.0.1:1976 and runs Pi on it for chat only, tools off (fm returns tool calls as text), with a short system prompt and no contextWindow in models.json (Pi keeps 4,096 tokens spare, the model's whole window). | `internal/adapters/deepseek`, `cross` |
+| `rush-providers` | the APIs you add yourself (`apis`: `look` asks an address its styles and models, `sync` makes it a provider in the registry; Rust-only); DeepSeek's dsh (run over ACP by rush-acp's `Agent`; its balance), and one provider's models in another's harness (DeepSeek and GLM in Claude Code; Anthropic, OpenAI, DeepSeek and GLM in Pi); a pair's transcript parts are its harness's, said in the pair's own profile, so a finished pair session's history is located and read back like the harness's own (Rust-only: Go said History No, "not for a provider in another's harness yet", and a done pair session's conversation left the list with its last turn). GLM's pairs are on its Coding Plan's endpoints: their key is the plan's, and they read its limits (rush's own) Apple's on-device model in Pi (`apple`, new in the port): rush starts `fm serve` on 127.0.0.1:1976 and runs Pi on it for chat only, tools off (fm returns tool calls as text), with a short system prompt and no contextWindow in models.json (Pi keeps 4,096 tokens spare, the model's whole window). | `internal/adapters/deepseek`, `cross` |
 | `rush-sys`, `rush-state`, `rush-events`, `rush-gh`, `rush-net`, `rush-keymap`, `rush-update`, `rush-harnessup` | wave A: the machine (processes, file watching), state, the events log, GitHub, the network, keys, updates, agent program updates | `internal/proc`, `fswait`, `state`, … |
 | `rush-update` | whether a newer rush is out (GitHub's latest release, asked once an hour and kept in `rust-update.json`; asked again at once when you press r on Settings › Updates) and installing it (brew, or the release's tar.gz); new in the port, what's new (notes.rs): the notes of the releases after one version up to another, by semver's order (a nightly before its release; the rolling `nightly` release's version read from its title), kept in `rust-notes.json` for an hour (five minutes for a version GitHub didn't have), GitHub's boilerplate left out (Full Changelog, New Contributors, the install lines, sha256s, the nightly's warning) and a merge's `merge: ` dropped, for the Updates page's sheet and the terminal (`rush update` prints at most 20 lines of what it skipped over, each release with its page; `rush changelog [version]` the running or named release's). The notes are what release.yml writes: main's first-parent subjects since the nightly before (else the last `v*` tag), for a release since the last `v*` tag, then GitHub's generated notes | `internal/update` |
 | `rush-watch`  | `rush watch pr`: waiting on a PR's checks for an agent (exit 0/1/2/3 as Go); a failed check's lines that say why (`log_errors`, keywords as Go; with config.json's `linetagPicks` on, `log_causes` in causes.rs, new in the port: [linetag](https://github.com/0xdeafcafe/linetag)'s hand-weighted net, usually 3–5 lines instead of about 11, falling back to the keywords where it recognises nothing); `rush watch run` (run.rs, new in the port): the same for a GitHub Actions run with no PR (a branch's or commit's newest run per workflow, or a run id), through the Actions REST API; a branch's runs cancelled with the branch at another commit end as cancelled, saying where the branch is and whether that commit has the one watched (GitHub's compare), so the agent decides whether to wait on it; the gh answers every watcher shares (ETag, flock, `watch/gh`) and the rate limit every watcher sees (`watch/gh/ratelimit.json`: each answer's X-RateLimit-Remaining and Reset, so all slow down together as it runs low (Rust-only: `interval` asks half as often under 2500 left and a quarter as often under 1000, before Go's floors of 2 min under 500 and 5 min under 100; and a run still going has its jobs asked for at most every 45 s, `JOBS_FRESH`, as they were half of what a run watch spent), and once it's spent or GitHub says slow down, the time nobody asks before: Retry-After, else the reset, else `gh api rate_limit`'s, else a backoff of 1, 2, 4, 8 then 10 min (`strikes` in the same file), at most 1 h; limit.rs, new in the port: a spent limit is recognised however GitHub says it, REST's 403 or 429 with X-RateLimit-Remaining 0, Retry-After, a secondary limit, or GraphQL's "API rate limit already exceeded" that gh prints with no HTTP status, and a watch, `pr` or `run`, or the resolving of its branch or PR before it starts (`Patience`), waits it out instead of ending 3: one line, `GitHub's rate limit is spent; waiting until 14:32 (resets in 6m)`, then it carries on; the wait isn't taken out of `--timeout`, but a reset after it ends 2 (timed out) saying so; every waiter reads the same file, so none asks while it's spent, and its live record says `limited`; the clock and gh's answers are injected in the tests, nothing sleeps; exit 3 stays for closed, cancelled, not found and sign-in); a watch's live record (`watch/live/<task>.json`, kept by a pr or run watch run as a background task; Rust adds `what`, a run watch's runs, and `expectEnd`: when what it waits on should be done, from the median of its workflows' last 10 successful runs (eta.rs), asked once for the runs it waits on and shared for an hour); the hook that turns polling (`gh pr checks --watch`, `gh run watch`, sleep loops) into them | `internal/watch`, `cmd/rush/watch.go` |
 | `rush-prdrive`| `rush pr`: what's left before merge in order, trusted reviewers, reply/resolve guards, the detached follower that wakes a session only with news | `internal/prdrive`, `cmd/rush/pr.go`, `prfollow.go` |
 | `rush-remind` | reminders agents set: a file each under rush's folder, a detached waiter (`rush remind run`) that sleeps until due and sends it through the session's host, waking it; `when` read as a wait, a time of day or a date | `internal/remind`, `cmd/rush/remind.go` |
 | `rush-memory` | rush's side of an agent's memory notes: a note drafted from a few words by a cheap model the caller hands in, which notes are worth a look, those kept as they are (`memory-kept.json`), `rush memory add`'s flags, and `Keeper`, the agent's side of writing and tidying them: rush-claude's `keeper::NoteKeeper`, which the binary registers for the UI (`memreview::register_keeper`) and `rush memory` (in the binary) uses through the adapter's MemoryKeeper | `internal/memory`, `cmd/rush/memory.go` |
-| `rush-remote` | `rush serve`: the HTTP server in front of this machine's session hosts (web app, devices, pairing, push, a hub's peers, attach), what puts it in reach (Tailscale, Cloudflare), and its SSH (rush itself per paired key, kept 30 min after a drop): the transport is its own (sshwire.rs: curve25519, ed25519 host key, chacha20-poly1305 and AES-GCM, strict kex, re-keying) on ring, tested against this Mac's OpenSSH on loopback. The web app is rich, all client-side over the same API (new in the port): history pages back as you scroll (a byte cursor through the adapter's HistoryWindow, a count cursor where there is none), the conversation draws calls, todos and thinking as the TUI does, a session carries tabs (its subagents with their own conversations, its shells and background tasks, its changes, an overview read from its transcript), events come without what isn't drawn and compressed (slim.rs, http.rs), home lists the hub's and its peers' sessions together, and rush-room's feed has a screen (chirps, replies, resolving; the feed itself is rush-room's board) | `internal/remote`, `cmd/rush/serve.go` |
+| `rush-remote` | `rush serve`: the HTTP server in front of this machine's session hosts (devices, pairing, push, a hub's peers, attach), what puts it in reach (Tailscale, Cloudflare), signing in with your own OpenID Connect provider where one is set (oidc.rs, new in the port; none of it is there otherwise), another machine added by its link (connect.rs) with its sign-in in the keychain (config.rs `Peer::keep`, `rush_state::vault`) and what it says treated as a stranger's (attach.rs `local_event`), and its SSH (rush itself per paired key, kept 30 min after a drop): the transport is its own (sshwire.rs: curve25519, ed25519 host key, chacha20-poly1305 and AES-GCM, strict kex, re-keying) on ring, tested against this Mac's OpenSSH on loopback. It has no web pages: Go's web app went on 2026-12-26, and its clients are rush itself and the iPhone app | `internal/remote`, `cmd/rush/serve.go` |
 | `rush-testenv` | tests only: every test process in a throwaway home (see "Tests never reach the real home") | — |
 | `rush-efficiency` | where tokens go: transcripts read into hourly figures on threads of its own (a Store, its cache Go's), the savers and what they changed, findings, and the advisor's record, digest, briefs and passes (a model's call behind `advisor::Ask`) | `internal/efficiency`, `internal/advisor`, `adapters/claude/efficiency.go` |
 
-The [web app](docs/remote.md) is sent slim rows and then only what changed
-(`rows.rs`), from each machine at once. It keeps unchanged rows, and paints
-streamed Markdown once per animation frame, a block at a time. `rush serve`
-moves onto a rush installed over it, and open pages load the new app. It reads the
+The iPhone app (docs/remote.md) is sent slim rows and then only what changed
+(`rows.rs`), from each machine at once. `rush serve`
+moves onto a rush installed over it. It reads the
 selected machine's installed agents through `rush_host::kind::installed` and asks only the selected adapter
 for choices. The picker uses its `Chooser`, then a `ModelLister` on its first
 profile for account-specific models. Codex offers the configured model even
@@ -102,17 +101,17 @@ without a cache, while leaving typed ids open. Kimi lists its configured
 default first. GLM and DeepSeek expose the same provider ids in Pi as in
 Claude Code. Only the GLM pair in Claude Code advertises its 1M window.
 
-The browser opts into SSE checkpoints. Each completed message, sent prompt
+An app opts into SSE checkpoints. Each completed message, sent prompt
 and turn end extends an ordered digest. A reconnect with a matching
 `Last-Event-ID` keeps the displayed history and resumes after that record.
 A changed prefix or shifted replay window starts a fresh snapshot. The
 host's first info line ends replay, so opening a long session lands at
-the newest message in one paint. A fresh browser view asks for `tail=1`.
+the newest message in one paint. A fresh view asks for `tail=1`.
 The server scans the local replay but sends at most 80 settled records
 targeting 256 KiB, plus current state and unfinished text. A single larger
 record stays whole. Earlier pages name the last omitted record by digest,
-then use the transcript cursor once the replay is exhausted. No browser
-transcript cache is needed. The Agents tab combines live subagent
+then use the transcript cursor once the replay is exhausted. An agent's
+subagents combine live subagent
 tasks with Claude sidechains, Codex thread spawns indexed by profile and
 parent in the rollout head cache, and hosted sessions linked by `spawnedBy`.
 A Codex collab spawn can name its receiver only at completion, when rush
@@ -2769,7 +2768,7 @@ There is no `rush spend` command in the port, so none shows it.
 
 Set. `Feature::SubagentCache` ("subagentcache") is the capability: the
 harness lets rush say how long its subagents' cache lives; only Claude
-Code declares it. Settings › Harnesses › Claude Code › Subagents' cache
+Code declares it. Models › Harnesses › Claude Code › Subagents' cache
 (also on Settings › Usage › Prompt cache as "Claude Code subagents' cache", one stored value) is automatic (sets nothing, the default), 5 minutes or 1 hour, kept in
 `config.subagentCache` by harness kind. The host reads it as a session
 starts (its first start, a wake, or a move onto a new build), into
@@ -2938,7 +2937,7 @@ main conversation. Native Claude workers and hosted children receive
 the model's cache note too. These are planning hints. Actual cache writes
 and the keep-warm rules below still determine when rush intervenes.
 
-**Tiers.** `others::place` puts a model in a tier (top, workhorse, quick) with traits (long-context, vision, cheap) based on the words in its id. `Config.modelTiers` overrides that, and it's set in Settings › Config with `t`.
+**Tiers.** `others::place` puts a model in a tier (top, workhorse, quick) with traits (long-context, vision, cheap) based on the words in its id. `Config.modelTiers` overrides that, and it's set in Models › Config with `t`.
 
 **Picking a model for a tier.** A tier name, optionally followed by traits, is accepted wherever a model name is. `native::tier_pick` picks a ready model with quota, choosing the least-held provider, so parallel calls spread out. A process-wide hold list counts the calls that are running. The run's Meta gets `spawnLabel` = "top · astra", which the card, the Subagents panel and the board show.
 
@@ -3446,6 +3445,12 @@ you cleared", "what enter does while it works: …"), and #stash's
 description names ctrl+p, not Go's ctrl+s, which does nothing of the
 kind.
 
+**The Agents screen's own row**, with nothing typed, is `enter open`, the
+count that needs you, `ctrl+k go anywhere`, updates waiting (only when
+there are some) and `f1 more`; every other key is in f1. The preview
+beside the list is the last of the conversation, with no frame and no
+token counts.
+
 esc with a selection in the Agents box lets go of it first, as a
 Session's box does (Go cleared at once).
 
@@ -3589,6 +3594,17 @@ is made. Everything below is in `rush_ui::frame`.
   text), `ctrl+\` always, esc back to Agents (Go's `setView`,
   `placeStep`, `landOnNeeds`), clicks on the tabs. `m.set_place(id)`,
   `m.step_page(d)`, `m.set_page(i)` do it from code.
+- **Machines (Rust-only).** `rush-ui-base/src/heads.rs` holds which
+  machine the Agents screen is for (`Heads.pick`: all, this one, or one
+  connected), and `m.on_head()` says which one is acted on. An open
+  conversation decides it by its own agent, whatever is picked. What would
+  start there (`HeadStart`: folder, harness, model, effort) is kept per
+  machine, read by `rush-ui-cmdbar/src/headsheet.rs` from that machine's
+  serve; `Ext::commands_first` lets it take #new, #with, #model and #effort
+  before this machine's own. `rush-remote/src/connect.rs` adds a machine;
+  `attach::follow` keeps the connected ones listed while rush is open, one
+  thread for all and one for each, and leaves one another process follows.
+  The third place's id is still `PlaceId::Harnesses`; it's called Models.
 - **Keys.** `Press { code, mods, s }` (`s` is Go's key name, cmd as
   `super`; `Press::of("ctrl+k")`, `k.text()` the char typed). Handlers
   return `Out`: `Pass` (not mine: the next in line has it), `Idle`,
@@ -5296,7 +5312,7 @@ The cached parts, and what's done to keep them stable:
   longer left out while signed out; the session runs them on its own
   sign-in.
 - Still able to change between starts, by what you do: which agents and
-  models Settings › Config allows, programs installed or removed, a
+  models Models › Config allows, programs installed or removed, a
   model list a harness keeps (Codex's cache, `ollama list`, an
   Antigravity snapshot older than a day), turning views or the feed on
   or off, a session moved to another worktree. JSON maps are written in

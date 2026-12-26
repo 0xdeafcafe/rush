@@ -64,6 +64,7 @@ const DEFAULTS: &[Row] = &[
     ("list.rename", L, "rename the agent", &["ctrl+r"], false),
     ("list.start", L, "pick the next session's agent, model and effort", &["shift+tab", "alt+m"], false),
     ("list.worktree", L, "new sessions from a worktree agent: its worktree or main checkout", &["ctrl+] l", "alt+l"], false),
+    ("list.machine", L, "the next machine: all of them, this one, or another you connected", &["ctrl+] e", "alt+e"], false),
     ("list.folder", L, "choose the folder, or move the agent", &["ctrl+l"], false),
     ("list.pr", L, "open the agent's pull request", &["ctrl+y"], false),
     ("list.pin", L, "pin the agent", &["ctrl+t"], false),

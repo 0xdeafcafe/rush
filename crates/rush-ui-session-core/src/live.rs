@@ -89,7 +89,8 @@ pub fn sync(m: &mut Model) {
     if !h.hosts(&a) {
         return;
     }
-    if a.pid == 0 {
+    let pid = rush_ui_base::heads::host_pid(&a);
+    if pid == 0 {
         read_saved(m, &key, a, h);
         return;
     }
@@ -100,11 +101,11 @@ pub fn sync(m: &mut Model) {
         crate::sess::state(m).linked = key;
         return;
     }
-    if c.dialing || c.dialed_pid == a.pid {
+    if c.dialing || c.dialed_pid == pid {
         return;
     }
     c.dialing = true;
-    c.dialed_pid = a.pid;
+    c.dialed_pid = pid;
     let reg = m.reg.clone();
     early(m, &key, &a);
     rush_draw::perf_note(|| format!("live dial {key}"));
@@ -1160,7 +1161,7 @@ pub fn woke(m: &mut Model, key: &str, r: Result<Woken, String>, text: String) ->
                 return Out::Idle;
             }
             if let Some(a) = agent(m, key) {
-                conn(m, key).dialed_pid = a.pid;
+                conn(m, key).dialed_pid = rush_ui_base::heads::host_pid(a);
             }
             // Woken from a sleep (parkHost, or read asleep from disk): what's
             // on screen is all of it up to the sleep, and the woken host

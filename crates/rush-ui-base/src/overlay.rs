@@ -12,9 +12,10 @@ use crate::model::Model;
 /// anything.
 type Change = Box<dyn FnOnce(&mut rush_state::Overlay) -> bool + Send>;
 
-/// The changes not yet written, in the order they were made.
-static WAITING: std::sync::Mutex<std::collections::VecDeque<Change>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
+/// The changes not yet written, in the order they were made, each with the
+/// rush folder it's for (as config's are).
+static WAITING: std::sync::Mutex<Vec<(std::path::PathBuf, Change)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// One writer of state.json at a time, from whichever thread.
 static KEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -23,7 +24,7 @@ fn queue(f: Change) {
     WAITING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push_back(f);
+        .push((rush_state::dir(), f));
 }
 
 /// Writes every change waiting, in the order they were made, on top of
@@ -31,10 +32,11 @@ fn queue(f: Change) {
 /// so a later change never lands before an earlier one.
 fn write_waiting() -> Result<(), String> {
     let _g = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
-    let changes: Vec<Change> = WAITING
+    let here = rush_state::dir();
+    let changes: Vec<(std::path::PathBuf, Change)> = WAITING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .drain(..)
+        .extract_if(.., |c| c.0 == here)
         .collect();
     if changes.is_empty() {
         return Ok(()); // an earlier thread wrote this one with its own
@@ -43,7 +45,7 @@ fn write_waiting() -> Result<(), String> {
     rush_state::flush().map_err(|e| e.to_string())?;
     let mut s = rush_state::Store::load();
     let mut changed = false;
-    for f in changes {
+    for (_, f) in changes {
         changed |= f(&mut s.overlay);
     }
     if !changed {

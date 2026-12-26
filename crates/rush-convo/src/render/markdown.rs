@@ -103,12 +103,27 @@ fn pairs(runs: Vec<Run>, delim: &str, st: Style) -> Vec<Run> {
 
 /// s drawn as a link to url (render.go:1891 link).
 fn link(s: &str, url: &str) -> Txt {
-    paint(C_BLUE.underline().linked(url), s)
+    paint(going(C_BLUE.underline(), url), s)
+}
+
+/// st linked to url. A file another machine's agent names isn't the one
+/// of that name here: rush keeps where it goes (to copy), and the terminal,
+/// which would open it, isn't told (Rust-only).
+fn going(mut st: Style, url: &str) -> Style {
+    st.link = link_to(url);
+    st
+}
+
+fn link_to(url: &str) -> rush_core::text::Link {
+    if url.starts_with("file:") && crate::issuelinks::elsewhere() {
+        return rush_core::text::Link::quiet(url);
+    }
+    rush_core::text::Link::to(url)
 }
 
 /// t with every run of it linked to url (Go's OSC 8 around it).
 pub(crate) fn linked(mut t: Txt, url: &str) -> Txt {
-    let l = rush_core::text::Link::to(url);
+    let l = link_to(url);
     for s in &mut t.0 {
         s.style.link = l;
     }
@@ -186,7 +201,7 @@ fn md_links(runs: &[Run], base: Style) -> Txt {
             let u = link_target(target);
             each(open + 1, mid, &mut |t, st| {
                 out.push(match (st, u.as_deref()) {
-                    (Some(st), Some(u)) => Txt::styled(t, st.underline().linked(u)),
+                    (Some(st), Some(u)) => Txt::styled(t, going(st.underline(), u)),
                     (Some(st), None) => Txt::styled(t, st),
                     (None, Some(u)) => link(t, u),
                     (None, None) => paint(C_BLUE, t),
@@ -972,5 +987,30 @@ mod tests {
         let ls = markdown_lines("- one\n  - two\n1. three", 40);
         let t = rows(&ls);
         assert_eq!(t, ["• one", "  ◦ two", "1. three"]);
+    }
+
+    /// A file another machine's agent links is rush's to copy; the
+    /// terminal, which would open the one of that name here, isn't told.
+    #[test]
+    fn another_machines_files_are_not_the_terminals() {
+        for (cwd, target, told) in [
+            ("/w/x", "file:///a/b.app", true),
+            ("/r/remote-cwd/box/w/x", "file:///a/b.app", false),
+            ("/r/remote-cwd/box/w/x", "https://x.dev", true),
+        ] {
+            let _s = crate::issuelinks::Scope::of("", cwd);
+            let l = super::link_to(target);
+            assert_eq!(l.is_written(), told, "{cwd} {target}");
+            assert_eq!(l.url().as_deref(), Some(target));
+        }
+        assert!(super::link_to("file:///a").is_written(), "and after it");
+        // Its folder is said as it is there, its files from it.
+        let p = crate::render::Places::new("/r/remote-cwd/box/w/x");
+        assert_eq!(
+            (p.cwd.as_str(), &p.rel("/w/x/src/a.rs")[..]),
+            ("/w/x", "src/a.rs")
+        );
+        assert_eq!(crate::issuelinks::there("/r/remote-cwd/box"), Some("/"));
+        assert_eq!(crate::issuelinks::there("/w/x"), None);
     }
 }

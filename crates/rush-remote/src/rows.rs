@@ -1,4 +1,4 @@
-//! The session list as the web app draws it: a slim row a session, with
+//! The session list as the iPhone app draws it: a slim row a session, with
 //! what the terminal's list works out for its own (what waits on you, work
 //! left in the background, put away), and none it leaves out: agents you
 //! hid, and runs another session spawned once they've been over a minute.
@@ -91,7 +91,7 @@ pub fn marks() -> Arc<Marks> {
     marks
 }
 
-/// One session in the web app's list.
+/// One session in the iPhone app's list.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {

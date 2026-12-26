@@ -39,9 +39,8 @@ const FRESH: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub listen: String,
-    pub web: bool,
     pub attach_peers: bool,
-    pub peers: usize,
+    pub peers: Vec<super::connect::Machine>,
     /// "" this machine only, "tailscale", or "cloudflare".
     pub reach: String,
 }
@@ -85,7 +84,7 @@ pub struct Snap {
     pub devs: Vec<Device>,
     /// serve didn't answer.
     pub dev_err: Option<String>,
-    /// The device x was pressed on once: a second x unpairs it.
+    /// The device or machine x was pressed on once: a second x unpairs it.
     pub unpairing: String,
 }
 
@@ -117,9 +116,16 @@ fn load_config() -> Config {
     let c = rush_remote::load_config().unwrap_or_default();
     Config {
         listen: c.listen,
-        web: c.web,
         attach_peers: c.attach_peers,
-        peers: c.peers.len(),
+        peers: c
+            .peers
+            .iter()
+            .map(|p| super::connect::Machine {
+                name: p.name.clone(),
+                url: p.url.clone(),
+                up: rush_remote::attach::following(p),
+            })
+            .collect(),
         reach: c.reach,
     }
 }
@@ -127,10 +133,10 @@ fn load_config() -> Config {
 /// Changes one of remote.json's switches, keeping the rest as written
 /// (UpdateConfig).
 fn update_config(key: &str, on: bool) -> Result<(), String> {
-    rush_remote::config::update_config(|c| match key {
-        "web" => c.web = on,
-        "attachPeers" => c.attach_peers = on,
-        _ => {}
+    rush_remote::config::update_config(|c| {
+        if key == "attachPeers" {
+            c.attach_peers = on;
+        }
     })
 }
 
@@ -227,7 +233,7 @@ pub fn want(m: &mut Model) {
 }
 
 /// Has the next key read the switches again (remoteChanged).
-fn changed(m: &mut Model) {
+pub(crate) fn changed(m: &mut Model) {
     m.kept::<State>().remote.at = None;
     want(m);
 }
@@ -238,7 +244,7 @@ fn on_off(b: bool) -> &'static str {
 }
 
 /// What a change off the UI says once it's done (doneMsg).
-fn done(m: &mut Model, text: String, err: Option<String>) -> Out {
+pub(crate) fn done(m: &mut Model, text: String, err: Option<String>) -> Out {
     match err {
         Some(e) => m.fail(&e),
         None => m.flash(&text),
@@ -360,18 +366,10 @@ pub fn sections(m: &Model) -> Vec<Section> {
         "Through Cloudflare",
         PLUGIN_CLOUDFLARED,
         on(PLUGIN_CLOUDFLARED),
-        "Serve's web app is reached through your own Cloudflare tunnel, its token in cloudflared-token in rush's folder",
-        "the web app is at your tunnel's address.",
+        "Serve is reached through your own Cloudflare tunnel, its token in cloudflared-token in rush's folder",
+        "it's reached at your tunnel's address.",
         "the tunnel is stopped.",
         None,
-    );
-    let web = switch_row(
-        "Web app",
-        "web",
-        snap.cfg.web,
-        "The app your phone and browsers open, signed in by pairing",
-        "it's served; a device signs in with a pairing code.",
-        "only rush on your other machines can use serve.",
     );
     let ssh = serve_switch(
         "Terminal (SSH)",
@@ -384,11 +382,11 @@ pub fn sections(m: &Model) -> Vec<Section> {
     );
     let pair = Setting {
         label: "Pair a device".into(),
-        value: "a QR code for a phone, a code for SSH".into(),
+        value: "by link, by QR code, or an SSH key".into(),
         about: Some(Rc::new(|| {
             (
                 "Pair a device".into(),
-                "Shows a QR code for your phone's camera: it opens the app and signs it in. With SSH on, the same code pairs an SSH key: connect, and type it when asked. A code works once, within 10 minutes. The device needs Tailscale signed in to your tailnet. On an iPhone, Share › Add to Home Screen afterwards, for notifications too.".into(),
+                "Shows a link for rush on another computer (#connect there), and the same as a QR code to scan in Rush on your iPhone. With SSH on, its code pairs an SSH key too: connect, and type it when asked. A code works once, within 10 minutes. The device needs Tailscale signed in to your tailnet.".into(),
                 String::new(),
             )
         })),
@@ -440,7 +438,7 @@ pub fn sections(m: &Model) -> Vec<Section> {
     let mut out = vec![Section {
         title: "Remote".into(),
         note: "your sessions from your phone and other devices".into(),
-        rows: vec![mode, status, tailnet, tunnel, web, ssh, pair],
+        rows: vec![mode, status, tailnet, tunnel, ssh, pair],
         ..Section::default()
     }];
     if !snap.devs.is_empty() {
@@ -455,21 +453,18 @@ pub fn sections(m: &Model) -> Vec<Section> {
             ..Section::default()
         });
     }
-    if snap.cfg.peers > 0 {
-        out.push(Section {
-            title: "Other machines".into(),
-            note: "added with rush remote add".into(),
-            rows: vec![switch_row(
-                "Their sessions here",
-                "attachPeers",
-                snap.cfg.attach_peers,
-                "Lists the sessions of the machines you've added in this rush, as rush remote attach does, kept by serve with no terminal of its own",
-                "they list here as name @machine.",
-                "only this machine's sessions list here.",
-            )],
-            ..Section::default()
-        });
-    }
+    out.push(super::connect::section(
+        &snap.cfg.peers,
+        &snap.unpairing,
+        switch_row(
+            "Their agents here",
+            "attachPeers",
+            snap.cfg.attach_peers,
+            "Lists the agents of the machines you've connected in this rush",
+            "they list here, each with its machine's name.",
+            "only this machine's agents list here.",
+        ),
+    ));
     out
 }
 
@@ -526,7 +521,7 @@ fn device_row(m: &Model, d: Device, unpairing: &str) -> Setting {
             let d = &d1;
             let what = match d.kind.as_str() {
                 "web" => {
-                    "A browser signed in with a pairing code or the token: its cookie is its own."
+                    "Rush on another computer or a phone, paired with a code: its sign-in is its own."
                         .to_string()
                 }
                 "ssh" => format!(
@@ -791,7 +786,11 @@ impl Sheet for PairSheet {
 
     fn body(&mut self, m: &Model, w: usize, h: usize) -> Vec<Line> {
         let mut out = vec![
-            sheet_title("Pair a device", "a phone's camera, or an SSH key", w),
+            sheet_title(
+                "Pair a device",
+                "rush on another computer, your iPhone, or an SSH key",
+                w,
+            ),
             Line::new(),
         ];
         if let Some(d) = &self.paired {
@@ -868,7 +867,7 @@ impl Sheet for PairSheet {
                 let qr = qr_lines(&self.p.url);
                 if qr.len() + ssh.len() + 7 > h {
                     out.push(line([sp(
-                        "Make the window taller for the QR code; meanwhile open",
+                        "Make the window taller for the QR code; meanwhile its link is",
                         DIM,
                     )]));
                     out.push(line([plain(self.p.url.clone())]));
@@ -893,13 +892,21 @@ impl Sheet for PairSheet {
             ));
         }
         out.push(Line::new());
-        out.push(keys_fit(w, &[("enter", "a new code"), ("esc", "close")]));
+        let mut keys = vec![("enter", "a new code"), ("esc", "close")];
+        if !self.p.url.is_empty() {
+            keys.insert(0, ("ctrl+y", "copy the link for another rush's #connect"));
+        }
+        out.push(keys_fit(w, &keys));
         out
     }
 
     fn key(&mut self, m: &mut Model, k: &Press) -> Out {
         match k.s.as_str() {
             "esc" | "ctrl+c" | "q" => Out::Close,
+            "ctrl+y" if !self.p.url.is_empty() => {
+                m.copy_text(self.p.url.clone());
+                Out::Draw
+            }
             "enter" | "r" => {
                 open_pair_sheet(m);
                 Out::Draw

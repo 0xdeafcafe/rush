@@ -284,7 +284,7 @@ impl QuotaSource for Glm {
 
 impl Glm {
     /// The Coding Plan's limits for key, a Z.ai one: what GLM in Claude
-    /// Code and in Pi read with the key Settings › Providers keeps.
+    /// Code and in Pi read with the key Models › Providers keeps.
     pub fn plan_quota(&self, key: &str) -> adapter::Result<Quota> {
         self.read_plan(key, HOST_INTL, "the Coding Plan key")
     }

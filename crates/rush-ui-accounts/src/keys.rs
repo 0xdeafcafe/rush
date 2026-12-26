@@ -1,4 +1,4 @@
-//! The keys on an account row (Settings › Providers draws the rows): enter
+//! The keys on an account row (Models › Providers draws the rows): enter
 //! switches to it, r renames it (or refreshes a Claude Code login's
 //! expired sign-in), l signs in to another, b marks a login borrowed, d
 //! forgets it. And who each agent is signed in as, read off the UI thread

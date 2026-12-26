@@ -220,6 +220,19 @@ pub fn tailscale_bin() -> Result<PathBuf, String> {
     Err("tailscale isn't installed".into())
 }
 
+/// The address other machines reach this serve at, as cfg has it: its
+/// origin, else the tailnet's name for it while it's reached over
+/// Tailscale; "" when there's none.
+pub fn reached_at(cfg: &Config) -> String {
+    if !cfg.origin.is_empty() {
+        return cfg.origin.trim_end_matches('/').to_string();
+    }
+    if crate::config::current().reach != crate::config::REACH_TAILSCALE {
+        return String::new();
+    }
+    tailnet_url(cfg)
+}
+
 /// The tailnet's https address for this serve, as `tailscale status
 /// --json` names this machine; "" when it can't say (pair.go reachedAt).
 pub fn tailnet_url(cfg: &Config) -> String {

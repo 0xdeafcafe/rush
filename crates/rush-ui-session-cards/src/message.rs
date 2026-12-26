@@ -274,6 +274,12 @@ pub fn open_image(m: &mut Model, path: &str) {
         m.flash_err("couldn't keep the image to open: rush keeps no copy of it");
         return;
     }
+    // A whole path, as rush's own copies have: anything else is what a
+    // message said of it.
+    if !path.starts_with('/') {
+        m.flash_err("that image isn't on this machine");
+        return;
+    }
     let p = path.to_string();
     m.later(
         move || {

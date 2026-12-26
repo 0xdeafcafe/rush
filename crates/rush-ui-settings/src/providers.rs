@@ -1,4 +1,4 @@
-//! Settings › Providers: a list and, beside it, everything about the line
+//! Models › Providers: a list and, beside it, everything about the line
 //! picked: each installed provider, the ones set up first, Anthropic's
 //! and OpenAI's subscriptions apart from their API keys. A provider shows
 //! its accounts or key and its limits, and under it what rush can do
@@ -16,6 +16,7 @@ use rush_core::adapter::{self, Feature, Support};
 use rush_core::text::Line;
 
 use super::acct::{self, accounts, health_lines, use_of, window_lines};
+use super::apis;
 use super::catalog;
 use super::common::{
     agent_models, agent_order, feature_summary, frame_cursor, glyph, load_models, model_line,
@@ -62,7 +63,7 @@ pub fn page() -> Page {
             if dialog(m).inside {
                 flat(&provider_form(m, &picked(m))).len()
             } else {
-                items(m).len()
+                items(m).len() + 1 // and the line that adds one
             }
         }),
         ..Page::default()
@@ -91,6 +92,13 @@ pub fn items(m: &Model) -> Vec<String> {
             }
         }
     }
+    // One you added is yours to see and take away, whether or not a
+    // harness that runs it is here.
+    for a in &config(m).apis {
+        if !ready.contains(&a.id) && !rest.contains(&a.id) {
+            rest.push(a.id.clone());
+        }
+    }
     ready.extend(rest);
     ready
 }
@@ -114,6 +122,9 @@ pub fn picked(m: &Model) -> String {
     let d = dialog(m);
     let items = items(m);
     let i = if d.inside { d.pick } else { d.cursor };
+    if i >= items.len() {
+        return apis::ADD.into();
+    }
     items
         .get(i.min(items.len().saturating_sub(1)))
         .cloned()
@@ -130,7 +141,15 @@ pub fn open_item(m: &mut Model, id: &str) {
     }
 }
 
-/// Shows agent k's provider on Settings › Providers, open: its API key's
+/// Goes to the list's last line, Add an API.
+pub fn to_adding(m: &mut Model) {
+    let n = items(m).len();
+    let d = dialog_mut(m);
+    d.inside = false;
+    d.cursor = n;
+}
+
+/// Shows agent k's provider on Models › Providers, open: its API key's
 /// when only that runs it (openAgentSettings).
 pub fn open_agent_settings(m: &mut Model, k: &str) {
     set_settings_page(m, PAGE_PROVIDERS);
@@ -141,21 +160,28 @@ pub fn open_agent_settings(m: &mut Model, k: &str) {
 /// The agent provider id runs as: in its own harness, or the one chosen
 /// as its default (provKind).
 pub fn prov_kind(m: &Model, id: &str) -> String {
-    match config(m).profile_named(id) {
-        Some(p) if !p.providers.is_empty() => p.kind_of(&p.providers[0]),
-        _ => id.to_string(),
-    }
+    rush_ui_base::look::prov_kind(reg(), config(m), id).0
 }
 
 /// A key on the page (providersKey).
 pub fn key(m: &mut Model, s: &str) -> Out {
     if dialog(m).inside {
         // ← went back already (Page::back).
-        let secs = provider_form(m, &picked(m));
+        let it = picked(m);
+        if s == "$" && pays_by_key(&it) {
+            return acct::ask_api_key(m, &reg().billed(&it).0);
+        }
+        let secs = provider_form(m, &it);
         return form::form_key(m, &secs, s);
     }
     let items = items(m);
     let it = picked(m);
+    if s == "+" || it == apis::ADD && matches!(s, "enter" | "right" | "l") {
+        return apis::add(m);
+    }
+    if it == apis::ADD && matches!(s, "*" | "space" | "$" | "a") {
+        return Out::Idle;
+    }
     if s.len() == 1
         && let Some(n) = s.chars().next().and_then(|c| c.to_digit(10))
         && n >= 1
@@ -211,6 +237,9 @@ pub fn key(m: &mut Model, s: &str) -> Out {
 
 /// The keys of the list's line it (listKeys).
 pub fn list_keys(it: &str) -> Vec<String> {
+    if it == apis::ADD {
+        return vec!["enter".into(), "add an API".into()];
+    }
     let name = reg().key_name(&reg().billed(it).0);
     let k: &[&str] = if pays_by_key(it) {
         &[
@@ -244,9 +273,6 @@ pub fn list_keys(it: &str) -> Vec<String> {
 pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
     let d = dialog(m);
     let items = items(m);
-    if items.is_empty() {
-        return Vec::new();
-    }
     let mut cat: Vec<Section> = Vec::new();
     for it in &items {
         let (pr, _) = reg().billed(it);
@@ -269,8 +295,19 @@ pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
         row.tag = Line::new();
         cat.last_mut().expect("a section").rows.push(row);
     }
-    let picked = if d.inside { d.pick } else { d.cursor }.min(items.len() - 1);
-    let it = items[picked].clone();
+    cat.push(Section::new(
+        "",
+        vec![Setting {
+            label: "+ Add an API".into(),
+            painted: line([sp("+ ", ORANGE), plain("Add an API")]),
+            ..Setting::default()
+        }],
+    ));
+    let picked = if d.inside { d.pick } else { d.cursor }.min(items.len());
+    let it = items
+        .get(picked)
+        .cloned()
+        .unwrap_or_else(|| apis::ADD.into());
     let inside = d.inside;
     let cursor = d.cursor;
     let controls = if inside {
@@ -283,6 +320,11 @@ pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
         list_keys(&it)
     };
     let mut detail = |dw: usize| {
+        if it == apis::ADD {
+            let rows = apis::about_adding(m, dw);
+            let n = rows.len();
+            return (rows, 0, vec![None; n]);
+        }
         let secs = provider_form(m, &it);
         let cur = if inside { cursor } else { usize::MAX };
         let mut rows = head(m, &it, dw);
@@ -293,7 +335,9 @@ pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
         if inside {
             rows.extend(form::about(&row_at(&secs, cur), dw));
         }
-        rows.extend(can_do(m, &it, dw));
+        if apis::api_of(m, &it).is_none() {
+            rows.extend(can_do(m, &it, dw));
+        }
         indices.resize(rows.len(), None);
         (rows, at, indices)
     };
@@ -324,6 +368,29 @@ pub fn head(m: &Model, id: &str, w: usize) -> Vec<Line> {
         name.spans.push(sp("  ★ the default", ORANGE));
     }
     let mut out = vec![name];
+    if let Some(a) = apis::api_of(m, id) {
+        let mut l = label("key");
+        if a.keyless {
+            l.spans.push(sp("none needed", DIM));
+            l.spans.push(sp(" · $ sets one", FAINT));
+        } else {
+            l.spans.push(sp("✓ kept", GREEN));
+            l.spans.push(sp(" · $ changes it", FAINT));
+        }
+        out.push(l);
+        let (here, not) = apis::runs_in(id);
+        let mut l = label("runs in");
+        if here.is_empty() {
+            l.spans.push(sp(
+                format!("nothing here: install {}", not.join(" or ")),
+                YELLOW,
+            ));
+        } else {
+            l.spans.push(sp(here.join(" · "), TEXT));
+        }
+        out.push(l);
+        return out;
+    }
     let hint = r.hint(&k);
     if !hint.is_empty() && !r.runs(&k) {
         let mut l = label("can't run");
@@ -467,12 +534,17 @@ pub fn provider_form(m: &Model, id: &str) -> Vec<Section> {
         ));
         secs.push(super::ollama::decision_section(m, &l));
     }
+    if let Some(own) = apis::section(m, id) {
+        // Its models first: they're what it was added for.
+        return vec![apis::served_section(m, id), own, config_link(id)];
+    }
+    secs.push(apis::models_section(m, id));
     secs.push(config_link(id));
     secs.push(harness_link(&k));
     secs
 }
 
-/// A row that opens Settings › Config on provider id's column: which
+/// A row that opens Models › Config on provider id's column: which
 /// harnesses it runs in, and the models it calls there (configLink).
 fn config_link(id: &str) -> Section {
     let label = "Where it runs, and its models";
@@ -482,7 +554,7 @@ fn config_link(id: &str) -> Section {
             label: label.into(),
             line: Some(Rc::new(move |_| link(label, "Config"))),
             what: format!(
-                "Which harnesses {} runs in, the one new sessions start in (★), and the models it may call in each: Settings › Config.",
+                "Which harnesses {} runs in, the one new sessions start in (★), and the models it may call in each: Models › Config.",
                 prov_label(id)
             ),
             keys: vec!["enter".into(), "open".into()],

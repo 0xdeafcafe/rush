@@ -12,7 +12,7 @@
 //! What the others read: [`look`] (glyphs, colours, names), [`rows`]
 //! (account rows, limits, what new sessions start on), [`setup`] (setups
 //! and starting), [`state`] (the config store and readings), the keys on
-//! an account row in [`keys`] (Settings › Providers draws the rows), and
+//! an account row in [`keys`] (Models › Providers draws the rows), and
 //! the sheets' openers.
 
 pub mod askrush;
@@ -93,6 +93,11 @@ pub fn register(x: &mut Ext) {
         "with",
         "what the next session starts as, once: #new without a task",
         newcmd::with_command,
+    );
+    x.command(
+        "api",
+        "add an API by its name and address: its models run in every harness that speaks it",
+        rush_ui_settings::apis::command,
     );
     x.command(
         "ask",

@@ -1,7 +1,7 @@
 === 80 "/co" back=0 sel=0
  ▸ /copy                    copy Claude's last answer; /copy 2 the one be… rush |
    /context                 what fills the context window, by category rush     |
-   /config                  Claude Code's settings (Settings › Providers) rush  |
+   /config                  Claude Code's settings (Models › Providers) rush    |
    /compact                 Clear conversation history but keep a summary in c… |
    /claude:remote-control   drive a session from claude.ai or th… claude code ↗ |
    /claude:design-consent   let Claude reach your Design projects claude code ↗ |
@@ -9,7 +9,7 @@
 === 80 "/co" back=0 sel=3
    /copy                    copy Claude's last answer; /copy 2 the one be… rush |
    /context                 what fills the context window, by category rush     |
-   /config                  Claude Code's settings (Settings › Providers) rush  |
+   /config                  Claude Code's settings (Models › Providers) rush    |
  ▸ /compact                 Clear conversation history but keep a summary in c… |
    /claude:remote-control   drive a session from claude.ai or th… claude code ↗ |
    /claude:design-consent   let Claude reach your Design projects claude code ↗ |
@@ -64,7 +64,7 @@
 === 120 "/co" back=0 sel=0
  ▸ /copy                    copy Claude's last answer; /copy 2 the one before rush                                      |
    /context                 what fills the context window, by category rush                                             |
-   /config                  Claude Code's settings (Settings › Providers) rush                                          |
+   /config                  Claude Code's settings (Models › Providers) rush                                            |
    /compact                 Clear conversation history but keep a summary in context. Optional: /compact [instructions… |
    /claude:remote-control   drive a session from claude.ai or the app claude code ↗                                     |
    /claude:design-consent   let Claude reach your Design projects claude code ↗                                         |
@@ -72,7 +72,7 @@
 === 120 "/co" back=0 sel=3
    /copy                    copy Claude's last answer; /copy 2 the one before rush                                      |
    /context                 what fills the context window, by category rush                                             |
-   /config                  Claude Code's settings (Settings › Providers) rush                                          |
+   /config                  Claude Code's settings (Models › Providers) rush                                            |
  ▸ /compact                 Clear conversation history but keep a summary in context. Optional: /compact [instructions… |
    /claude:remote-control   drive a session from claude.ai or the app claude code ↗                                     |
    /claude:design-consent   let Claude reach your Design projects claude code ↗                                         |
@@ -127,7 +127,7 @@
 === 200 "/co" back=0 sel=0
  ▸ /copy                    copy Claude's last answer; /copy 2 the one before rush                                                                                                                      |
    /context                 what fills the context window, by category rush                                                                                                                             |
-   /config                  Claude Code's settings (Settings › Providers) rush                                                                                                                          |
+   /config                  Claude Code's settings (Models › Providers) rush                                                                                                                            |
    /compact                 Clear conversation history but keep a summary in context. Optional: /compact [instructions for summarization]                                                               |
    /claude:remote-control   drive a session from claude.ai or the app claude code ↗                                                                                                                     |
    /claude:design-consent   let Claude reach your Design projects claude code ↗                                                                                                                         |
@@ -135,7 +135,7 @@
 === 200 "/co" back=0 sel=3
    /copy                    copy Claude's last answer; /copy 2 the one before rush                                                                                                                      |
    /context                 what fills the context window, by category rush                                                                                                                             |
-   /config                  Claude Code's settings (Settings › Providers) rush                                                                                                                          |
+   /config                  Claude Code's settings (Models › Providers) rush                                                                                                                            |
  ▸ /compact                 Clear conversation history but keep a summary in context. Optional: /compact [instructions for summarization]                                                               |
    /claude:remote-control   drive a session from claude.ai or the app claude code ↗                                                                                                                     |
    /claude:design-consent   let Claude reach your Design projects claude code ↗                                                                                                                         |

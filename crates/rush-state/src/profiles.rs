@@ -1,7 +1,7 @@
 //! Profiles: a list of providers (where the model comes from: Claude,
 //! Codex, Ollama…) plus what to do when they run out. Every installed
 //! provider is a profile of its own, built in and never stored, made from
-//! Settings › Config: its harness, and what happens at a limit (AtLimit).
+//! Models › Config: its harness, and what happens at a limit (AtLimit).
 //! Accounts within a provider rotate as they always have. Each session gets
 //! one: the one picked for it, else the default. The profiles you could
 //! once make are gone (Config::old_profiles).
@@ -616,7 +616,7 @@ impl Config {
     /// at a limit AtLimit. OldProfiles and OldFolderRules stay, unread, for
     /// older rushes.
     pub(crate) fn move_profiles_in(&mut self) {
-        // migration: profiles replaced by Settings › Config
+        // migration: profiles replaced by Models › Config
         if self.profiles_moved_in {
             return;
         }

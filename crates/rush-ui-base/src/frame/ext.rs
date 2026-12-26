@@ -205,6 +205,9 @@ pub struct Ext {
     /// The header's start tag; None draws Model::account as it is.
     pub start_tag: Option<StartTag>,
     pub submit: Vec<SubmitHook>,
+    /// Looks at a # command (its name and argument) before the command of
+    /// that name runs: with another machine picked, #new is that one's.
+    pub commands_first: Vec<fn(&mut Model, &str, &str) -> Out>,
     pub list_hint: Vec<Hint>,
     pub list_filter: Vec<ListFilter>,
     pub column_header: Vec<ColumnHeader>,

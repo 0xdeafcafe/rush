@@ -69,7 +69,7 @@ pub fn open_composer(m: &mut Model) -> Out {
     let o = next_start(m, &start_dir(m));
     let leaders = leaders(m);
     if leaders.is_empty() {
-        m.flash_err("rush can't run any harness here yet · Settings › Config");
+        m.flash_err("rush can't run any harness here yet · Models › Config");
         return Out::Draw;
     }
     let mut s = NewSheet {
@@ -417,7 +417,7 @@ impl Sheet for NewSheet {
         let mut out = vec![
             sheet_title(
                 "New session",
-                "the harness that leads it, a model it may call, and its effort · Settings stay as they are",
+                "its harness, model and effort · Settings stay as they are",
                 w,
             ),
             Line::new(),
@@ -625,7 +625,7 @@ impl Sheet for NewSheet {
         Out::Draw
     }
 
-    fn mouse(&mut self, m: &mut Model, ev: MouseEv, _x: i32, y: i32) -> Out {
+    fn mouse(&mut self, m: &mut Model, ev: MouseEv, x: i32, y: i32) -> Out {
         match ev {
             MouseEv::WheelUp => return self.key(m, &Press::of("up").expect("up")),
             MouseEv::WheelDown => return self.key(m, &Press::of("down").expect("down")),
@@ -646,6 +646,12 @@ impl Sheet for NewSheet {
         if self.row == h.row && h.row == 1 {
             self.open_list(m);
             return Out::Draw;
+        }
+        // ‹ is the one before, wherever the cursor was; the rest of a row
+        // it's on, the next.
+        if h.row != 1 && (12..14).contains(&x) {
+            self.row = h.row;
+            return self.key(m, &Press::of("left").expect("left"));
         }
         if self.row == h.row {
             return self.key(m, &Press::of("right").expect("right"));

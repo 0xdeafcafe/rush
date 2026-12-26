@@ -944,8 +944,15 @@ pub fn send(m: &mut Model, key: &str, now: bool) -> Out {
     // too, at the end.
     let c = conn(m, key);
     let (text, mut images) = c.imgs.resolve(&text);
-    let (text, typed) = extract_images(&text, &look_disk);
-    images.extend(typed);
+    // Not for another machine's agent: a path in a reply it wrote would
+    // send that file of yours there (Rust-only).
+    let text = if m.peer_of(key).is_some() {
+        text
+    } else {
+        let (text, typed) = extract_images(&text, &look_disk);
+        images.extend(typed);
+        text
+    };
     // A file tagged with @ goes as its plain path to a harness that
     // doesn't read @path.
     let kind = rush_ui_session_cards::claudescreen::kind_of(m, key);

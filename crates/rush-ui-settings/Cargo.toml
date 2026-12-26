@@ -6,6 +6,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+rush-providers = { path = "../rush-providers" }
 rush-core.workspace = true
 rush-convo.workspace = true
 rush-fleet.workspace = true
@@ -27,7 +28,7 @@ rush-claude.workspace = true
 # Usage's figures: the transcripts' report, as rush efficiency prints it.
 rush-efficiency = { path = "../rush-efficiency" }
 rush-host = { path = "../rush-host" }
-# Settings › Providers › Ollama: its models' context and the decision
+# Models › Providers › Ollama: its models' context and the decision
 # models #compact prunes with (settings_ollama_models.go).
 rush-ollama = { path = "../rush-ollama" }
 # Whether the menu bar app runs: it notifies in rush's place (model.go:2026).

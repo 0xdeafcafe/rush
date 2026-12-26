@@ -181,7 +181,7 @@ fn read_again(m: &mut Model, asked: bool) {
 }
 
 /// Every agent's plan read again now, whenever the last read was
-/// (Settings › Providers' r: fetchUsage and fetchQuotas). Each reading
+/// (Models › Providers' r: fetchUsage and fetchQuotas). Each reading
 /// younger than usage::EVERY is still kept, as usage::refresh keeps it.
 pub fn fetch_now(m: &mut Model) {
     read_again(m, true);

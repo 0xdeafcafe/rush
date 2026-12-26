@@ -809,7 +809,7 @@ fn ready_row(r: &Readiness) -> Setting {
 }
 
 /// Opens url with macOS's open, off the UI thread; nothing elsewhere.
-fn open_url(url: &str) {
+pub(crate) fn open_url(url: &str) {
     if !cfg!(target_os = "macos") {
         return;
     }

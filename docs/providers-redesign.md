@@ -165,7 +165,7 @@ Examples:
 │  …                                                                                                               │
 │ ┌ harness@provider ────────────────────────────────────────────────────────────────────────────────────────────┐ │
 │ │ ▸ codex@openai-sub    ◎ Codex · OpenAI subscription · alex    gpt-6-astra · high    ★ OpenAI sub's           │ │
-│ │   codex@openai-api    ◎ Codex · OpenAI API key                ✗ no key yet: $ in Settings › Providers        │ │
+│ │   codex@openai-api    ◎ Codex · OpenAI API key                ✗ no key yet: $ in Models › Providers        │ │
 │ │   codex@ollama        ◎ Codex · Ollama                        qwen3-coder:30b                                │ │
 │ │   copilot@copilot     ◈ Copilot CLI · GitHub Copilot · gh     gpt-6-sol             ★ Copilot's              │ │
 │ │   cc@anthropic-sub    ✻ Claude Code · Anthropic subscription  opus[1m] · high       ★ fuzzy match            │ │
@@ -237,7 +237,7 @@ Pages become **Providers · Harnesses · Profiles** · General · Appearance · 
 Plugins · Updates. Models and Accounts are folded into Providers. Profiles and
 folder rules get their own page (question 4).
 
-### Settings › Providers
+### Models › Providers
 
 The left list holds providers only, grouped by how they're paid. On the right
 is the selected provider: its accounts or key, then **the harnesses it can
@@ -290,7 +290,7 @@ only:
 Gone from this page: the feature grid (it moves to Harnesses), profiles,
 folders, the "used / not used" toggle, and the nested Accounts page.
 
-### Settings › Harnesses
+### Models › Harnesses
 
 The left list holds harnesses only, with version and support level. On the
 right: install and update, its own sign-in where it has one, **the providers it

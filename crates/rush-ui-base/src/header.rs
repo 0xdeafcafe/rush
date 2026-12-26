@@ -419,7 +419,7 @@ impl Model {
                 }
             }
         }
-        out.push(line([sp("─".repeat(w), FAINT)]));
+        out.push(self.head_rule(w).0);
         out
     }
 
@@ -487,13 +487,7 @@ impl Model {
         join(&mut lead, self.pages_line(pw));
         let lead = fit(lead, w);
         self.header_text[1] = lead.plain();
-        vec![
-            fit(r1, w),
-            fit(r2, w),
-            r3,
-            lead,
-            line([sp("─".repeat(w), FAINT)]),
-        ]
+        vec![fit(r1, w), fit(r2, w), r3, lead, self.head_rule(w).0]
     }
 }
 

@@ -1,5 +1,5 @@
      !
-    ▄▄▄▄      rush    Agents   Projects   Harnesses   Settings                                                                                                                                 default
+    ▄▄▄▄      rush    Agents   Projects   Models   Settings                                                                                                                                    default
    ▀▀▀▀▀▀             Agents   Wall   [ ]                                                                                                                                0% cpu · – · 37.0G free · 80%
     RUSH      ● 1 needs you   ✻ 2 working
    ▀▀▀▀▀▀
@@ -47,4 +47,4 @@
 ╭─ new agent in checkout ──────────────────────────────╮│  ╭─ open in a terminal, so it can't take messages here ─────────────────────────────────────────────────────────────────────────╮
 │ ❯ describe a task                                    ││  │ ❯ enter or → to talk to this agent                                                                                           │
 ╰──────────────────────────────────────────────────────╯│  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  enter open  ·  ctrl+o reply  ·  f1 more               │    enter · → type here  ·  ctrl+n next needing you
+  enter open  ·  ctrl+n 1 needs you  ·  f1 more         │    enter · → type here  ·  ctrl+n next needing you

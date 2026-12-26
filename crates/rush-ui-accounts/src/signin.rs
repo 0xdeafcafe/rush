@@ -346,8 +346,11 @@ fn launch(id: u64, start: Start, tx: rush_draw::Sender<Note>) {
     }));
 }
 
-/// Opens url in the browser, off the UI thread (browse).
+/// Opens url in the browser, off the UI thread (browse); only a web page.
 pub fn browse(url: &str) {
+    if !rush_core::text::web_url(url) {
+        return;
+    }
     let url = url.to_string();
     let _ = std::thread::Builder::new()
         .name("rush-browse".into())

@@ -1,4 +1,4 @@
-//! What accounts hands Settings › Providers and Harnesses (forsettings):
+//! What accounts hands Models › Providers and Harnesses (forsettings):
 //! who each agent is signed in as and why not, the order the logins are
 //! spent in, r reading every limit again and u spending an earned reset.
 //! After Go's settings_providers.go (r :271, chainRow :636, useReset

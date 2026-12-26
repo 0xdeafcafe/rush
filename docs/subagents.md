@@ -156,7 +156,7 @@ Which providers, and where they run (`host.takes`), agreed 2026-10-23:
 
 | Provider | Runs in | Models |
 |---|---|---|
-| one the leader's harness runs (its row of Settings › Config, cell on) | the leader's harness | what that cell may call |
+| one the leader's harness runs (its row of Models › Config, cell on) | the leader's harness | what that cell may call |
 | any other installed one | the harness it's set to run in (its ★, or its first cell on when that's off) | what that cell may call |
 | one whose harness is switched off | not offered | |
 

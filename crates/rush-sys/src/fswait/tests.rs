@@ -415,6 +415,15 @@ fn watcher_many() {
         t0.elapsed()
     );
     assert_eq!(told(&w, &dirs[3]), HashSet::from([dirs[3].clone()]));
+    // The write and the rename may be told apart: the later is let in here,
+    // and is only ever that folder's.
+    loop {
+        let more = next(&w).0;
+        if more.is_empty() {
+            break;
+        }
+        assert_eq!(more, HashSet::from([dirs[3].clone()]));
+    }
 
     // Appends to a file inside a watched folder: kqueue on the folder
     // wouldn't tell, nor does this.

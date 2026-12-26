@@ -144,6 +144,11 @@ pub fn register(a: Adapter) {
     )
 }
 
+/// Forgets the adapter for kind k.
+pub fn unregister(k: &str) {
+    with_list(|all| all.retain(|a| a.kind != k));
+}
+
 /// Get is the adapter for kind, if one is registered.
 pub fn get(k: &str) -> Option<Arc<Adapter>> {
     with_list(|all| {
@@ -244,10 +249,16 @@ pub fn provider_installed(p: &str) -> bool {
     harnesses(p).iter().any(|k| runs(k))
 }
 
+/// The adapter that answers for provider p: its own, else the first that
+/// runs it, for one with no program of its own (Rust-only).
+fn provider_adapter(p: &str) -> Option<Arc<Adapter>> {
+    get(p).or_else(|| all().into_iter().find(|a| a.provider.as_deref() == Some(p)))
+}
+
 /// ProviderLabel is provider p as you'd call it: the company behind its
 /// models, else its agent's name.
 pub fn provider_label(p: &str) -> String {
-    match get(p) {
+    match provider_adapter(p) {
         Some(a) => a.maker.clone().unwrap_or_else(|| a.name.clone()),
         None => p.into(),
     }
@@ -265,7 +276,9 @@ pub fn harness_label(k: &str) -> String {
 /// KeyEnv is where provider p's programs read its API key from; "" when
 /// it takes none.
 pub fn key_env(p: &str) -> String {
-    get(p).and_then(|a| a.key_env.clone()).unwrap_or_default()
+    provider_adapter(p)
+        .and_then(|a| a.key_env.clone())
+        .unwrap_or_default()
 }
 
 /// KeyOnly is whether agent k is paid for only with its provider's API
@@ -444,8 +457,7 @@ pub fn tell(reg: &rush_core::adapter::Registry) {
         }
         let k = a.kind();
         let ks = k.as_str();
-        let choices = a.chooser().map(|c| {
-            let ch = c.choices();
+        let choices = reg.choices_of(ks).map(|ch| {
             let conv = |v: Vec<rush_core::adapter::Choice>| {
                 v.into_iter()
                     .map(|c| Choice {

@@ -96,7 +96,9 @@ pub fn views(m: &Model, key: &str) -> Vec<&'static str> {
     if m.session.as_ref().is_some_and(|s| !s.sess.tasks.is_empty()) {
         v.push("tasks");
     }
+    // Another machine's agent's memory is there: what's here isn't its.
     let kind = agent(m, key)
+        .filter(|a| a.peer.is_empty())
         .map(|a| a.kind.as_str().to_string())
         .unwrap_or_default();
     if !kind.is_empty() && m.reg.supports(&kind, Feature::Memory) {

@@ -219,6 +219,11 @@ pub fn pick_started(m: &mut Model) {
         return;
     };
     core(m).select_on_load.clear();
+    // Started here while the list shows another machine: shown, not
+    // hidden by it.
+    if !rush_ui_base::heads::shows(m, &m.agents[i]) {
+        m.pick_head(rush_ui_base::heads::Pick::All);
+    }
     if m.session.is_some() {
         m.session = None;
     }

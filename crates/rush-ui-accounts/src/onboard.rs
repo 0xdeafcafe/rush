@@ -276,7 +276,7 @@ const TIPS: [Tip; 4] = [
     Tip {
         id: "hash",
         text: "enter to run it on the picked agent",
-        when: |m| m.session.is_none() && m.input.string().starts_with('#'),
+        when: |m| m.session.is_none() && m.on_head().is_none() && m.input.string().starts_with('#'),
     },
 ];
 

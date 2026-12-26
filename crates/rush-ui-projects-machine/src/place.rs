@@ -511,6 +511,10 @@ fn list_key(m: &mut Model, key: &str, k: &Press) -> Out {
 
 /// Opens url in the browser, off the UI.
 pub fn browse(m: &mut Model, url: &str) {
+    if !rush_core::text::web_url(url) {
+        m.flash_err("that isn't a web page's link · it's left closed");
+        return;
+    }
     let url = url.to_string();
     m.later(
         {

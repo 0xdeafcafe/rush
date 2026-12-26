@@ -336,9 +336,10 @@ fn section_totals() {
     assert!(!meta(IDLE).contains('$'), "{}", meta(IDLE));
 }
 
-/// The picked row's card says what it spent and its tokens, and its
-/// context against the window it compacts within when that's smaller
-/// than the model's (view.go:1887-1899).
+/// The picked row's card says its context against the window it compacts
+/// within when that's smaller than the model's (view.go:1887-1899), and
+/// what it last said. What it spent is on its row, and its tokens in its
+/// Session.
 #[test]
 fn card_spend_and_context() {
     let mut a = agent("a1", "busy one", State::Working, 1);
@@ -360,9 +361,10 @@ fn card_spend_and_context() {
     );
     m.sel = "default/a1".into();
     let text: String = m.frame().iter().map(|l| l.plain() + "\n").collect();
-    assert!(text.contains("spent $847"), "{text}");
-    assert!(text.contains("out 801k  cache 238.6M"), "{text}");
     assert!(text.contains("50% of 100k auto-compact"), "{text}");
+    assert!(text.contains("first line"), "{text}");
+    assert!(!text.contains("out 801k"), "{text}");
+    assert_eq!(text.matches("$847").count(), 2, "{text}");
 }
 
 /// The name column makes room for each name's badges: its harness's glyph

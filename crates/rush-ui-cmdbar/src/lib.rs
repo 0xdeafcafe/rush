@@ -13,6 +13,7 @@ pub mod files;
 pub mod fleetslash;
 pub mod fuzzy;
 pub mod hashcmds;
+pub mod headsheet;
 pub mod keybind;
 pub mod keyboard;
 pub mod keyhelp;
@@ -65,6 +66,10 @@ pub fn register(x: &mut Ext) {
     x.overlays.push(overlay);
     x.session_dock.push(jump_dock);
     x.on_fleet.push(index);
+    x.on_fleet.push(oncmd::follow_heads);
+    x.submit.insert(0, oncmd::submit);
+    x.commands_first.push(oncmd::there_first);
+    x.keys.push(oncmd::keys);
     stops::register(x);
     hashcmds::register(x);
     x.command(
@@ -78,7 +83,7 @@ pub fn register(x: &mut Ext) {
     });
     x.command(
         "on",
-        "start an agent on another machine's rush",
+        "go to another machine's rush, or start an agent there",
         oncmd::on_command,
     );
 }

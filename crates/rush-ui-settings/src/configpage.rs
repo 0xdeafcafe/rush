@@ -1,4 +1,4 @@
-//! Settings › Config: one table, harnesses down the side, providers
+//! Models › Config: one table, harnesses down the side, providers
 //! across. A harness switches on or off as a whole; a cell is where that
 //! provider starts by default (★), one it may run in (●), one it may but
 //! doesn't (○), or one it can't (·). enter on a cell picks the models it
@@ -198,7 +198,7 @@ fn body(m: &Model, _geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
     let (hs, ids) = (harnesses(m), providers(m));
     if hs.is_empty() || ids.is_empty() {
         return vec![line([sp(
-            "No provider is installed yet: Settings › Providers says how to add one.",
+            "No provider is installed yet: Models › Providers says how to add one.",
             DIM,
         )])];
     }

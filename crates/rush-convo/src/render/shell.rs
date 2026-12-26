@@ -31,6 +31,11 @@ pub struct Places {
 
 impl Places {
     pub fn new(cwd: &str) -> Places {
+        // Another machine's is said as it is there; this one's disk has
+        // nothing to say of it (Rust-only).
+        if let Some(d) = crate::issuelinks::there(cwd) {
+            return Places::with_bases(d, vec![d.to_string()]);
+        }
         let mut bases = Vec::new();
         if !cwd.is_empty() {
             bases.push(cwd.to_string());
