@@ -10,7 +10,7 @@ use rush_state::config::Api;
 
 use super::common::{load_models, prov_name, prov_of, reg};
 use super::form::{Section, Setting};
-use super::{PAGE_PROVIDERS, ask, ask_secret, config, config_mut, dialog_mut, open_dialog};
+use super::{PAGE_PROVIDERS, ask, ask_secret, config, config_mut, dialog, dialog_mut, open_dialog};
 use crate::frame::Out;
 use crate::frame::places::PlaceId;
 use crate::model::Model;
@@ -61,6 +61,7 @@ pub fn command(m: &mut Model, arg: &str) -> Out {
 
 /// Asks for the name of one to add.
 pub fn add(m: &mut Model) -> Out {
+    super::providers::to_adding(m);
     ask(
         m,
         "What do you call it?",
@@ -78,26 +79,28 @@ fn named(m: &mut Model, name: &str, url: &str) -> Out {
     if !url.is_empty() {
         return addressed(m, name, url);
     }
+    super::providers::to_adding(m);
+    ask_address(m, name, "https://");
+    Out::Draw
+}
+
+/// Asks for the address again, with what was typed still there.
+fn ask_address(m: &mut Model, name: &str, url: &str) {
     let n = name.to_string();
     ask(
         m,
         &format!("{name}'s address"),
-        "https://",
+        url,
         Rc::new(move |m: &mut Model, v: &str| addressed(m, &n, v)),
     );
-    Out::Draw
 }
 
 fn addressed(m: &mut Model, name: &str, url: &str) -> Out {
+    super::providers::to_adding(m);
     let (n, u) = (name.to_string(), url.to_string());
     if let Some(why) = apis::refused(url) {
         m.flash_err(&why);
-        ask(
-            m,
-            &format!("{name}'s address"),
-            url,
-            Rc::new(move |m: &mut Model, v: &str| addressed(m, &n, v)),
-        );
+        ask_address(m, name, url);
         return Out::Draw;
     }
     ask_secret(
@@ -117,6 +120,7 @@ fn addressed(m: &mut Model, name: &str, url: &str) -> Out {
 fn look(m: &mut Model, name: &str, url: &str, key: Option<String>) -> Out {
     m.flash(&format!("asking {name} what it is…"));
     let (n, u) = (name.to_string(), url.to_string());
+    let adding = key.is_some();
     m.later(
         move || -> Result<Found, String> {
             let id = apis::id_of(&n);
@@ -133,11 +137,24 @@ fn look(m: &mut Model, name: &str, url: &str, key: Option<String>) -> Out {
             Ok(f)
         },
         {
-            let name = name.to_string();
+            let (name, url) = (name.to_string(), url.to_string());
             move |m, r| match r {
                 Ok(f) => found(m, f),
-                Err(e) => {
+                Err(e) if adding => {
                     m.fail(&format!("{name} isn't added: {e}"));
+                    // Back to its address, unless you've gone on to
+                    // something else meanwhile.
+                    let d = dialog(m);
+                    if d.asking.is_empty()
+                        && d.page == PAGE_PROVIDERS
+                        && super::providers::picked(m) == ADD
+                    {
+                        ask_address(m, &name, &url);
+                    }
+                    Out::Draw
+                }
+                Err(e) => {
+                    m.fail(&format!("{name} stays as it was: {e}"));
                     Out::Draw
                 }
             }

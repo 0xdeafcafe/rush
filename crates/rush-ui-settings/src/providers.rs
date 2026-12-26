@@ -134,6 +134,14 @@ pub fn open_item(m: &mut Model, id: &str) {
     }
 }
 
+/// Goes to the list's last line, Add an API.
+pub fn to_adding(m: &mut Model) {
+    let n = items(m).len();
+    let d = dialog_mut(m);
+    d.inside = false;
+    d.cursor = n;
+}
+
 /// Shows agent k's provider on Settings › Providers, open: its API key's
 /// when only that runs it (openAgentSettings).
 pub fn open_agent_settings(m: &mut Model, k: &str) {
@@ -145,10 +153,7 @@ pub fn open_agent_settings(m: &mut Model, k: &str) {
 /// The agent provider id runs as: in its own harness, or the one chosen
 /// as its default (provKind).
 pub fn prov_kind(m: &Model, id: &str) -> String {
-    match config(m).profile_named(id) {
-        Some(p) if !p.providers.is_empty() => p.kind_of(&p.providers[0]),
-        _ => id.to_string(),
-    }
+    rush_ui_base::look::prov_kind(reg(), config(m), id).0
 }
 
 /// A key on the page (providersKey).

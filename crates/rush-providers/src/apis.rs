@@ -460,7 +460,9 @@ pub fn sync(reg: &Registry, cfg: &Config) {
         }
         changed = true;
         on.insert(w.kind.clone(), w.clone());
+        let k = w.kind.clone();
         reg.register(Pair::new(w, reg, process_env(), None));
+        reg.found_with_harness(&k);
     }
     if changed {
         reg.recheck();

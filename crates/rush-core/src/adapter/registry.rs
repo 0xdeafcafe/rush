@@ -949,11 +949,22 @@ impl Registry {
                 f.looking = true;
                 let r = self.clone();
                 std::thread::spawn(move || {
-                    let paths = Arc::new(r.look_all());
+                    let mut paths = r.look_all();
+                    let all = r.all();
                     {
                         let mut f = lock(&r.0.found);
-                        f.paths = Some(paths);
-                        f.at = Some(Instant::now());
+                        // One registered while this looked keeps what's
+                        // known of it, and has the next ask look again.
+                        let mut whole = true;
+                        let mut missed = Vec::new();
+                        for a in all.iter().filter(|a| !paths.contains_key(&a.kind())) {
+                            whole = false;
+                            let was = f.paths.as_ref().and_then(|p| p.get(&a.kind()).cloned());
+                            missed.extend(was.map(|p| (a.kind(), p)));
+                        }
+                        paths.extend(missed);
+                        f.paths = Some(Arc::new(paths));
+                        f.at = whole.then(Instant::now);
                     }
                     // An agent's profiles ask whether it's installed: read
                     // them with what was just found.
@@ -1016,6 +1027,26 @@ impl Registry {
         } else {
             f.paths = None;
         }
+    }
+
+    /// Has agent k, registered just now, found where the agent it rides
+    /// was, without waiting for the next look: it's used at once.
+    pub fn found_with_harness(&self, k: &str) {
+        let Some(a) = self.get(k) else { return };
+        let Some(h) = a.rider().map(|r| r.rides()) else {
+            return;
+        };
+        {
+            let mut f = lock(&self.0.found);
+            let Some(paths) = &mut f.paths else { return };
+            let Some(p) = paths.get(&h).filter(|p| !p.starts_with('~')).cloned() else {
+                return;
+            };
+            Arc::make_mut(paths).insert(a.kind(), p);
+        }
+        // Read with that known: it has none where it isn't installed.
+        let homes = a.profiles();
+        lock(&self.0.found).homes.insert(a.kind(), homes);
     }
 
     /// a's profiles. Never waiting, they're as last read, with the
@@ -1489,6 +1520,28 @@ mod tests {
         fn on_plan(&self) -> bool {
             self.on_plan
         }
+    }
+
+    // One registered while rush runs is there at once, found where the
+    // agent it rides was: no page has to wait for the next look.
+    #[test]
+    fn one_added_is_found_with_its_harness() {
+        let r = fleet();
+        r.never_wait_from_now();
+        let added = |kind, rides| Agent {
+            kind,
+            rides: Some(rides),
+            provider: Some("acme"),
+            ..Agent::default()
+        };
+        r.register(added("acme-pi", "pi"));
+        r.register(added("acme-gone", "gone"));
+        assert!(!r.runs("acme-pi"));
+        r.found_with_harness("acme-pi");
+        r.found_with_harness("acme-gone");
+        assert!(r.runs("acme-pi"));
+        assert!(!r.runs("acme-gone"), "its harness isn't here");
+        assert_eq!(r.kind_for("acme", ""), Some(Kind::from("acme-pi")));
     }
 
     /// Anthropic in Claude Code (both ways paid), in Pi on its plan and by

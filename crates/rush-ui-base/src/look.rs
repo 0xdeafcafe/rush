@@ -302,10 +302,12 @@ pub fn prov_label(reg: &Registry, id: &str) -> String {
 pub fn prov_kind(reg: &Registry, cfg: &rush_state::Config, id: &str) -> Kind {
     match cfg.profile_named(id) {
         Some(p) if !p.providers.is_empty() => Kind::from(p.kind_of(&p.providers[0]).as_str()),
-        _ => {
-            let _ = reg;
-            Kind::from(id)
+        // One you added has no program of its own name: it's the first of
+        // its harnesses that's here.
+        _ if cfg.apis.iter().any(|a| a.id == id) => {
+            reg.kind_for(id, "").unwrap_or_else(|| Kind::from(id))
         }
+        _ => Kind::from(id),
     }
 }
 

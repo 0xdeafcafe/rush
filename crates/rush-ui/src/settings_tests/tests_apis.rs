@@ -94,6 +94,7 @@ fn the_command_asks_for_the_rest() {
     assert_eq!(dialog(&m).asking, "Example's key (enter for none)");
     let f = screen(&mut m);
     assert!(f.contains("Example's key"), "asked where it's seen:\n{f}");
+    assert!(f.contains("it costs nothing"), "beside what it is:\n{f}");
 }
 
 /// Once it answers it's a provider: its own page, its models, one you add
@@ -101,12 +102,21 @@ fn the_command_asks_for_the_rest() {
 #[test]
 fn added_it_is_a_provider_like_any_other() {
     let (mut m, _d) = model();
+    m.set_place(crate::frame::places::PlaceId::Harnesses);
     open_dialog(&mut m, PAGE_PROVIDERS);
     let f = example();
     rush_providers::apis::keep_served(&f.api.id, &f.models).unwrap();
     apis::found(&mut m, f);
     assert_eq!(prov_label("example-api"), "Example API · API key");
     assert!(config(&m).has_api_key("example-api"));
+    // Shown at once, by its own name, on whichever harness is here.
+    if reg().runs("pi") || reg().runs("claude") {
+        assert_eq!(providers::picked(&m), "example-api");
+        assert!(providers::set_up(&m, "example-api"), "it has its key");
+        let f = screen(&mut m);
+        let (head, rest) = f.split_once("Not set up").expect("both parts");
+        assert!(head.contains("Example API"), "it's set up:\n{head}{rest}");
+    }
     let ids = || -> Vec<String> {
         let c = reg().choices_of("example-api-pi").expect("choices");
         c.models.into_iter().map(|m| m.id).collect()
