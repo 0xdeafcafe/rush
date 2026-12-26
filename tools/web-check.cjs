@@ -477,18 +477,21 @@ const checks = {
     const typed = () => x.posts.filter(p => p.p.endsWith('/term/x')).map(p => p.keys || '').join('');
     await page.keyboard.type('hé'); await page.keyboard.press('Enter'); await page.keyboard.press('ArrowUp'); await page.keyboard.press('Shift+Enter'); await page.keyboard.press('Control+k'); await page.keyboard.press('Escape');
     await page.evaluate(() => { const d = new DataTransfer(); d.setData('text/plain', 'a\r\nb\x1b[201~'); document.querySelector('#keys').dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, cancelable: true})); });
-    await page.waitForTimeout(100);
+    for (let i = 0; i < 40 && !typed().includes('\x1b[201~'); i++) await page.waitForTimeout(50);
     assert(typed().includes('hé\r\x1b[A\x1b[13;2u\x1b[107;5u\x1b[27u\x1b[200~a\nb[201~\x1b[201~'), JSON.stringify(typed()));
     const box = await page.locator('#term canvas').boundingBox();
-    await page.mouse.click(box.x + 2, box.y + 2); await page.mouse.wheel(0, 40); await page.waitForTimeout(100);
+    await page.mouse.click(box.x + 2, box.y + 2); await page.mouse.wheel(0, 40);
+    for (let i = 0; i < 40 && !typed().includes('\x1b[<65'); i++) await page.waitForTimeout(50);
     assert(typed().includes('\x1b[<0;1;1M\x1b[<0;1;1m')); assert.match(typed(), /\x1b\[<65;1;1M/);
     await page.setViewportSize({width: 1000, height: 700});
     for (let i = 0; i < 40 && !x.posts.some(p => p.size && p.size.cols < first.cols && p.size.rows < first.rows); i++) await page.waitForTimeout(50);
     assert(x.posts.some(p => p.size && p.size.cols < first.cols && p.size.rows < first.rows), JSON.stringify([first, x.posts.filter(p => p.size)]));
     // left, a session goes back to all of rush; closed, it's opened again
-    await put({end: true}); await page.waitForTimeout(100);
+    await put({end: true});
+    for (let i = 0; i < 40 && x.posts.filter(p => p.p === '/api/term').length < 2; i++) await page.waitForTimeout(50);
+    await page.waitForFunction(() => streams.filter(s => s.url.endsWith('/term/x')).length > 1);
     assert.equal(x.posts.filter(p => p.p === '/api/term').at(-1).open, ''); assert.equal(await page.evaluate(() => location.hash), '#/');
-    await put({end: true}); await page.click('#termnote button'); await page.waitForTimeout(50);
+    await put({end: true}); await page.click('#termnote button'); await page.waitForFunction(() => streams.filter(s => s.url.endsWith('/term/x')).length > 2);
     assert.equal(x.posts.filter(p => p.p === '/api/term').length, 3);
     // and the pages are there for who wants them
     await page.evaluate(() => { location.hash = '#/pages'; }); await page.waitForSelector('#list .row');
