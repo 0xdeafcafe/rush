@@ -65,6 +65,8 @@ pub fn register(x: &mut Ext) {
     x.overlays.push(overlay);
     x.session_dock.push(jump_dock);
     x.on_fleet.push(index);
+    x.on_fleet.push(oncmd::follow_heads);
+    x.submit.insert(0, oncmd::submit);
     stops::register(x);
     hashcmds::register(x);
     x.command(
@@ -78,7 +80,7 @@ pub fn register(x: &mut Ext) {
     });
     x.command(
         "on",
-        "start an agent on another machine's rush",
+        "go to another machine's rush, or start an agent there",
         oncmd::on_command,
     );
 }

@@ -1,11 +1,14 @@
 //! #on starts an agent on another machine's rush (a peer of rush remote
 //! add): `#on MACHINE [folder] [agent=KIND] task…`. One POST of what rush
 //! session --on MACHINE start sends, never retried; every way it fails
-//! puts the command back in the box. Port of internal/ui/oncmd.go (onStart
+//! puts the command back in the box. `#on MACHINE` alone goes to that
+//! machine (heads.rs), and with one picked the box starts agents there
+//! with no command at all (Rust-only). Port of internal/ui/oncmd.go (onStart
 //! :30, onCommand :60, onBack :115).
 
 use crate::frame::Out;
 use crate::model::Model;
+use rush_ui_base::heads::{Head, Heads, Pick};
 
 /// What #on sends: the folder (the machine's own, ~ by default), the
 /// agent, and the task.
@@ -86,6 +89,26 @@ pub fn on_command(m: &mut Model, arg: &str) -> Out {
             return Out::Draw;
         }
     };
+    // A machine alone goes to it; none is all of them again.
+    let word = arg.trim();
+    let go = match word.to_lowercase().as_str() {
+        "" | "all" => Some(Pick::All),
+        "here" => Some(Pick::Here),
+        w => cfg
+            .peers
+            .iter()
+            .find(|p| p.name.to_lowercase() == w)
+            .map(|p| Pick::Head(p.name.clone())),
+    };
+    if let Some(p) = go {
+        if cfg.peers.is_empty() {
+            m.flash_err("no other machine yet · rush remote add NAME URL TOKEN adds one");
+            return Out::Draw;
+        }
+        note_heads(m, heads_of(&cfg));
+        m.pick_head(p);
+        return Out::Draw;
+    }
     let names: Vec<&str> = cfg.peers.iter().map(|p| p.name.as_str()).collect();
     let (name, req) = match on_start(&names, arg) {
         Ok(v) => v,
@@ -95,7 +118,95 @@ pub fn on_command(m: &mut Model, arg: &str) -> Out {
             return Out::Draw;
         }
     };
-    let Some(p) = cfg.peer(&name) else {
+    start(m, &cfg, &name, req, draft)
+}
+
+/// Every machine added, and whether its agents are being followed.
+fn heads_of(cfg: &rush_remote::Config) -> (String, Vec<Head>) {
+    let here = if cfg.name.is_empty() {
+        rush_remote::config::hostname()
+    } else {
+        cfg.name.clone()
+    };
+    let heads = cfg
+        .peers
+        .iter()
+        .map(|p| Head {
+            name: p.name.clone(),
+            up: rush_remote::client::attached(&p.name),
+        })
+        .collect();
+    (here, heads)
+}
+
+fn note_heads(m: &mut Model, (here, heads): (String, Vec<Head>)) -> bool {
+    let h = m.kept::<Heads>();
+    if h.here == here && h.heads == heads {
+        return false;
+    }
+    if let Pick::Head(n) = &h.pick
+        && !heads.iter().any(|x| &x.name == n)
+    {
+        h.pick = Pick::All; // taken away while it was picked
+    }
+    (h.here, h.heads) = (here, heads);
+    true
+}
+
+/// When the machines were last read.
+#[derive(Default)]
+struct ReadAt(rush_core::time::Ms);
+
+/// The machines added, read again with the fleet: off the UI thread, and
+/// at most every few seconds.
+pub fn follow_heads(m: &mut Model) {
+    if m.ext.calls.hosted_id()(m).is_some() || m.now - m.kept::<ReadAt>().0 < 3_000 {
+        return;
+    }
+    m.kept::<ReadAt>().0 = m.now;
+    m.later(
+        || rush_remote::load_config().map(|c| heads_of(&c)),
+        |m, r| {
+            if !r.is_ok_and(|h| note_heads(m, h)) {
+                return Out::Idle;
+            }
+            m.rebuild();
+            Out::Draw
+        },
+    );
+}
+
+/// A task sent from the box with a head picked starts there, in the
+/// project last worked in on it.
+pub fn submit(m: &mut Model, text: &str) -> Out {
+    let Some(name) = m.picked_head().map(str::to_string) else {
+        return Out::Pass;
+    };
+    let draft = m.input.string();
+    let cfg = match rush_remote::load_config() {
+        Ok(c) => c,
+        Err(e) => {
+            m.fail(&e);
+            return Out::Draw;
+        }
+    };
+    let req = StartRequest {
+        cwd: m.head_dir(&name),
+        agent: String::new(),
+        prompt: text.to_string(),
+    };
+    start(m, &cfg, &name, req, draft)
+}
+
+/// Starts req on the machine called name (onCommand).
+fn start(
+    m: &mut Model,
+    cfg: &rush_remote::Config,
+    name: &str,
+    req: StartRequest,
+    draft: String,
+) -> Out {
+    let Some(p) = cfg.peer(name) else {
         on_back(m, &draft);
         m.fail(&format!("no machine {name} · rush remote add it first"));
         return Out::Draw;

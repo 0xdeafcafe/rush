@@ -193,6 +193,21 @@ fn labels(m: &mut Model, text: &str, w: usize) -> (Line, Line, String, Parts, Pa
             Vec::new(),
         );
     }
+    if let Some(n) = m.picked_head().map(str::to_string) {
+        // Typed here, run there: which machine, before which folder.
+        let mut tag = spb(format!(" {n} "), TAB_ON_FG);
+        tag.style.bg = rush_ui_base::heads::head_tint(&n);
+        let dir = m.head_dir(&n);
+        let l = line([
+            sp("new agent on ", DIM),
+            tag,
+            sp(" in ", DIM),
+            sp(short_dir(&dir, 48), TEXT),
+        ]);
+        let r = line([sp(format!("{n}'s own agents and keys"), DIM)]);
+        let holder = format!("describe a task for {n}");
+        return (l, r, holder, Vec::new(), Vec::new());
+    }
     let dir = start_dir(m);
     let lead = "new agent in ";
     // In a repository, whether it gets a worktree of its own: a click
@@ -312,6 +327,10 @@ fn box_at(m: &mut Model, w: usize) -> InputBox {
         anchor: m.input.anchor,
         holder,
         lead: line([sp("❯ ", ORANGE)]),
+        edge: m
+            .picked_head()
+            .filter(|_| !m.keys_beside && !embedded)
+            .map(rush_ui_base::heads::head_tint),
         max_rows,
         top,
         // An empty box with nothing asked of it shows no cursor: the

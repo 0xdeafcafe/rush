@@ -503,7 +503,7 @@ impl Model {
         let mut placed: HashMap<String, i64> = HashMap::new();
         for it in laid {
             let a = of(&it);
-            if !filters.iter().all(|f| f(self, a)) {
+            if !crate::heads::shows(self, a) || !filters.iter().all(|f| f(self, a)) {
                 continue;
             }
             regroup = regroup.min(group_turn(a, now, active_for, just_left_for));
@@ -1987,6 +1987,12 @@ impl Model {
             return fit(by, w);
         }
         let mut parts: Vec<Line> = Vec::new();
+        if !a.peer.is_empty() {
+            // The machine it runs on, when that isn't this one. Rust-only.
+            let mut tag = spb(format!(" {} ", a.peer), TAB_ON_FG);
+            tag.style.bg = crate::heads::head_tint(&a.peer);
+            parts.push(line([tag]));
+        }
         let fk = folder_key(a, root);
         if let Some(t) = self.titles.get(fk)
             && !t.is_empty()
