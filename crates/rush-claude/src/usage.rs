@@ -15,6 +15,7 @@ use std::time::Duration;
 use rush_core::time::{Ms, now, parse_rfc3339};
 use rush_core::usage::{self, Quota, Reading, Scope, Source};
 use rush_core::wire;
+use rush_state::vault::LimitHit;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -372,6 +373,184 @@ pub struct FetchedUsage {
         skip_serializing_if = "is_zero"
     )]
     pub failed_at: Ms,
+    /// The limits that stopped a session on it and haven't reset yet.
+    /// Rust-only.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nd")]
+    pub out: Vec<OutOf>,
+}
+
+/// A limit that stopped a session: proof the account is out of it until it
+/// resets, whatever a reading a moment older, or rounded, says.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutOf {
+    /// "five_hour" or "seven_day"; "" for a limit that's one model's.
+    #[serde(deserialize_with = "nd")]
+    pub window: String,
+    /// The model it's for alone; "" for all of them.
+    #[serde(deserialize_with = "nd")]
+    pub model: String,
+    #[serde(with = "wire::time")]
+    pub until: Ms,
+    /// When a session last hit it.
+    #[serde(with = "wire::time")]
+    pub at: Ms,
+    /// How many times it was hit after a reading had said there was room.
+    pub again: i64,
+}
+
+/// The most a reading made after a limit was hit may say is used of it to
+/// be believed over it: usage is told late, and in whole percents.
+const ROOM_AGAIN: f64 = 90.0;
+
+impl OutOf {
+    /// Whether it still holds over reading u: until it resets, unless a
+    /// later reading says there's room again. That's believed once: hit
+    /// again all the same, it holds until it resets.
+    fn holds(&self, u: &Usage, now: Ms) -> bool {
+        if self.until <= now {
+            return false;
+        }
+        let w = match self.window.as_str() {
+            "five_hour" => u.five_hour,
+            "seven_day" => u.seven_day,
+            _ => return true, // no reading says how full one model's is
+        };
+        self.again > 0 || u.fetched_at <= self.at || !w.present || w.percent >= ROOM_AGAIN
+    }
+}
+
+/// Reading u with the windows in out that still hold as full.
+fn with_out(mut u: Usage, out: &[OutOf], now: Ms) -> Usage {
+    for o in out {
+        if !o.holds(&u, now) {
+            continue;
+        }
+        let w = match o.window.as_str() {
+            "five_hour" => &mut u.five_hour,
+            "seven_day" => &mut u.seven_day,
+            _ => continue,
+        };
+        *w = Window {
+            present: true,
+            percent: 100.0,
+            resets_at: o.until,
+        };
+    }
+    u
+}
+
+/// How long a limit is taken to last when neither its error nor a reading
+/// says.
+const OUT_FOR: Ms = 60 * 60_000;
+
+const FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
+/// What a limit that's one model's calls it: its family, as it covers
+/// every version.
+fn family(model: &str) -> String {
+    let m = model.to_lowercase();
+    FAMILIES
+        .into_iter()
+        .find(|f| m.contains(f))
+        .map_or(m.clone(), str::to_string)
+}
+
+/// Which limit hit is: a window every model shares ("five_hour",
+/// "seven_day"), or one model's ("" and its family). Extra usage that ran
+/// out, or an error that doesn't say, is the fuller window u has.
+fn limit_of(hit: &LimitHit, u: &Usage) -> (&'static str, String) {
+    let whole = |w| (w, String::new());
+    match hit.window.as_str() {
+        "five_hour" => return whole("five_hour"),
+        "seven_day" | "seven_day_overage_included" => return whole("seven_day"),
+        w => {
+            if let Some(of) = w.strip_prefix("seven_day_") {
+                // One not named after a model is the session's own.
+                let named = FAMILIES.contains(&of);
+                return ("", family(if named { of } else { &hit.model }));
+            }
+        }
+    }
+    // "You've hit your weekly limit · resets 4pm"
+    let said = hit.said.to_lowercase();
+    let what = said
+        .split_once("hit your ")
+        .and_then(|(_, s)| s.split_once("limit"))
+        .map_or("", |(s, _)| s);
+    if FAMILIES.iter().any(|f| what.contains(f)) {
+        return ("", family(what));
+    }
+    if what.contains("session") || what.contains("5-hour") {
+        return whole("five_hour");
+    }
+    if what.contains("week") {
+        return whole("seven_day");
+    }
+    if u.five_hour.present && u.five_hour.percent > u.seven_day.percent {
+        return whole("five_hour");
+    }
+    whole("seven_day")
+}
+
+/// Keeps that a session on login id was stopped by hit: the login reads as
+/// out, to every rush, until it resets.
+pub fn record_out(path: &Path, id: &str, hit: &LimitHit) -> io::Result<()> {
+    update_fetched_usage(path, |all| {
+        let now = now();
+        let f = all.entry(login_key(id)).or_default();
+        let (window, model) = limit_of(hit, &f.usage);
+        let read = match window {
+            "five_hour" => f.usage.five_hour.resets_at,
+            "seven_day" => f.usage.seven_day.resets_at,
+            _ => 0,
+        };
+        let until = [hit.resets_at, read]
+            .into_iter()
+            .find(|&t| t > now)
+            .unwrap_or(now + OUT_FOR);
+        f.out.retain(|o| o.until > now);
+        match f
+            .out
+            .iter_mut()
+            .find(|o| o.window == window && o.model == model)
+        {
+            Some(o) => {
+                if !o.holds(&f.usage, now) {
+                    o.again += 1;
+                }
+                (o.until, o.at) = (until, now);
+            }
+            None => f.out.push(OutOf {
+                window: window.into(),
+                model,
+                until,
+                at: now,
+                again: 0,
+            }),
+        }
+        if !window.is_empty() {
+            // It's as good as a reading: the next is asked for when this
+            // one is old.
+            if f.usage.account_id.is_empty() {
+                f.usage.account_id = id.to_string();
+            }
+            f.usage.fetched_at = now;
+        }
+        true
+    })
+}
+
+/// Whether login id is kept as out for model alone.
+pub fn out_for(path: &Path, id: &str, model: &str) -> bool {
+    let now = now();
+    load_fetched_usage(path)
+        .get(&login_key(id))
+        .is_some_and(|f| {
+            f.out
+                .iter()
+                .any(|o| o.window.is_empty() && o.until > now && o.model == family(model))
+        })
 }
 
 fn is_zero(t: &Ms) -> bool {
@@ -380,14 +559,17 @@ fn is_zero(t: &Ms) -> bool {
 
 /// The readings rush keeps at path, by config folder or login. A 5-hour
 /// window kept with no reset time, as rush wrote one before it knew of
-/// plans without that limit, reads as no 5-hour limit.
+/// plans without that limit, reads as no 5-hour limit. One a limit has
+/// stopped a session on reads as full (OutOf).
 pub fn load_fetched_usage(path: &Path) -> BTreeMap<String, FetchedUsage> {
+    let now = now();
     let mut all: BTreeMap<String, FetchedUsage> = fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     for f in all.values_mut() {
         f.usage.five_hour = f.usage.five_hour.five_hour();
+        f.usage = with_out(std::mem::take(&mut f.usage), &f.out, now);
     }
     all
 }
@@ -573,7 +755,7 @@ pub fn refresh_usage_for(
     match got {
         Ok(got) => {
             let _ = record_usage(path, key, got.clone());
-            got
+            with_out(got, &f.out, now)
         }
         Err(OauthError::RateLimited(until)) => {
             let _ = save_fetched_usage(
@@ -582,8 +764,7 @@ pub fn refresh_usage_for(
                 FetchedUsage {
                     usage: f.usage,
                     wait: until,
-                    failures: f.failures,
-                    failed_at: f.failed_at,
+                    ..f
                 },
             );
             rush_sys::events::log(
@@ -1151,5 +1332,113 @@ mod tests {
         );
         assert_eq!((u.five_hour.percent, u.fetched_at), (40.0, 1000));
         assert!(!u.seven_day.present);
+    }
+
+    #[test]
+    fn which_limit_was_hit() {
+        let of = |percent: f64| Window {
+            present: true,
+            percent,
+            resets_at: 0,
+        };
+        // The window named, what was said, and the 5 hours and week used.
+        for (window, said, used, want) in [
+            ("five_hour", "", (0.0, 99.0), ("five_hour", "")),
+            ("seven_day", "", (99.0, 0.0), ("seven_day", "")),
+            (
+                "seven_day_overage_included",
+                "",
+                (0.0, 0.0),
+                ("seven_day", ""),
+            ),
+            ("seven_day_sonnet", "", (0.0, 0.0), ("", "sonnet")),
+            // Named after no model: the session's, an Opus.
+            ("seven_day_cowork", "", (0.0, 0.0), ("", "opus")),
+            (
+                "",
+                "You've hit your weekly limit · resets 4pm",
+                (99.0, 0.0),
+                ("seven_day", ""),
+            ),
+            (
+                "",
+                "You've hit your session limit · resets 4pm",
+                (0.0, 99.0),
+                ("five_hour", ""),
+            ),
+            (
+                "",
+                "You've hit your Fable limit · resets 4pm",
+                (0.0, 0.0),
+                ("", "fable"),
+            ),
+            // Nothing says: the fuller.
+            ("overage", "", (99.0, 40.0), ("five_hour", "")),
+            ("", "usage limit reached", (40.0, 99.0), ("seven_day", "")),
+        ] {
+            let hit = LimitHit {
+                window: window.into(),
+                said: said.into(),
+                model: "claude-opus-5-6".into(),
+                ..LimitHit::default()
+            };
+            let u = Usage {
+                five_hour: of(used.0),
+                seven_day: of(used.1),
+                ..Usage::default()
+            };
+            let got = limit_of(&hit, &u);
+            assert_eq!((got.0, got.1.as_str()), want, "{window} {said}");
+        }
+    }
+
+    /// Out from the hit until it resets, over readings that lag behind it,
+    /// and back early only once.
+    #[test]
+    fn a_limit_hit_is_kept_until_it_resets() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("usage.json");
+        let reset = (now() / 60_000 + 600) * 60_000;
+        let week = || load_fetched_usage(&path)[&login_key("a")].usage.seven_day;
+        // later: in ms from now, as a reading made after the hit is.
+        let read = |percent: f64, later: Ms| {
+            let u = Usage {
+                seven_day: Window {
+                    present: true,
+                    percent,
+                    resets_at: reset,
+                },
+                fetched_at: now() + later,
+                fetched: true,
+                ..Usage::default()
+            };
+            record_usage(&path, &login_key("a"), u).unwrap();
+        };
+        let hit = |resets_at: Ms| {
+            let h = LimitHit {
+                window: "seven_day".into(),
+                resets_at,
+                ..LimitHit::default()
+            };
+            record_out(&path, "a", &h).unwrap();
+        };
+        read(60.0, 0);
+        hit(0);
+        assert_eq!((week().percent, week().resets_at), (100.0, reset));
+        read(97.0, 2_000);
+        assert_eq!(week().percent, 100.0, "a reading behind the hit");
+        read(3.0, 3_000);
+        assert_eq!(week().percent, 3.0, "a week begun anew");
+        hit(reset);
+        read(3.0, 4_000);
+        assert_eq!(week().percent, 100.0, "hit again though it said 3%");
+        let last = OutOf {
+            window: "seven_day".into(),
+            until: 5,
+            again: 1,
+            ..OutOf::default()
+        };
+        assert!(last.holds(&Usage::default(), 4));
+        assert!(!last.holds(&Usage::default(), 5), "it has reset");
     }
 }

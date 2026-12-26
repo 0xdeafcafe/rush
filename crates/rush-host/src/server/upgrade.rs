@@ -262,6 +262,7 @@ impl Host {
                 st.start_cwd.clone()
             },
             session_id: c.session_id.clone(),
+            env: c.env.clone(),
             resume: true,
             model: c.model.clone(),
             effort: c.effort.clone(),
@@ -286,6 +287,10 @@ impl Host {
         st.options.clear();
         let keep = rush_state::Store::load().config.cache_keep;
         self.set_sub_keep(st, &keep, a.kind().as_str());
+        if let Some(m) = conn.homed() {
+            st.info.login = m.login();
+            st.info.own_pay = m.own_pay();
+        }
         st.info.claude_pid = conn.pid().unwrap_or(pid) as i64;
         Ok(())
     }

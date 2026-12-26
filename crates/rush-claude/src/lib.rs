@@ -54,6 +54,7 @@ pub mod notes;
 pub mod oauth;
 pub mod offered;
 pub mod others;
+mod ownpay;
 pub mod ownsettings;
 pub mod parts;
 pub mod past;

@@ -483,3 +483,26 @@ fn mixed_logins_with_and_without_a_five_hour_limit() {
 fn l5(id: &str, current: bool, five: f64, week: f64) -> LoginView {
     login_at(id, current, five, week)
 }
+
+/// A login no session can sign in with is no login to move to, however
+/// much room it was last read with.
+#[test]
+fn next_login_skips_a_refused_sign_in() {
+    for (problem, w) in [
+        ("sign-in revoked", "c"),
+        ("not signed in", "c"),
+        ("usage request returned 403", "c"),
+        // The agent renews it as it starts.
+        ("sign-in expired", "b"),
+        ("rate-limited to 4pm", "b"),
+        ("", "b"),
+    ] {
+        let mut logins = vec![
+            login_at("a", true, 10.0, 100.0),
+            login_at("b", false, 0.0, 10.0),
+            login_at("c", false, 0.0, 60.0),
+        ];
+        logins[1].usage.problem = problem.into();
+        want(next_login(&logins, true, now()), w, problem);
+    }
+}

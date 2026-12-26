@@ -41,7 +41,7 @@ pub fn limit_handled(m: &Model, a: &Agent) -> bool {
         .halt
         .as_ref()
         .is_some_and(|h| h.kind == "rate_limit");
-    if !a.rush || !a.job.detail.starts_with("usage limit") && !rate {
+    if !a.rush || a.own_pay || !a.job.detail.starts_with("usage limit") && !rate {
         return false;
     }
     let p = state::cfg(m).profile_for(&a.job.cwd, &a.profile);

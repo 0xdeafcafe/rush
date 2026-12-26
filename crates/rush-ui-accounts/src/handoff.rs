@@ -51,6 +51,7 @@ pub fn hand_off_stopped_in(
     for a in &m.agents {
         if !a.rush
             || !a.peer.is_empty()
+            || a.own_pay
             || !a.job.detail.starts_with("usage limit")
             || peek(m).handed_off.contains(&a.key)
         {
