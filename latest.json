@@ -1,13 +1,13 @@
 {
- "commit": "e9d02ef1d76d29cc3a03281b117166cc91949353",
+ "commit": "43c3d511bc26a91d29d349195172f704ce69d732",
  "ref": "main",
- "run": "51897209840",
- "at": "2026-12-26T06:07:09Z",
+ "run": "51919006663",
+ "at": "2026-12-26T08:47:06Z",
  "window_s": 60,
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
-   "value": 65923752
+   "value": 66578408
   },
   "follow a run: read on, each write, allocated": {
    "kind": "bytes",
@@ -35,51 +35,51 @@
   },
   "frame, ctrl+k open: down or up, then the frame, allocations": {
    "kind": "allocs",
-   "value": 3906
+   "value": 3896
   },
   "frame, ctrl+k open: down or up, then the frame, bytes": {
    "kind": "bytes",
-   "value": 703371
+   "value": 690243
   },
   "frame, ctrl+k open: frame drawn (rows + cells), allocations": {
    "kind": "allocs",
-   "value": 3901
+   "value": 3891
   },
   "frame, ctrl+k open: frame drawn (rows + cells), bytes": {
    "kind": "bytes",
-   "value": 703246
+   "value": 690118
   },
   "frame, the list: down or up, then the frame, allocations": {
    "kind": "allocs",
-   "value": 3257
+   "value": 3219
   },
   "frame, the list: down or up, then the frame, bytes": {
    "kind": "bytes",
-   "value": 546178
+   "value": 535259
   },
   "frame, the list: frame drawn (rows + cells), allocations": {
    "kind": "allocs",
-   "value": 2877
+   "value": 2840
   },
   "frame, the list: frame drawn (rows + cells), bytes": {
    "kind": "bytes",
-   "value": 513324
+   "value": 502490
   },
   "frame, the list: rows (Model::frame), allocations": {
    "kind": "allocs",
-   "value": 2875
+   "value": 2838
   },
   "frame, the list: rows (Model::frame), bytes": {
    "kind": "bytes",
-   "value": 513296
+   "value": 502462
   },
   "host: CPU to start, s": {
    "kind": "info",
-   "value": 0.078
+   "value": 0.096
   },
   "host: footprint": {
    "kind": "footprint",
-   "value": 3966272
+   "value": 3884352
   },
   "host: idle CPU": {
    "kind": "cpu",
@@ -87,7 +87,7 @@
   },
   "host: idle wake-ups": {
    "kind": "wakeups",
-   "value": 1.0
+   "value": 2.0
   },
   "host: threads": {
    "kind": "threads",
@@ -99,7 +99,7 @@
   },
   "list, past left out (the feed's): loader alone, retained": {
    "kind": "heap",
-   "value": 2558590
+   "value": 2558470
   },
   "list, past left out (the feed's): rows": {
    "kind": "info",
@@ -143,11 +143,11 @@
   },
   "menubar feed: CPU to start, s": {
    "kind": "info",
-   "value": 0.116
+   "value": 0.154
   },
   "menubar feed: footprint": {
    "kind": "footprint",
-   "value": 13845824
+   "value": 13911360
   },
   "menubar feed: idle CPU": {
    "kind": "cpu",
@@ -263,19 +263,19 @@
   },
   "plugind: CPU to start, s": {
    "kind": "info",
-   "value": 0.037
+   "value": 0.078
   },
   "plugind: footprint": {
    "kind": "footprint",
-   "value": 4834688
+   "value": 4851072
   },
   "plugind: idle CPU": {
    "kind": "cpu",
-   "value": 0.0101
+   "value": 0.0134
   },
   "plugind: idle wake-ups": {
    "kind": "wakeups",
-   "value": 19.6
+   "value": 21.5
   },
   "plugind: threads": {
    "kind": "threads",
@@ -521,64 +521,40 @@
    "kind": "bytes",
    "value": 7521
   },
-  "serve: CPU to start, s": {
-   "kind": "info",
-   "value": 0.08
-  },
   "serve: a listing, retained": {
    "kind": "heap",
    "value": 2547846
   },
-  "serve: footprint": {
-   "kind": "footprint",
-   "value": 5932416
-  },
-  "serve: idle CPU": {
-   "kind": "cpu",
-   "value": 0.0898
-  },
-  "serve: idle wake-ups": {
-   "kind": "wakeups",
-   "value": 100.2
-  },
-  "serve: threads": {
-   "kind": "threads",
-   "value": 7
-  },
   "ui: CPU to start, s": {
    "kind": "info",
-   "value": 1.675
+   "value": 1.908
   },
   "ui: footprint": {
    "kind": "footprint",
-   "value": 29492800
+   "value": 30868992
   },
   "ui: idle CPU": {
    "kind": "cpu",
-   "value": 0.2663
+   "value": 0.2996
   },
   "ui: idle wake-ups": {
    "kind": "wakeups",
-   "value": 269.1
+   "value": 263.4
   },
   "ui: threads": {
    "kind": "threads",
    "value": 8
   }
  },
- "errors": {},
+ "errors": {
+  "serve": "it never said it was listening"
+ },
  "notes": {
   "plugind": {
    "threads seen": [
     9
    ],
    "ps cpu over the window": 0.01
-  },
-  "serve": {
-   "threads seen": [
-    7
-   ],
-   "ps cpu over the window": 0.09
   },
   "host": {
    "threads seen": [
@@ -597,9 +573,9 @@
     8,
     9,
     10,
-    11
+    13
    ],
-   "ps cpu over the window": 0.28
+   "ps cpu over the window": 0.3
   }
  }
 }
