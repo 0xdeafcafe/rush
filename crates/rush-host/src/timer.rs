@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
 type Job = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
@@ -108,6 +110,31 @@ impl Timers {
         g.jobs.clear();
         cv.notify_all();
     }
+}
+
+impl Timers {
+    /// Has every thread this process is refused asked for again on these
+    /// timers, and each refusal, and each panic a loop went on after,
+    /// logged by log.
+    pub(crate) fn threads_later(&self, log: impl Fn(&str, Value) + Send + Sync + 'static) {
+        let t = self.clone();
+        rush_core::threads::fallback(
+            move |d, job| {
+                t.after(d, job);
+            },
+            move |kind, name, err| log(kind, json!({"thread": name, "err": err})),
+        );
+    }
+}
+
+/// For a long-lived process other than a host (rush serve): a thread the
+/// system refuses is asked for again, on timers of its own.
+pub fn threads_later() {
+    Timers::start().threads_later(|kind, v| {
+        if let Value::Object(f) = v {
+            rush_events::log(kind, f);
+        }
+    });
 }
 
 #[cfg(test)]

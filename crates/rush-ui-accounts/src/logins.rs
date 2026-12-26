@@ -22,19 +22,21 @@
 //! writes attribution into the agents after a look.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use rush_core::adapter::Profile;
 use rush_core::time::Ms;
+use rush_core::usage::Reading;
+use rush_state::Login;
 use rush_state::vault::{FoundLogin, FoundLogins, LoginKeeper};
-use rush_state::{Config, Login};
 use serde_json::json;
 
 use super::keys::{LoginOps, LoginSwitched, Restored, login_switched, logins_found, roomy_logins};
 use super::look::{LOGINS_KIND, harness_name};
 use super::signin::{Finish, Start, sign_in};
 use super::state::{LoginView, RenewNote, accounts, cfg, cfg_mut, ensure_store, peek, read, save};
+use crate::accounts::LimitedOn;
 use crate::frame::Out;
 use crate::model::Model;
 
@@ -50,12 +52,9 @@ pub const OPS: LoginOps = LoginOps {
     forget: forget_login,
 };
 
-static KEEPER: OnceLock<Arc<dyn LoginKeeper>> = OnceLock::new();
-
-/// The logins agent's keeper, for every model: the binary's, once.
-pub fn register_keeper(k: Arc<dyn LoginKeeper>) {
-    let _ = KEEPER.set(k);
-}
+// Telling the sessions of a switch is the host's: with no view open, one
+// of them does (rush-host's server/limitmove.rs).
+pub use rush_host::relogin::{HostSpawn, host_spawn, mark_moved, relogin_hosts};
 
 /// The keeper this model uses, and the vault's operations with it: tests,
 /// with a fake one.
@@ -68,7 +67,7 @@ fn keeper(m: &mut Model) -> Option<Arc<dyn LoginKeeper>> {
     m.kept::<Logins>()
         .keeper
         .clone()
-        .or_else(|| KEEPER.get().cloned())
+        .or_else(rush_state::vault::keeper)
 }
 
 /// What this module keeps between calls.
@@ -338,6 +337,7 @@ fn switch_login_and(
     let c = cfg(m).clone();
     let root = c.active_account();
     let roomy = roomy_logins(m);
+    let read = reading_of(m, |l| l.id == to.id);
     let why = why.to_string();
     m.later(
         move || {
@@ -371,7 +371,7 @@ fn switch_login_and(
                 };
             }
             mark_moved(); // asleep ones too, which can't be told
-            let (resumed, waiting) = relogin_hosts(&root.name, &c, &roomy, host_spawn);
+            let (resumed, waiting) = relogin_hosts(&root.name, &c, &roomy, &read, host_spawn);
             f["resumed"] = resumed.into();
             f["waiting"] = waiting.into();
             rush_events::log("login-switch", obj(f));
@@ -531,21 +531,39 @@ pub fn forget_login(m: &mut Model, id: &str) {
 
 // ---- The rush sessions on the folder whose login changed ----
 
-/// Whether a rush session on the folder named root was stopped by a usage
-/// limit under a profile that moves on from it. One stopped since keeps
-/// its detail but waits for nothing: counted, every session would be told
-/// to move each minute (autoSwitch's stopped, logins.go:246-253).
-pub fn limit_stopped(m: &Model, root: &str) -> bool {
+/// The rush sessions on the folder named root a usage limit stopped under
+/// a profile that moves on from it. One stopped since keeps its detail but
+/// waits for nothing: counted, every session would be told to move each
+/// minute (autoSwitch's stopped, logins.go:246-253).
+pub fn limit_stopped(m: &Model, root: &str) -> Vec<LimitedOn> {
     let c = cfg(m);
-    m.agents.iter().any(|a| {
-        // Another machine's never moves the logins here.
-        a.rush
-            && a.peer.is_empty()
-            && a.job.account == root
-            && a.job.state != rush_core::agent::State::Stopped
-            && a.job.detail.starts_with("usage limit")
-            && c.profile_for(&a.job.cwd, &a.profile).limit() != rush_state::profiles::LIMIT_WAIT
-    })
+    m.agents
+        .iter()
+        .filter(|a| {
+            // Another machine's never moves the logins here.
+            a.rush
+                && a.peer.is_empty()
+                && a.job.account == root
+                && a.job.state != rush_core::agent::State::Stopped
+                && !a.own_pay // its limit is no saved login's
+                && a.job.detail.starts_with("usage limit")
+                && c.profile_for(&a.job.cwd, &a.profile).limit()
+                    != rush_state::profiles::LIMIT_WAIT
+        })
+        .map(|a| LimitedOn {
+            id: a.job.id.clone(),
+            model: a
+                .limited
+                .as_ref()
+                .map_or_else(String::new, |l| l.model.clone()),
+        })
+        .collect()
+}
+
+/// How the login that is says of was last read.
+fn reading_of(m: &Model, is: impl Fn(&LoginView) -> bool) -> Reading {
+    let l = peek(m).logins.iter().find(|l| is(l));
+    l.map(|l| l.usage.clone()).unwrap_or_default()
 }
 
 /// Sessions stopped under a login rush has switched away from since carry
@@ -554,12 +572,13 @@ pub fn carry_on(m: &mut Model, root: &str) -> Out {
     let c = cfg(m).clone();
     let root = root.to_string();
     let k = keeper(m);
+    let read = reading_of(m, |l| l.current);
     m.later(
         move || {
             if let Some(k) = k {
                 let _ = k.ready_login(&c); // it logs how that went
             }
-            let (n, _) = relogin_hosts(&root, &c, &BTreeMap::new(), host_spawn);
+            let (n, _) = relogin_hosts(&root, &c, &BTreeMap::new(), &read, host_spawn);
             rush_events::log(
                 "limit-carry-on",
                 obj(json!({"account": root, "resumed": n, "why": "stopped under an account rush switched away from; the one in use has room"})),
@@ -577,171 +596,6 @@ pub fn carry_on(m: &mut Model, root: &str) -> Out {
         },
     );
     Out::Draw
-}
-
-/// Leaves the mark sessions started on their login before it read: they
-/// move to the login in use when they next start (host.MarkMoved).
-fn mark_moved() {
-    let p = rush_host::paths::moved_path();
-    if let Ok(f) = std::fs::File::create(&p) {
-        let _ = f.set_modified(SystemTime::now());
-    }
-}
-
-/// Starts a session's host (host.Spawn): rush's own `rush host run`; a
-/// test's runs in its own process.
-pub type HostSpawn = fn(rush_host::Config) -> Result<rush_host::Config, String>;
-
-/// `rush host run` for a session, detached.
-fn host_spawn(c: rush_host::Config) -> Result<rush_host::Config, String> {
-    rush_host::spawn(c).map_err(|e| e.to_string())
-}
-
-/// Tells every rush session in the folder named root that it's signed in
-/// as another account now; how many a usage limit had stopped, and how
-/// many move over once their turn ends (an idle one does at once). A host
-/// from before rush could switch can't be told: it's replaced by a new
-/// one on the same conversation, started with spawn, at once when idle
-/// and once its turn is done when busy. One whose profile waits at a
-/// limit is moved all the same but left to wait; one running on a login
-/// in roomy (by id) that no limit stopped stays on it (reloginHosts).
-pub fn relogin_hosts(
-    root: &str,
-    c: &Config,
-    roomy: &BTreeMap<String, String>,
-    spawn: HostSpawn,
-) -> (usize, usize) {
-    // Each on a thread of its own: told one after another, each taking
-    // seconds to stop and start, a switch of four took 18 s to say it had
-    // happened, the sessions failing meanwhile. Rust-only.
-    let dirs = rush_state::thread_dirs();
-    std::thread::scope(|s| {
-        let all: Vec<_> = rush_host::client::list()
-            .into_iter()
-            .map(|info| {
-                let dirs = dirs.clone();
-                s.spawn(move || {
-                    rush_state::set_thread_dirs(dirs);
-                    relogin_host(info, root, c, roomy, spawn)
-                })
-            })
-            .collect();
-        all.into_iter()
-            .filter_map(|t| t.join().ok())
-            .fold((0, 0), |(r, w), (dr, dw)| (r + dr, w + dw))
-    })
-}
-
-/// relogin_hosts for one session: whether it resumed, and whether it
-/// moves once its turn ends, as counts.
-fn relogin_host(
-    info: rush_host::wire::Info,
-    root: &str,
-    c: &Config,
-    roomy: &BTreeMap<String, String>,
-    spawn: HostSpawn,
-) -> (usize, usize) {
-    use rush_host::events::log_event;
-    use rush_host::replace::{IDLE_EVERY, busy, replace_host, replace_when_idle};
-    if (info.account != root && !info.account.is_empty())
-        || info.state == "stopped"
-        || info.is_remote()
-    {
-        return (0, 0);
-    }
-    if let Some(name) = roomy.get(&info.login)
-        && info.limit.is_none()
-    {
-        log_event(
-            &info.id,
-            "relogin",
-            json!({"account": root, "how": "stays", "login": name, "why": "its own login still has room"}),
-        );
-        return (0, 0);
-    }
-    let wait = info.limit.is_some()
-        && c.profile_for(&info.cwd, &info.profile).limit() == rush_state::profiles::LIMIT_WAIT;
-    if !info.homes && (info.kind.is_empty() || info.kind == LOGINS_KIND) {
-        if busy(&info) {
-            log_event(
-                &info.id,
-                "relogin",
-                json!({"account": root, "how": "replace once idle", "why": "a host from before homes, busy"}),
-            );
-            // On a thread of its own, in this one's rush folder.
-            let (id, home, cache) = (info.id.clone(), rush_state::dir(), rush_state::cache_dir());
-            let _ = std::thread::Builder::new()
-                .name("replace-when-idle".into())
-                .spawn(move || {
-                    rush_state::set_thread_dir(Some(home));
-                    rush_state::set_thread_cache_dir(Some(cache));
-                    replace_when_idle(&id, IDLE_EVERY, &spawn);
-                });
-            return (0, 1);
-        }
-        let resumed = replace_host(&info, !wait, &spawn).is_ok() && info.limit.is_some() && !wait;
-        return (usize::from(resumed), 0);
-    }
-    if wait {
-        log_event(
-            &info.id,
-            "relogin",
-            json!({"account": root, "how": "none", "why": "its profile waits at a limit"}),
-        );
-        return (0, 0);
-    }
-    if info.sleeping {
-        return (0, 0); // no host to tell: it starts in the new home when woken
-    }
-    let cl = match rush_host::client::Client::dial(&info.id) {
-        Ok(cl) => cl,
-        Err(e) => {
-            log_event(
-                &info.id,
-                "relogin",
-                json!({"account": root, "how": "relogin", "err": e.to_string()}),
-            );
-            return (0, 0);
-        }
-    };
-    let mut err = cl.relogin().err().map(|e| e.to_string());
-    let mut how = "relogin";
-    if err.is_none() && info.limit.is_some() && still_limited(&info.id) {
-        how = "relogin, then restart its agent and host";
-        cl.close();
-        err = rush_host::client::restart_agent(&info.id, rush_host::server::LIMIT_CONTINUE)
-            .err()
-            .map(|e| e.to_string());
-    }
-    log_event(
-        &info.id,
-        "relogin",
-        json!({"account": root, "how": how, "limited": info.limit.is_some(), "err": err.clone().unwrap_or_default()}),
-    );
-    if err.is_some() {
-        (0, 0)
-    } else if info.limit.is_some() {
-        (1, 0)
-    } else if busy(&info) {
-        (0, 1)
-    } else {
-        (0, 0)
-    }
-}
-
-/// Waits up to 3 s for a session a limit stopped to carry on
-/// (stillLimited).
-fn still_limited(id: &str) -> bool {
-    for _ in 0..30 {
-        std::thread::sleep(Duration::from_millis(100));
-        if rush_host::client::list()
-            .iter()
-            .any(|i| i.id == id && i.limit.is_none())
-        {
-            return false;
-        }
-    }
-    true
 }
 
 /// A JSON object's fields, for the events log.

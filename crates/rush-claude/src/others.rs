@@ -127,7 +127,7 @@ impl Native {
         let ti = &input["tool_input"];
         let ty = ti["subagent_type"].as_str().unwrap_or_default();
         if !self.names.contains(ty) {
-            return json!({});
+            return self.own(ty, ti["model"].as_str().unwrap_or_default());
         }
         let id = input["tool_use_id"].as_str().unwrap_or_default();
         let call = DelegateCall {
@@ -140,7 +140,7 @@ impl Native {
         self.calls().insert(id.to_string(), rx);
         let (delegate, open) = (self.delegate.clone(), self.open.clone());
         open.fetch_add(1, Ordering::SeqCst);
-        std::thread::spawn(move || {
+        rush_core::threads::soon("claude-delegate", move || {
             let out = delegate.run(call);
             open.fetch_sub(1, Ordering::SeqCst);
             let _ = tx.send(out);
@@ -159,6 +159,32 @@ impl Native {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",
             "updatedInput": stand_in,
+        }})
+    }
+
+    /// The PreToolUse hook's output for a call Claude Code runs itself, of
+    /// type ty with this model parameter: refused, with why, when it names
+    /// a model that runs only when the user asks for it by name and they
+    /// haven't. A type of your own is left alone whatever model its
+    /// definition names, as is a call that names none.
+    fn own(&self, ty: &str, model: &str) -> Value {
+        let types = crate::parts::models();
+        let ty = if types.iter().any(|c| c.id == ty) {
+            ty
+        } else {
+            ""
+        };
+        let why = [model, ty]
+            .into_iter()
+            .filter(|m| !m.is_empty())
+            .find_map(|m| self.delegate.refuses(m));
+        let Some(why) = why else {
+            return json!({});
+        };
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": why,
         }})
     }
 
@@ -211,6 +237,12 @@ mod tests {
                 return Err("kimi couldn't start: no".into());
             }
             Ok(out)
+        }
+
+        fn refuses(&self, model: &str) -> Option<String> {
+            model
+                .contains("fable")
+                .then(|| format!("{model}: not asked for"))
         }
     }
 
@@ -323,6 +355,49 @@ mod tests {
                 "kimi fail false tu-kimi",
             ]
         );
+    }
+
+    /// A call Claude Code runs itself is refused when its type or its
+    /// model parameter names one the session may not start; one that names
+    /// none, or a type of the user's own, goes on.
+    #[test]
+    fn a_call_naming_a_model_held_back_is_refused() {
+        let (n, e) = native();
+        for (ty, model, want) in [
+            ("fable", None, Some("fable: not asked for")),
+            ("fable", Some("opus"), Some("fable: not asked for")),
+            (
+                "general-purpose",
+                Some("fable"),
+                Some("fable: not asked for"),
+            ),
+            (
+                "",
+                Some("claude-fable-5-2"),
+                Some("claude-fable-5-2: not asked for"),
+            ),
+            ("opus", None, None),
+            ("general-purpose", Some("opus"), None),
+            ("general-purpose", None, None),
+            ("fable-reviewer", None, None),
+        ] {
+            let mut c = call(ty, "x", false);
+            match model {
+                Some(m) => c["tool_input"]["model"] = m.into(),
+                None => {
+                    c["tool_input"].as_object_mut().unwrap().remove("model");
+                }
+            }
+            let out = n.pre(&c);
+            let Some(why) = want else {
+                assert_eq!(out, json!({}), "{ty} {model:?}");
+                continue;
+            };
+            let h = &out["hookSpecificOutput"];
+            assert_eq!(h["permissionDecision"], "deny", "{ty} {model:?}");
+            assert_eq!(h["permissionDecisionReason"], why, "{ty} {model:?}");
+        }
+        assert!(!n.busy() && e.0.lock().unwrap().is_empty());
     }
 
     #[test]

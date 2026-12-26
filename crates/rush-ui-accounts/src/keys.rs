@@ -706,10 +706,6 @@ pub fn on_borrowed(m: &Model) -> bool {
         .is_some_and(|l| l.borrowed)
 }
 
-fn fresh(q: &usage::Quota, now: rush_core::time::Ms) -> bool {
-    now - q.fetched_at < 3 * usage::EVERY.as_millis() as rush_core::time::Ms
-}
-
 /// The logins not in use with a recent reading below where rush switches
 /// away from one, by id: a session on one stays there when the one in
 /// use runs out (roomyLogins).
@@ -721,7 +717,7 @@ pub fn roomy_logins(m: &Model) -> std::collections::BTreeMap<String, String> {
         .filter(|l| {
             !l.current
                 && !l.id.is_empty()
-                && fresh(&l.quota, now)
+                && rush_fleet::read_lately(&l.quota, now)
                 && !l.quota.windows.is_empty()
                 && l.quota.since(now).used("") < rush_state::config::SWITCH_AT
                 && !l.quota.nearly_out("", usage::LEAD, now)
@@ -734,11 +730,7 @@ pub fn roomy_logins(m: &Model) -> std::collections::BTreeMap<String, String> {
 /// switches away from it (hasRoom).
 pub fn has_room(m: &Model) -> bool {
     let now = m.clock.unwrap_or_else(rush_core::time::now);
-    peek(m)
-        .logins
-        .iter()
-        .find(|l| l.current)
-        .is_some_and(|l| fresh(&l.quota, now) && l.quota.room("", usage::LEAD, now))
+    rush_fleet::has_room(&peek(m).logins, now)
 }
 
 // ---- A line of text, asked for ----

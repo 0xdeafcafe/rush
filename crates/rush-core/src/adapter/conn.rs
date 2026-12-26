@@ -188,11 +188,17 @@ pub trait Backgrounder {
 /// that home; moved is whether new sessions run in another now. A moved
 /// session needn't follow while its prompt cache is warm: the new login's
 /// cache is empty, so its next turn would write the whole context again.
-/// login is the account it started signed in as.
+/// login is the account it started signed in as. own_pay: it pays with
+/// credentials from its environment (a token, a key, a cloud's), so it
+/// spends no saved login, its limits aren't one's, and it never moves to
+/// another; login is "" then.
 pub trait Homed {
     fn home(&self) -> String;
     fn moved(&self) -> bool;
     fn login(&self) -> String;
+    fn own_pay(&self) -> bool {
+        false
+    }
 }
 
 /// Can say whether its agent took in a message sent at since, as text:
@@ -218,6 +224,33 @@ pub trait CacheKeeper {
 /// crate::subkeep for when.
 pub trait SubagentKeeper {
     fn move_call(&self, call_id: &str) -> Result<bool>;
+
+    /// Whether it can also refresh a subagent's cache outside the
+    /// subagent's own turn ([`SubagentKeeper::refresh`]); why not, when it
+    /// can't.
+    fn refresher(&self) -> std::result::Result<(), String> {
+        Err("its agent has no way to".into())
+    }
+
+    /// Refreshes the cache of the subagent whose task this is, waiting on
+    /// a call of its own or, ended, on a job of its own: one small request
+    /// that reads its whole context and adds nothing to its conversation, or
+    /// to its parent's. The agent begins none after before, when the cache
+    /// may have lapsed. It returns once the request is answered, which may
+    /// take a while: not on a thread that has other work.
+    fn refresh(&self, task: &str, before: Ms) -> Result<Refreshed> {
+        let _ = (task, before);
+        Err(self.refresher().err().unwrap_or_default().into())
+    }
+}
+
+/// A subagent's cache refreshed: when the request began, and its tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refreshed {
+    pub at: Ms,
+    pub read: i64,
+    pub wrote: i64,
+    pub output: i64,
 }
 
 /// A running agent as its host passes it to itself, exec'd onto a newer

@@ -57,6 +57,83 @@ fn want(got: Option<LoginView>, want: &str, name: &str) {
     }
 }
 
+/// l, out of Opus alone.
+fn no_opus(mut l: LoginView) -> LoginView {
+    l.usage.out = vec![rush_core::usage::ModelOut {
+        model: "opus".into(),
+        until: now() + HOUR,
+    }];
+    l
+}
+
+#[test]
+fn after_limit_table() {
+    let l = login_at;
+    const OPUS: &str = "claude-opus-5-6";
+    let stay = "stay";
+    for (name, logins, model, w) in [
+        (
+            "the one in use has room",
+            vec![l("a", true, 10.0, 10.0), l("b", false, 0.0, 0.0)],
+            OPUS,
+            "carry on",
+        ),
+        (
+            "but not for its model",
+            vec![no_opus(l("a", true, 10.0, 10.0)), l("b", false, 0.0, 0.0)],
+            OPUS,
+            "b",
+        ),
+        (
+            "which is another's limit",
+            vec![no_opus(l("a", true, 10.0, 10.0)), l("b", false, 0.0, 0.0)],
+            "claude-sonnet-5",
+            "carry on",
+        ),
+        (
+            "none has room for its model",
+            vec![
+                no_opus(l("a", true, 10.0, 10.0)),
+                no_opus(l("b", false, 0.0, 0.0)),
+            ],
+            OPUS,
+            stay,
+        ),
+        (
+            "the next with room for its model",
+            vec![
+                l("a", true, 10.0, 100.0),
+                no_opus(l("b", false, 0.0, 0.0)),
+                l("c", false, 0.0, 50.0),
+            ],
+            OPUS,
+            "c",
+        ),
+        (
+            "over its pace",
+            vec![
+                no_opus(l("a", true, 10.0, 10.0)),
+                l("paced", false, 0.0, 0.0),
+            ],
+            OPUS,
+            stay,
+        ),
+        (
+            "all out",
+            vec![l("a", true, 100.0, 10.0), l("b", false, 0.0, 100.0)],
+            OPUS,
+            stay,
+        ),
+    ] {
+        let got = match after_limit(&logins, model, |l| l.id == "paced", now()) {
+            AfterLimit::CarryOn => "carry on".to_string(),
+            AfterLimit::Switch(to) => to.id.clone(),
+            AfterLimit::Stay => stay.to_string(),
+        };
+        assert_eq!(got, w, "{name}");
+    }
+}
+
 #[test]
 fn next_login_table() {
     let l = login_at;
@@ -482,4 +559,27 @@ fn mixed_logins_with_and_without_a_five_hour_limit() {
 
 fn l5(id: &str, current: bool, five: f64, week: f64) -> LoginView {
     login_at(id, current, five, week)
+}
+
+/// A login no session can sign in with is no login to move to, however
+/// much room it was last read with.
+#[test]
+fn next_login_skips_a_refused_sign_in() {
+    for (problem, w) in [
+        ("sign-in revoked", "c"),
+        ("not signed in", "c"),
+        ("usage request returned 403", "c"),
+        // The agent renews it as it starts.
+        ("sign-in expired", "b"),
+        ("rate-limited to 4pm", "b"),
+        ("", "b"),
+    ] {
+        let mut logins = vec![
+            login_at("a", true, 10.0, 100.0),
+            login_at("b", false, 0.0, 10.0),
+            login_at("c", false, 0.0, 60.0),
+        ];
+        logins[1].usage.problem = problem.into();
+        want(next_login(&logins, true, now()), w, problem);
+    }
 }

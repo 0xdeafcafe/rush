@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use rush_core::threads::patiently;
+
 /// The top of the git checkout dir is in, or "" if it isn't in one. In a
 /// linked worktree it's the worktree's own top: see [`main_root`] for the
 /// checkout it was made from.
@@ -103,11 +105,10 @@ pub fn make_worktree(dir: &str, name: &str, branch: &str, base: &str) -> Result<
         }
     };
     m.base = sha.clone();
-    let out = Command::new("git")
-        .args(["-C", &main, "worktree", "add", "-b", branch, &m.path, &sha])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("git worktree add: {e}"))?;
+    let mut add = Command::new("git");
+    add.args(["-C", &main, "worktree", "add", "-b", branch, &m.path, &sha])
+        .stdin(Stdio::null());
+    let out = patiently(ROOM, || add.output()).map_err(|e| format!("git worktree add: {e}"))?;
     if !out.status.success() {
         let mut all = out.stdout;
         all.extend_from_slice(&out.stderr);
@@ -159,16 +160,19 @@ fn clean(p: &str) -> PathBuf {
     Path::new(p).components().collect()
 }
 
+/// How long git waits to start while the system has no room for it: not
+/// started reads as a folder that isn't in a worktree.
+const ROOM: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Runs git in dir and gives its output, trimmed; None when it fails.
 fn git_out(dir: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
+    let mut git = Command::new("git");
+    git.arg("-C")
         .arg(dir)
         .args(args)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    let out = patiently(ROOM, || git.output()).ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     out.status.success().then_some(s)
 }

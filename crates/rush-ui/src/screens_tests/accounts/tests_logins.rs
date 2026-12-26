@@ -230,22 +230,28 @@ fn limit_stopped_sessions() {
     a.job.state = State::Blocked;
     a.job.detail = "usage limit · resets 4pm".into();
     m.agents = vec![a.clone()];
-    assert!(limit_stopped(&m, &root));
-    assert!(!limit_stopped(&m, "elsewhere"));
+    assert_eq!(limit_stopped(&m, &root).len(), 1);
+    assert!(limit_stopped(&m, "elsewhere").is_empty());
     m.agents[0].peer = "studio".into();
     assert!(
-        !limit_stopped(&m, &root),
+        limit_stopped(&m, &root).is_empty(),
         "another machine's moves no login"
     );
     m.agents[0].peer.clear();
     m.agents[0].job.state = State::Stopped;
     assert!(
-        !limit_stopped(&m, &root),
+        limit_stopped(&m, &root).is_empty(),
         "one stopped since waits for nothing"
+    );
+    m.agents[0] = a.clone();
+    m.agents[0].own_pay = true;
+    assert!(
+        limit_stopped(&m, &root).is_empty(),
+        "its limit is no login's"
     );
     m.agents[0] = a;
     cfg_mut(&mut m).at_limit = rush_state::setup::AT_LIMIT_WAIT.into();
-    assert!(!limit_stopped(&m, &root), "its profile waits");
+    assert!(limit_stopped(&m, &root).is_empty(), "its profile waits");
 }
 
 // ---- Looking for logins ----
@@ -798,6 +804,7 @@ fn a_host_from_before_homes_is_replaced() {
         "",
         &Config::default(),
         &std::collections::BTreeMap::new(),
+        &Reading::default(),
         spawn_fake,
     );
     assert_eq!(got, (1, 0), "carried on, none waiting");
@@ -933,6 +940,13 @@ fn only_the_lead_hands_off_and_once() {
         "a rush that follows hands nothing on"
     );
     m.follows = false;
+    m.agents[0].own_pay = true;
+    hand_off_stopped_in(&mut m, &room, |_, _| hand_profile());
+    assert!(
+        m.kept::<Moved>().0.is_empty(),
+        "it pays with a key of its own"
+    );
+    m.agents[0].own_pay = false;
     hand_off_stopped_in(&mut m, &room, |_, _| hand_profile());
     assert_eq!(m.kept::<Moved>().0, ["s1 → hob "]);
     assert_eq!(flash(&m), "fix the upload is out of HOA · moving it to HOB");
@@ -961,4 +975,217 @@ fn the_login_in_use_is_read_too() {
             "{id} not read: {asked:?}"
         );
     }
+}
+
+/// Within the wait between switches, only a login a limit proved out is
+/// moved on from: a reading of nearly out waits.
+#[test]
+fn a_login_out_within_the_gap_is_moved_on_from() {
+    for (used, stopped, want) in [
+        (100.0, true, true),
+        (99.0, true, false),
+        (100.0, false, false),
+    ] {
+        let (mut m, k, _d) = model(Fake::default());
+        nearly_out(&mut m);
+        accounts(&mut m).logins[0].quota = quota(40.0, used);
+        accounts(&mut m).login_switched_at = NOW - 60_000;
+        if stopped {
+            accounts(&mut m).limit_stopped =
+                Some(|_, _| vec![crate::accounts::LimitedOn::default()]);
+        }
+        auto_switch(&mut m);
+        let moved = k.asked().iter().any(|a| a == "use b");
+        assert_eq!(moved, want, "{used}% used, stopped {stopped}");
+    }
+}
+
+/// How often the view told stopped sessions to carry on where they are.
+#[derive(Default)]
+struct ToldOn(usize);
+
+/// A session stopped by a limit that's one model's alone moves to a login
+/// that has room for that model. With none it's left stopped, which is
+/// said once, and never told to carry on where it is.
+#[test]
+fn a_limit_on_one_model_is_moved_on_from_or_waited_out() {
+    let opus = || rush_core::usage::ModelOut {
+        model: "opus".into(),
+        until: NOW + 24 * 3_600_000,
+    };
+    // The logins out of Opus, the model stopped on; the login moved to,
+    // how often it's carried on where it is, how often it's said.
+    type Case<'a> = (&'a str, &'a [&'a str], &'a str, &'a str, usize, usize);
+    let cases: [Case; 4] = [
+        (
+            "another has room for it",
+            &["a"],
+            "claude-opus-5-6",
+            "use b",
+            0,
+            0,
+        ),
+        ("none has", &["a", "b"], "claude-opus-5-6", "", 0, 1),
+        ("the limit has reset", &[], "claude-opus-5-6", "", 1, 0),
+        (
+            "it ran another model",
+            &["a", "b"],
+            "claude-sonnet-5",
+            "",
+            1,
+            0,
+        ),
+    ];
+    for (name, out, model_id, moved, told, said) in cases {
+        let (mut m, k, _d) = model(Fake::default());
+        nearly_out(&mut m);
+        for l in &mut accounts(&mut m).logins {
+            l.quota = quota(10.0, 40.0);
+            if out.contains(&l.id.as_str()) {
+                l.usage.out = vec![opus()];
+            }
+        }
+        let mut a = Agent {
+            key: "k".into(),
+            kind: rush_state::LOGINS_KIND.into(),
+            rush: true,
+            limited: Some(Box::new(rush_core::agent::Limited {
+                model: model_id.into(),
+            })),
+            ..Agent::default()
+        };
+        a.job.id = "stopped".into();
+        a.job.account = cfg(&m).active_account().name;
+        a.job.state = State::Blocked;
+        a.job.detail = "usage limit · resets 4pm".into();
+        m.agents = vec![a];
+        accounts(&mut m).limit_stopped = Some(limit_stopped);
+        accounts(&mut m).relogin = Some(|m, _| {
+            m.kept::<ToldOn>().0 += 1;
+            crate::frame::Out::Draw
+        });
+        std::fs::create_dir_all(rush_host::dir("stopped")).unwrap();
+        // Each reading of the list, over four minutes; told where it is,
+        // it stops again at once.
+        for t in 0..8 {
+            m.clock = Some(NOW + t * 30_000);
+            auto_switch(&mut m);
+            if !moved.is_empty() && !k.asked().is_empty() {
+                break;
+            }
+            if m.kept::<ToldOn>().0 > 0 && told > 0 {
+                break;
+            }
+        }
+        assert_eq!(m.kept::<ToldOn>().0, told, "{name}: told to carry on");
+        let used: Vec<_> = k
+            .asked()
+            .into_iter()
+            .filter(|s| s.starts_with("use "))
+            .collect();
+        assert_eq!(used.join(" "), moved, "{name}");
+        rush_events::flush();
+        let p = rush_host::paths::events_path("stopped");
+        let log = std::fs::read_to_string(p).unwrap_or_default();
+        assert_eq!(log.matches("limit-no-login").count(), said, "{name}: {log}");
+    }
+}
+
+/// Two sessions stopped on different models each go where theirs has
+/// room: the one the login in use has room for carries on in it first,
+/// and one no login has room for holds neither it nor an early switch up.
+#[test]
+fn sessions_stopped_on_different_models() {
+    // (the logins out of Opus, how full the one in use is, told to carry
+    // on, the login switched to)
+    let cases: [(&[&str], f64, usize, &str); 3] = [
+        (&["a"], 40.0, 1, ""),
+        (&["a", "b"], 40.0, 1, ""),
+        (&["a", "b"], 99.0, 0, "use b"),
+    ];
+    for (out, used, told, moved) in cases {
+        let (mut m, k, _d) = model(Fake::default());
+        nearly_out(&mut m);
+        for l in &mut accounts(&mut m).logins {
+            l.quota = quota(10.0, if l.current { used } else { 40.0 });
+            if out.contains(&l.id.as_str()) {
+                l.usage.out = vec![rush_core::usage::ModelOut {
+                    model: "opus".into(),
+                    until: NOW + 3_600_000,
+                }];
+            }
+        }
+        accounts(&mut m).limit_stopped = Some(|_, _| {
+            ["claude-opus-5-6", "claude-sonnet-5"]
+                .map(|model| crate::accounts::LimitedOn {
+                    id: String::new(),
+                    model: model.into(),
+                })
+                .into()
+        });
+        accounts(&mut m).relogin = Some(|m, _| {
+            m.kept::<ToldOn>().0 += 1;
+            crate::frame::Out::Draw
+        });
+        auto_switch(&mut m);
+        assert_eq!(m.kept::<ToldOn>().0, told, "{out:?} {used}: told");
+        let asked = k.asked();
+        let switched: Vec<_> = asked
+            .iter()
+            .filter(|s| s.starts_with("use "))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(switched.concat(), moved, "{out:?} {used}");
+    }
+}
+
+/// A session's host keeps its limit before it says the session stopped, so
+/// the login's reading can come a list ahead of it: the session is moved on
+/// from all the same once the list has it, with no newer reading, and
+/// looked at once.
+#[test]
+fn a_session_seen_stopped_after_its_logins_reading_is_moved() {
+    let (mut m, k, _d) = model(Fake::default());
+    let using = rush_state::dir().join(rush_state::LOGINS_KIND);
+    std::fs::create_dir_all(&using).unwrap();
+    std::fs::write(using.join("using"), "a").unwrap();
+    for id in ["a", "b"] {
+        cfg_mut(&mut m).logins.push(login(id));
+        let mut r = Reading {
+            windows: quota(10.0, 40.0).windows,
+            fetched_at: NOW,
+            ..Reading::default()
+        };
+        if id == "a" {
+            r.out = vec![rush_core::usage::ModelOut {
+                model: "opus".into(),
+                until: NOW + 3_600_000,
+            }];
+        }
+        crate::accounts::set_fetched(&mut m, login(id).usage_key(), r);
+    }
+    accounts(&mut m).limit_stopped = Some(limit_stopped);
+    super::state::read(&mut m);
+    assert!(k.asked().is_empty(), "nothing stopped yet: {:?}", k.asked());
+    let mut a = Agent {
+        rush: true,
+        limited: Some(Box::new(rush_core::agent::Limited {
+            model: "claude-opus-5-6".into(),
+        })),
+        ..Agent::default()
+    };
+    a.job.id = "stopped".into();
+    a.job.account = cfg(&m).active_account().name;
+    a.job.state = State::Blocked;
+    a.job.detail = "usage limit".into();
+    m.agents = vec![a];
+    super::state::read(&mut m);
+    assert_eq!(k.asked().first().map(String::as_str), Some("use b"));
+    std::fs::write(using.join("using"), "b").unwrap();
+    m.agents[0].job.detail = "answered".into();
+    super::state::read(&mut m);
+    let n = k.asked().len();
+    super::state::read(&mut m);
+    super::state::read(&mut m);
+    assert_eq!(k.asked().len(), n, "looked at again: {:?}", k.asked());
 }

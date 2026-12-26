@@ -632,6 +632,13 @@ fn host_run(
         r.mode = parent_mode(&r.kind);
     }
     let parent = std::env::var("RUSH_SESSION").unwrap_or_default();
+    // An agent's shell starts one as its spawn_agent does (Rust-only).
+    if !parent.is_empty()
+        && let Some(why) = rush_host::byname::refusal(&parent, &r.model)
+    {
+        let _ = writeln!(stderr, "rush: {why}");
+        return Some(1);
+    }
     let mut cfg = Config {
         cwd: cwd_s.clone(),
         model: r.model.clone(),
@@ -841,7 +848,8 @@ fn merged(c: &mut Client) -> Receiver<Msg> {
             });
     }
     let lines = std::mem::replace(&mut c.lines, sync_channel(0).1);
-    let _ = std::thread::Builder::new()
+    let gone = tx.clone();
+    let reads = std::thread::Builder::new()
         .name("spawn-lines".into())
         .spawn(move || {
             for l in lines {
@@ -851,6 +859,10 @@ fn merged(c: &mut Client) -> Receiver<Msg> {
             }
             let _ = tx.send(Msg::Gone);
         });
+    if let Err(e) = reads {
+        eprintln!("rush: {e}");
+        let _ = gone.send(Msg::Gone);
+    }
     rx
 }
 

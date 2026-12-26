@@ -513,16 +513,17 @@ impl DiscoveryCtl {
 /// idle terminal's own files say when it starts again). A reading is sent
 /// only when it differs from the last one sent.
 pub fn spawn_discovery(tx: Sender<Note>) {
-    spawn_discovery_with(tx, false, None);
+    spawn_discovery_with(tx, None, None);
 }
 
 /// Discovery as [`spawn_discovery`]; `ctl` gets the loader's handle,
-/// before the first reading is sent. With skip_past, past conversations
-/// are left out until `ctl` is asked for every agent (hosted's
-/// loader.SkipPast(true), NewHosted).
+/// before the first reading is sent. With alone, the rush session a hosted
+/// view shows, past conversations are left out and GitHub is asked about
+/// that session only (Loader::alone), until `ctl` is asked for every agent
+/// (hosted's loader.SkipPast(true), NewHosted).
 pub fn spawn_discovery_with(
     tx: Sender<Note>,
-    skip_past: bool,
+    alone: Option<String>,
     ctl: Option<Box<dyn FnOnce(DiscoveryCtl) + Send>>,
 ) {
     // One reading waits at most: the next is read once it's taken.
@@ -531,6 +532,9 @@ pub fn spawn_discovery_with(
         .name("rush-discovery".into())
         .spawn(move || {
             let mut d = Discovery::new();
+            if let Some(id) = &alone {
+                d.loader.alone(id);
+            }
             // The spend caches read beside the first reading, which shows
             // their costs (Loader::spend_of) before the first pricing.
             let reg = d.reg.clone();
@@ -545,7 +549,6 @@ pub fn spawn_discovery_with(
                 });
             let again = ctl.map(|give| {
                 let handle = d.loader.handle();
-                handle.skip_past(skip_past);
                 let again = Arc::new(Again::default());
                 give(DiscoveryCtl {
                     handle,

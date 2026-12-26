@@ -2,7 +2,7 @@
 //! Port of internal/fleet/logins.go, and fleet.go:199 (AccountView),
 //! 1273-1308 (readUsage, freshest).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rush_core::time::Ms;
 use rush_core::usage::{self, Quota, Reading, Window};
@@ -34,6 +34,49 @@ pub struct LoginView {
     pub quota: Quota,
     /// The one new sessions run as.
     pub current: bool,
+}
+
+impl std::ops::Deref for LoginView {
+    type Target = Login;
+    fn deref(&self) -> &Login {
+        &self.login
+    }
+}
+
+/// The logins with their readings, by login key: the one in use is the one
+/// rush runs new sessions as (using, when it's one of them), else the one
+/// ~/.claude is signed in as (root).
+pub fn login_views(
+    cfg: &Config,
+    using: &str,
+    root: &str,
+    fetched: &BTreeMap<String, Reading>,
+    now: Ms,
+) -> Vec<LoginView> {
+    let using = if cfg.login(using).is_some() {
+        using
+    } else {
+        ""
+    };
+    cfg.logins
+        .iter()
+        .map(|lg| {
+            let mut u = fetched.get(&lg.usage_key()).cloned().unwrap_or_default();
+            u.email = lg.email.clone();
+            u.org = lg.org.clone();
+            let u = u.since(now);
+            LoginView {
+                quota: u.quota(&lg.usage_key()),
+                current: if using.is_empty() {
+                    !lg.id.is_empty() && lg.id == root
+                } else {
+                    using == lg.id
+                },
+                login: lg.clone(),
+                usage: u,
+            }
+        })
+        .collect()
 }
 
 /// Where a reading of profile dir's account is kept: by the login it's
@@ -126,6 +169,7 @@ pub fn logins(
         {
             v.usage = root.usage.clone();
             v.usage.problem = f.map(|f| f.problem.clone()).unwrap_or_default();
+            v.usage.out = f.map(|f| f.out.clone()).unwrap_or_default();
         } else {
             v.usage = f.cloned().unwrap_or_default();
         }
@@ -158,20 +202,43 @@ const MIN_ROOM: f64 = 5.0;
 /// to.
 const OTHER_FOR: Ms = 3_600_000;
 
+/// Whether q was read lately enough to say how full its account is now.
+pub fn read_lately(q: &Quota, now: Ms) -> bool {
+    now - q.fetched_at < 3 * usage::EVERY.as_millis() as Ms
+}
+
+/// Whether the login in use has a recent reading below where rush
+/// switches away from it (hasRoom).
+pub fn has_room(logins: &[LoginView], now: Ms) -> bool {
+    logins
+        .iter()
+        .find(|l| l.current)
+        .is_some_and(|l| read_lately(&l.quota, now) && l.quota.room("", usage::LEAD, now))
+}
+
+/// Whether the last ask for l's plan was turned away (its sign-in revoked,
+/// gone or another account's, or the account refused): no session would
+/// run on it either. One that only expired is refreshed as it's switched
+/// to. Rust-only.
+fn refused(l: &LoginView) -> bool {
+    let p = &l.usage.problem;
+    p.ends_with("returned 403") || p != usage::EXPIRED && usage::sign_in_problem(p)
+}
+
 /// The login to switch to. Room an account doesn't use before its week
 /// resets is lost, so the one to spend is whichever loses the most
 /// soonest: the most urgent login that isn't nearly out. rush moves to it
 /// when the one in use is nearly out, stopped says a session already hit a
 /// limit on it, or another would lose far more room by waiting. Once the
 /// one in use is out altogether, any login with room left will do. A
-/// borrowed login is never moved to.
+/// borrowed login is never moved to, nor one whose sign-in is refused.
 pub fn next_login(logins: &[LoginView], stopped: bool, now: Ms) -> Option<LoginView> {
     let mut cur: Option<&LoginView> = None;
     let mut others: Vec<&LoginView> = Vec::new();
     for l in logins {
         if l.current {
             cur = Some(l);
-        } else if l.login.borrowed {
+        } else if l.login.borrowed || refused(l) {
         } else if now - l.quota.fetched_at < OTHER_FOR && !l.quota.windows.is_empty() {
             // Only a login with a reading: one rush can't read would look
             // empty. A login not in use only empties, so an older reading
@@ -183,8 +250,7 @@ pub fn next_login(logins: &[LoginView], stopped: bool, now: Ms) -> Option<LoginV
     if others.is_empty() {
         return None;
     }
-    let fresh = now - cur.quota.fetched_at < 3 * usage::EVERY.as_millis() as Ms;
-    if !stopped && !fresh {
+    if !stopped && !read_lately(&cur.quota, now) {
         return None;
     }
     others.sort_by(|a, b| {
@@ -221,6 +287,42 @@ pub fn next_login(logins: &[LoginView], stopped: bool, now: Ms) -> Option<LoginV
             .unwrap_or(std::cmp::Ordering::Equal)
     })?;
     (best.quota.used("") < 100.0).then(|| (*best).clone())
+}
+
+/// What a session a usage limit stopped does next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AfterLimit {
+    /// The login in use has room for it: it carries on there.
+    CarryOn,
+    /// This login has: rush switches to it.
+    Switch(Box<LoginView>),
+    /// None has: it stays stopped until a limit resets.
+    Stay,
+}
+
+/// What a session on model that a limit stopped does next, in a view or in
+/// its own host. A login out of that model alone has no room for it,
+/// however little of its windows is used, nor is one over its pace moved
+/// to. Rust-only.
+pub fn after_limit(
+    logins: &[LoginView],
+    model: &str,
+    over: impl Fn(&LoginView) -> bool,
+    now: Ms,
+) -> AfterLimit {
+    let has_model = |l: &LoginView| !l.usage.out_for(model);
+    if has_room(logins, now) && logins.iter().any(|l| l.current && has_model(l)) {
+        return AfterLimit::CarryOn;
+    }
+    let fit: Vec<LoginView> = logins
+        .iter()
+        .filter(|l| l.current || has_model(l) && !over(l))
+        .cloned()
+        .collect();
+    match next_login(&fit, true, now) {
+        Some(to) => AfterLimit::Switch(Box::new(to)),
+        None => AfterLimit::Stay,
+    }
 }
 
 /// How fast q must be spent, in percent an hour, not to lose any of the

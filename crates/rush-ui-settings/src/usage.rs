@@ -109,11 +109,11 @@ pub fn cache_sections(m: &Model) -> Vec<Section> {
     rows.push(choice(
         "Keep waiting subagents' cache",
         on_off(k.subagents),
-        "A subagent waiting on a long command (a test run, a build) past its cache's life pays to write its whole context again when the command returns. A minute before that, rush moves the command to the background, where it runs on, so the subagent makes its next request while its cache is still warm. No request of rush's own and no model call. Each is in the session's events as subagent-cache-kept. Read as a session starts.",
+        "A subagent waiting on a long command (a test run, a build) past its cache's life pays to write its whole context again when the command returns. A minute before that, rush moves the command to the background, where it runs on, so the subagent makes its next request while its cache is still warm. Where nothing can be moved, Claude Code makes one small request against the subagent's own cache instead, a tenth of its context's price, so its next request finds the cache warm. The subagent and the conversation see nothing of it, and it stops before it costs half the rewrite. Each is in the session's events as subagent-cache-kept. Read as a session starts.",
         &[
             (
                 "on",
-                "a subagent's long command moves to the background before its cache lapses.",
+                "a subagent's cache is kept while it waits.",
             ),
             ("off", "subagents' caches lapse while they wait."),
         ],

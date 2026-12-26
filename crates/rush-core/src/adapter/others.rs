@@ -6,6 +6,7 @@
 //! Rust-only: Go's sessions reached other agents through spawn_agent and
 //! their shell alone.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// One model rush offers a session as one of its harness's own subagent
@@ -36,6 +37,14 @@ pub struct DelegateCall {
 /// until then; an adapter calls it off its reader thread.
 pub trait Delegate: Send + Sync {
     fn run(&self, call: DelegateCall) -> Result<String, String>;
+
+    /// Why the session may not start a subagent of its own harness on
+    /// model, for the agent to read: it runs only when the user asks for
+    /// it by name (Tier::ByName) and they haven't. None when it may.
+    /// Quick: a hook waits on it.
+    fn refuses(&self, _model: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A Delegate as StartOptions holds it.
@@ -51,9 +60,15 @@ pub enum Tier {
     Workhorse,
     /// Search, summaries, mechanical edits.
     Quick,
+    /// No tier an agent can name, and in none of them: a model that runs
+    /// only when the user asks for it by name.
+    ByName,
 }
 
 impl Tier {
+    /// Where Models › Config can put a model, in the order it goes round.
+    pub const PLACES: [Tier; 4] = [Tier::Top, Tier::Workhorse, Tier::Quick, Tier::ByName];
+
     pub const ALL: [Tier; 3] = [Tier::Top, Tier::Workhorse, Tier::Quick];
 
     /// Its name, as an agent names it.
@@ -62,12 +77,13 @@ impl Tier {
             Tier::Top => "top",
             Tier::Workhorse => "workhorse",
             Tier::Quick => "quick",
+            Tier::ByName => "by-name",
         }
     }
 
     /// The tier a word names; None for any other word.
     pub fn parse(s: &str) -> Option<Tier> {
-        Tier::ALL
+        Tier::PLACES
             .into_iter()
             .find(|t| t.as_str().eq_ignore_ascii_case(s.trim()))
     }
@@ -78,6 +94,7 @@ impl Tier {
             Tier::Top => "hard reasoning, design and final review",
             Tier::Workhorse => "most coding work",
             Tier::Quick => "search, summaries and mechanical edits",
+            Tier::ByName => "what the user asks for by name",
         }
     }
 }
@@ -152,6 +169,64 @@ pub fn place(id: &str, context: i64, local: bool) -> Placement {
         traits.push(CHEAP);
     }
     Placement { tier, traits }
+}
+
+/// What an agent is told a Tier::ByName model is for, in place of what it
+/// does well.
+pub const BY_NAME_NOTE: &str = "Only when the user asks for it by name";
+
+/// id without the window it's asked for with: opus for opus[1m].
+fn bare(id: &str) -> &str {
+    id.split('[').next().unwrap_or(id).trim()
+}
+
+/// The name that holds model id back until the user says it, when it runs
+/// only then: the entry of tiers (Config.model_tiers) that says so. None
+/// for any other model, so for all of them unless the user's config holds
+/// one back. An entry for a plain name
+/// ("fable") covers the ids of that family ("claude-fable-5-2"); one for
+/// the id itself wins over it.
+pub fn by_name(tiers: &BTreeMap<String, String>, id: &str) -> Option<String> {
+    let b = bare(id).to_lowercase();
+    let set = |k: &str| tiers.get(k).and_then(|t| Tier::parse(t));
+    if let Some(t) = set(id).or_else(|| set(&b)) {
+        return (t == Tier::ByName).then_some(b);
+    }
+    let words = id_words(&b);
+    let (w, t) = words
+        .into_iter()
+        .filter(|w| w.chars().all(|c| c.is_ascii_lowercase()))
+        .find_map(|w| set(&w).map(|t| (w, t)))?;
+    (t == Tier::ByName).then_some(w)
+}
+
+/// The word a name by_name gave is said by: fable for claude-fable-5-2,
+/// astra for gpt-6-astra.
+pub fn said_as(name: &str) -> String {
+    id_words(bare(name))
+        .into_iter()
+        .rev()
+        .find(|w| w.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// The by-name models text names, as by_name names them. It looks for the
+/// word alone (said_as): "no fable" names it too.
+pub fn names_said(tiers: &BTreeMap<String, String>, text: &str) -> Vec<String> {
+    let said = id_words(text);
+    let has = |w: &str| {
+        said.iter()
+            .any(|s| s == w || s.trim_end_matches(|c: char| c.is_ascii_digit()) == w)
+    };
+    let mut names: Vec<String> = Vec::new();
+    for (k, t) in tiers {
+        let k = bare(k).to_lowercase();
+        if Tier::parse(t) == Some(Tier::ByName) && !names.contains(&k) {
+            names.push(k);
+        }
+    }
+    names.retain(|n| has(&said_as(n)));
+    names
 }
 
 /// id's words, lower case: split at anything but letters and digits, and
@@ -258,6 +333,68 @@ mod tests {
         ] {
             let p = place(id, ctx, local);
             assert_eq!((p.tier, p.traits), (tier, traits), "{id}");
+        }
+    }
+
+    fn tiers(v: &[(&str, &str)]) -> BTreeMap<String, String> {
+        v.iter()
+            .map(|(k, t)| (k.to_string(), t.to_string()))
+            .collect()
+    }
+
+    /// A model runs only when asked for by name where the config says so,
+    /// by every id it has. With no config, none does.
+    #[test]
+    fn some_models_run_only_by_name() {
+        let held = tiers(&[("fable", "by-name")]);
+        let moved = tiers(&[
+            ("fable", "top"),
+            ("opus", "by-name"),
+            ("gpt-6-astra", "by-name"),
+            ("claude-opus-5-1", "workhorse"),
+        ]);
+        for (set, id, want) in [
+            (&tiers(&[]), "fable", None),
+            (&tiers(&[]), "claude-fable-5-2", None),
+            (&tiers(&[]), "gpt-6-astra", None),
+            (&held, "fable", Some("fable")),
+            (&held, "fable[1m]", Some("fable")),
+            (&held, "claude-fable-5-2", Some("fable")),
+            (&held, "us.anthropic.claude-fable-5-1-v1:0", Some("fable")),
+            (&held, "opus", None),
+            (&held, "", None),
+            (&moved, "fable", None),
+            (&moved, "claude-fable-5-2", None),
+            (&moved, "opus[1m]", Some("opus")),
+            (&moved, "claude-opus-5-5", Some("opus")),
+            (&moved, "claude-opus-5-1", None),
+            (&moved, "gpt-6-astra", Some("gpt-6-astra")),
+            (&moved, "gpt-6-sol", None),
+        ] {
+            assert_eq!(by_name(set, id).as_deref(), want, "{id}");
+        }
+        assert_eq!(Tier::parse("by-name"), Some(Tier::ByName));
+        assert_eq!(tier_query("by-name"), None);
+    }
+
+    /// A message names a by-name model by its word, whatever is around it.
+    #[test]
+    fn a_message_names_a_model_by_its_word() {
+        let held = tiers(&[("fable", "by-name")]);
+        let astra = tiers(&[("fable", "by-name"), ("gpt-6-astra", "by-name")]);
+        let moved = tiers(&[("fable", "top")]);
+        for (set, text, want) in [
+            (&tiers(&[]), "have Fable review it", vec![]),
+            (&held, "have Fable review it", vec!["fable"]),
+            (&held, "use claude-fable-5-2.", vec!["fable"]),
+            (&held, "fable5.2 please", vec!["fable"]),
+            (&held, "no fable", vec!["fable"]),
+            (&held, "old fables and affable people", vec![]),
+            (&held, "use astra", vec![]),
+            (&astra, "use astra, not Fable", vec!["fable", "gpt-6-astra"]),
+            (&moved, "have Fable review it", vec![]),
+        ] {
+            assert_eq!(names_said(set, text), want, "{text}");
         }
     }
 

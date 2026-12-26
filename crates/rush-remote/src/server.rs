@@ -14,7 +14,7 @@
 //! push handlers (:15, :23).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -26,7 +26,7 @@ use rush_core::adapter::{
 };
 use rush_core::event::{self, Event};
 use rush_core::wire::RawJson;
-use rush_host::{Away, Info};
+use rush_host::{Away, ClientError, Info};
 use rush_state::Time;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -687,6 +687,9 @@ impl Server {
         {
             return fail(400, "check in at most once a minute");
         }
+        if o.key.len() > KEY_MOST {
+            return fail(400, "a key is at most 200 bytes");
+        }
         if o.op != "send" && !o.pictures.is_empty() {
             return fail(400, "only a message takes images");
         }
@@ -716,21 +719,16 @@ impl Server {
         if let Some(e) = err {
             return fail(409, &e);
         }
-        let c = match rush_host::Client::dial(id) {
-            Ok(c) => c,
-            Err(e) => return fail(409, &e.to_string()),
-        };
         let images = match save_pictures(id, &o.pictures) {
             Ok(p) => p,
             Err(e) => return fail(400, &e),
         };
         let mut hop = o.to_op();
         hop.images = images;
-        if let Err(e) = c.send_op(hop) {
-            return fail(502, &e.to_string());
+        match host_took(id, &hop) {
+            Ok(()) => Response::new(202, Vec::new()),
+            Err((code, e)) => fail(code, &e),
         }
-        c.close();
-        Response::new(202, Vec::new())
     }
 
     /// Passes a request for /m/<peer>/api/… on to that peer's serve, with
@@ -1001,7 +999,7 @@ impl Server {
             return Response::new(204, Vec::new());
         }
         let p = p.clone();
-        std::thread::spawn(move || {
+        rush_core::threads::soon("push-on", move || {
             p.send(&Notice {
                 title: "rush".into(),
                 body: "Notifications are on.".into(),
@@ -1046,6 +1044,7 @@ impl Server {
                 // The info the transcript was shown with.
                 let mut shown: Option<Time> = None;
                 let mut n = 0u64;
+                let mut refused = 0;
                 loop {
                     let info = match rush_host::read_info(&id) {
                         Ok(i) => i,
@@ -1056,6 +1055,7 @@ impl Server {
                     };
                     if rows::up(&info) {
                         if let Ok(c) = rush_host::Client::dial(&id) {
+                            refused = 0;
                             let mut replay = Replay::begin(w, resume, &after, tail, slim);
                             if !info.replay_from.is_zero() {
                                 history_events(
@@ -1076,6 +1076,13 @@ impl Server {
                                 return;
                             }
                             shown = None;
+                        } else {
+                            // Starting, or never to answer again: the
+                            // client is told by the end of its stream.
+                            refused += 1;
+                            if refused >= HOST_ANSWERS.as_secs() {
+                                return;
+                            }
                         }
                     } else if shown.is_none_or(|s| s != info.updated_at) {
                         // Polls the info file each second while the host is down.
@@ -1775,6 +1782,57 @@ pub(crate) fn under(p: &Path, root: &Path) -> bool {
     p == root || p.starts_with(&root)
 }
 
+/// The longest key a send takes.
+const KEY_MOST: usize = 200;
+
+/// How long a host may take over an op before the client is told it didn't
+/// answer.
+const OP_ANSWERS: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+
+/// Has id's host do o, returning once it says it has: an op written to its
+/// socket may never be read (a host that can start no thread, one going).
+/// Else the status and why. A host from before ANSWERS_FROM says nothing:
+/// written is all there is to know.
+fn host_took(id: &str, o: &rush_host::Op) -> Result<(), (u16, String)> {
+    let answers = rush_host::read_info(id).is_ok_and(|i| i.proto >= rush_host::ANSWERS_FROM);
+    if !answers {
+        let c = rush_host::Client::dial(id).map_err(|e| (409, e.to_string()))?;
+        c.send_op(o.clone()).map_err(|e| (502, e.to_string()))?;
+        c.close();
+        return Ok(());
+    }
+    let mut tries = 3;
+    loop {
+        tries -= 1;
+        let e = match rush_host::client::answered(id, o.clone(), OP_ANSWERS) {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(s)) => ClientError::Other(s),
+            Err(e) => e,
+        };
+        // Falling asleep as it came: a send wakes it and goes again, where
+        // that can't have it done twice.
+        let again = o.op == "send"
+            && tries > 0
+            && rush_host::client::resting(&e)
+            && !(matches!(e, ClientError::Closed) && o.key.is_empty());
+        if again {
+            std::thread::sleep(Duration::from_millis(100));
+            rush_host::ensure(id, "").map_err(|e| (409, e.to_string()))?;
+            continue;
+        }
+        return Err(match e {
+            ClientError::Other(s) => (409, s),
+            ClientError::Io(e)
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                (504, "the session's host didn't answer in time".into())
+            }
+            e if o.op == "stop" && matches!(e, ClientError::Closed) => return Ok(()),
+            e => (502, e.to_string()),
+        });
+    }
+}
+
 /// A session id with a session folder behind it.
 fn valid_id(id: &str) -> bool {
     if id.is_empty() || id.contains(['/', '\\', '.']) {
@@ -1841,6 +1899,10 @@ pub struct RemoteOp {
     pub now: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub guide: bool,
+    /// send: names the message, so sending it again under the same key
+    /// after an error or no answer never has it done twice.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub index: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1881,6 +1943,7 @@ impl RemoteOp {
         o.effort = self.effort.clone();
         o.now = self.now;
         o.guide = self.guide;
+        o.key = self.key.clone();
         o.index = self.index;
         o.was = self.was.clone();
         o.to = self.to;
@@ -2362,12 +2425,19 @@ impl Replay {
     }
 }
 
+/// How long a running host may take to take a client, or to say the next
+/// line of its replay, before the stream ends: with nothing else said, a
+/// host that never will looks like a session with nothing to say.
+const HOST_ANSWERS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
 /// Passes a host's lines on as events until the host or the client goes;
-/// false is the client gone.
+/// false is the client gone, or a host that doesn't answer.
 fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay) -> bool {
     use std::sync::mpsc::RecvTimeoutError;
     let keep = Duration::from_secs(15);
     let mut last = std::time::Instant::now();
+    // When the host last said something of its replay, which its info ends.
+    let mut replaying = Some(last);
     loop {
         if ctx.done() {
             return false;
@@ -2375,7 +2445,13 @@ fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay
         // Waits a second at a time, to see the end.
         match c.lines.recv_timeout(Duration::from_secs(1)) {
             Ok(l) => {
+                if let Some(at) = &mut replaying {
+                    *at = std::time::Instant::now();
+                }
                 if let Some((t, b)) = wire_event(&l) {
+                    if t == "info" {
+                        replaying = None;
+                    }
                     // write_client ends the initial replay with its info.
                     if t == "info" && !replay.finish(w) {
                         return false;
@@ -2386,7 +2462,11 @@ fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return true,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if replaying.is_some_and(|at| at.elapsed() >= HOST_ANSWERS) {
+                    return false;
+                }
+            }
         }
         if last.elapsed() >= keep {
             last = std::time::Instant::now();

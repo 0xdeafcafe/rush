@@ -45,13 +45,21 @@ impl Offer {
     /// What it's for, a line: "Frontier intelligence. OpenAI's; top
     /// tier, vision."
     pub fn description(&self) -> String {
-        let mut d = self.pick.desc.clone();
+        let by_name = self.place.tier == Tier::ByName;
+        let mut d = if by_name {
+            format!("{}.", others::BY_NAME_NOTE)
+        } else {
+            self.pick.desc.clone()
+        };
         if !self.provider.is_empty() {
             d += &format!(" {}'s", self.provider);
             if !self.pick.model.is_empty() && self.pick.model != self.pick.name {
                 d += &format!(" {}", self.pick.model);
             }
-            d += ";";
+            d += if by_name { "." } else { ";" };
+        }
+        if by_name {
+            return d;
         }
         d += &format!(" {} tier", self.place.tier.as_str());
         for t in &self.place.traits {
@@ -98,7 +106,9 @@ pub fn placement(cfg: &Settings, p: &Pick) -> Placement {
             .map_or(0, |c| c.context);
     let local = p.r.prov == "ollama";
     let mut place = others::place(&model, context, local);
-    if let Some(t) = cfg.model_tiers.get(&model).and_then(|t| Tier::parse(t)) {
+    if others::by_name(&cfg.model_tiers, &model).is_some() {
+        place.tier = Tier::ByName;
+    } else if let Some(t) = cfg.model_tiers.get(&model).and_then(|t| Tier::parse(t)) {
         place.tier = t;
     }
     place
@@ -310,7 +320,9 @@ pub fn catalogue(offers: &[Offer]) -> String {
     let mut owned = Vec::new();
     for o in offers {
         if o.own {
-            owned.push(o.pick.name.as_str());
+            if o.place.tier != Tier::ByName {
+                owned.push(o.pick.name.as_str());
+            }
             continue;
         }
         lines.push(format!("- {}: {}", o.pick.name, o.description()));
@@ -418,14 +430,30 @@ impl SessionDelegate {
             cache: rush_state::cache_dir(),
         }
     }
+
+    /// Called from the agent's threads, which have no rush folder of
+    /// their own.
+    fn enter(&self) {
+        rush_state::set_thread_dir(Some(self.home.clone()));
+        rush_state::set_thread_cache_dir(Some(self.cache.clone()));
+    }
 }
 
 impl Delegate for SessionDelegate {
+    fn refuses(&self, model: &str) -> Option<String> {
+        self.enter();
+        let kind = crate::client::read_config(&self.parent).ok()?.kind;
+        let kind = rush_core::adapter::migrated(&kind).0;
+        // A provider riding the harness (GLM in Claude Code) runs its own
+        // models under the harness's names.
+        if self.reg.provider_of(&kind) != self.reg.harness_of(&kind).0 {
+            return None;
+        }
+        crate::byname::refusal(&self.parent, model)
+    }
+
     fn run(&self, call: DelegateCall) -> Result<String, String> {
-        // Called from the agent's threads, which have no rush folder of
-        // their own.
-        rush_state::set_thread_dir(Some(self.home.clone()));
-        rush_state::set_thread_cache_dir(Some(self.cache.clone()));
+        self.enter();
         let Some(s) = crate::subtool::SubAgents::of(self.reg.clone(), &self.parent) else {
             return Err("this session can't start agents".into());
         };

@@ -109,7 +109,7 @@ impl Runner {
         let stdin = stdin.to_string();
         // Not waited for: a program that leaves its input unread, to a
         // child of its own that keeps it open, would hold the write up.
-        std::thread::spawn(move || {
+        let _ = rush_core::threads::lasting("exec-stdin", move || {
             if let Some(mut w) = inp {
                 let _ = w.write_all(stdin.as_bytes());
             }
@@ -122,9 +122,14 @@ impl Runner {
         let pid = child.id();
         let (tx, rx) = mpsc::channel();
         let exited = tx.clone();
-        std::thread::spawn(move || {
+        let started = rush_core::threads::start("exec-wait", move || {
             let _ = exited.send(Some(child.wait()));
         });
+        if let Err(r) = started {
+            // Unwatched, it would have no limit.
+            let _ = rush_sys::proc::kill(pid as libc::pid_t, libc::SIGKILL);
+            return Err(server(r.later()));
+        }
         // Whoever asked going (the plugin's connection closing) stops it
         // too, as Go's exec.CommandContext does.
         let _reg = ctx.on_cancel(move || {
@@ -187,9 +192,10 @@ impl Runner {
 fn read(fd: OwnedFd) -> Result<(mpsc::Receiver<(String, bool)>, ReadCloser), Error> {
     let (r, closer) = rush_plugin::sys::wakeable(fd).map_err(server)?;
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    rush_core::threads::lasting("exec-read", move || {
         let _ = tx.send(capped(r));
-    });
+    })
+    .map_err(server)?;
     Ok((rx, closer))
 }
 

@@ -90,7 +90,7 @@ impl Hosts for Sessions {
             return;
         }
         let info = info.clone();
-        std::thread::spawn(move || {
+        rush_core::threads::soon("host-revive", move || {
             let _ = revive(&info);
         });
     }
@@ -254,6 +254,8 @@ pub fn host_info(i: &Info) -> HostInfo {
         },
         profile: i.profile.clone(),
         started_by: i.started_by.clone(),
+        own_pay: i.own_pay,
+        model: i.model.clone(),
         emeritus: i.emeritus.clone(),
         successor: i.successor.clone(),
         queue_stuck: ms(i.queue_stuck),

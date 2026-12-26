@@ -28,9 +28,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Claude Code's sessions as rush's own events too, to a client that says
 /// it reads them, 7 steering with a queued message (queue_send's guide),
 /// 8 exchanges, 9 guarded compaction, 10 idle host sleep, 11 away, 12
-/// keeping the prompt cache warm (the keep_warm op, Info.cache_ttl). A
-/// client sends its build's in the hello.
-pub const PROTO: i64 = 12;
+/// keeping the prompt cache warm (the keep_warm op, Info.cache_ttl), 13
+/// answering each op (the hello's answer) and a send's key. A client sends
+/// its build's in the hello.
+pub const PROTO: i64 = 13;
+
+/// The first host protocol that answers each op, where the hello asks it.
+pub const ANSWERS_FROM: i64 = 13;
 
 /// How many left paths an agent remembers.
 pub const MAX_BRANCHES: usize = 30;
@@ -129,6 +133,20 @@ pub struct Config {
     /// How many messages of yours came since it was last named.
     #[serde(rename = "titleSince", skip_serializing_if = "zero")]
     pub title_since: u32,
+    /// The models run only by name that your newest message named, as
+    /// others::by_name names them: agents may start them (byname.rs).
+    /// Rust-only.
+    #[serde(
+        rename = "askedModels",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "nullvec::deserialize"
+    )]
+    pub asked_models: Vec<String>,
+    /// When the turn that message came in began, in Unix milliseconds
+    /// (Info::turn_began): another in the same turn adds to
+    /// asked_models, one in a later turn takes its place. Rust-only.
+    #[serde(rename = "askedTurn", skip_serializing_if = "zero")]
+    pub asked_turn: i64,
     /// Files attached to the first message.
     #[serde(
         skip_serializing_if = "Vec::is_empty",
@@ -315,6 +333,7 @@ impl Config {
             // A conversation started afresh is named by its first message.
             self.name = crate::name::fresh_name(&self.cwd);
             self.name_first = true;
+            self.asked_models.clear();
         }
     }
 }
@@ -717,6 +736,11 @@ pub struct Info {
     pub home_at: Time,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub login: String,
+    /// It pays with its environment's credentials, not a saved login
+    /// (Homed::own_pay): login is "", and it never moves to another.
+    /// Rust-only.
+    #[serde(rename = "ownPay", skip_serializing_if = "zero")]
+    pub own_pay: bool,
     /// The rush binary the host started from, or moved onto since.
     #[serde(skip_serializing_if = "BinStamp::is_zero")]
     pub exe: BinStamp,
@@ -724,6 +748,10 @@ pub struct Info {
     /// (the upgrade op, upgrade.rs). Rust-only.
     #[serde(skip_serializing_if = "zero")]
     pub upgrades: bool,
+    /// The upgrade op may name the rush it moves onto, in any folder
+    /// (Op::exe). Rust-only.
+    #[serde(rename = "upgradesTo", skip_serializing_if = "zero")]
+    pub upgrades_to: bool,
     /// Where a move onto a newer rush stands: "due" once asked for, until
     /// it's between turns; "failed: why" when it couldn't be done, and the
     /// host stays on the rush it runs. Rust-only.
@@ -919,7 +947,7 @@ impl BinStamp {
 
     /// The stamp of the rush that's running: a host's exe.
     pub fn exe() -> BinStamp {
-        std::env::current_exe()
+        rush_sys::selfexe::exe()
             .map(|p| BinStamp::of(&p))
             .unwrap_or_default()
     }

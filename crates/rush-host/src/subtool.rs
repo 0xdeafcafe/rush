@@ -334,6 +334,10 @@ impl SubAgents {
         let Some((p, model)) = find(&self.reg, ps, name, model) else {
             return Err(no_agent(&self.reg, name, model, ps));
         };
+        let runs = if model.is_empty() { &p.model } else { &model };
+        if let Some(why) = crate::byname::refusal(&self.parent, runs) {
+            return Err(why);
+        }
         let st = rush_state::Store::load().config;
         if !model.is_empty()
             && !p.r.cell.is_empty()
@@ -1066,6 +1070,68 @@ mod tests {
                 && cfg.system_prompt == WORK_PROMPT,
             "config {cfg:?}"
         );
+    }
+
+    /// spawn_agent, start_agent and run_agent (which spawns) refuse a model
+    /// that runs only by name, however the call names it, until the user
+    /// has asked for it.
+    #[test]
+    fn a_model_run_by_name_is_chosen_once_asked_for() {
+        let home = Home::new();
+        let sa = SubAgents {
+            reg: Registry::new(),
+            parent: "caller01".into(),
+            kind: "echo".into(),
+            headless: false,
+        };
+        let said = |asked: &str| {
+            std::fs::create_dir_all(dir("caller01")).unwrap();
+            std::fs::write(
+                dir("caller01").join("config.json"),
+                format!(r#"{{"id":"caller01","askedModels":[{asked}]}}"#),
+            )
+            .unwrap();
+        };
+        let ps = crate::agents::picks_of(&[crate::agents::Runner {
+            k: "claude".into(),
+            prov: "claude".into(),
+            models: ["opus", "fable"]
+                .map(|id| rush_core::adapter::Choice {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ready: true,
+            ..Default::default()
+        }]);
+        let held = [
+            ("fable", ""),
+            ("claude", "fable"),
+            ("claude", "claude-fable-5-1"),
+        ];
+        // With no config, any may be chosen.
+        said("");
+        for (name, model) in held {
+            assert!(sa.choose(&ps, name, model).is_ok(), "{name} {model}");
+        }
+        std::fs::write(
+            home.path().join("config.json"),
+            r#"{"modelTiers":{"fable":"by-name"}}"#,
+        )
+        .unwrap();
+        for (name, model) in held {
+            said("");
+            let err = sa.choose(&ps, name, model).unwrap_err();
+            assert!(
+                err.contains("only when the user asks for it by name"),
+                "{err}"
+            );
+            said(r#""fable""#);
+            assert!(sa.choose(&ps, name, model).is_ok(), "{name} {model}");
+        }
+        said("");
+        assert!(sa.choose(&ps, "opus", "").is_ok());
+        assert!(sa.choose(&ps, "claude", "").is_ok(), "its own default");
     }
 
     /// What a spawned agent asks to be allowed is the user's to answer:

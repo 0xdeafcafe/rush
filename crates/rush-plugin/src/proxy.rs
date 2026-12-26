@@ -208,12 +208,15 @@ fn handle(c: TcpStream, inner: &Inner) {
     }
     let Ok(up_w) = up.try_clone() else { return };
     let Ok(c_w) = c.try_clone() else { return };
-    let to_up = std::thread::spawn(move || {
+    let to_up = rush_sys::threads::spawn("proxy-up", 0, move || {
         // Anything the client sent after its request is already buffered.
         let mut up_w = up_w;
         let _ = io::copy(&mut br, &mut up_w);
         let _ = up_w.shutdown(Shutdown::Write);
     });
+    let Ok(to_up) = to_up else {
+        return; // closed: the client connects again
+    };
     let mut up_r = up;
     let mut c_w = c_w;
     let _ = io::copy(&mut up_r, &mut c_w);

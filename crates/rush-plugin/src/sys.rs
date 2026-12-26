@@ -183,9 +183,14 @@ pub(crate) fn output_within(mut cmd: Command, limit: Duration) -> Option<Output>
     drop(cmd);
     let pid = child.id() as libc::pid_t;
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    let started = rush_sys::threads::start("cmd-wait", move || {
         let _ = tx.send(child.wait_with_output());
     });
+    if let Err(r) = started {
+        kill(pid); // unwatched, it would have no limit
+        r.later();
+        return None;
+    }
     match rx.recv_timeout(limit) {
         Ok(out) => out.ok(),
         Err(_) => {
@@ -220,15 +225,27 @@ pub(crate) fn combined_within(
     drop(cmd); // its copies of the write end, so the read sees the end
     let mut child = spawned?;
     let pid = child.id() as libc::pid_t;
-    let reader = std::thread::spawn(move || {
+    let reader = rush_sys::threads::spawn("cmd-read", 0, move || {
         let mut out = Vec::new();
         let _ = std::fs::File::from(r).read_to_end(&mut out);
         out
     });
+    let reader = match reader {
+        Ok(r) => r,
+        Err(e) => {
+            kill(pid);
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    let started = rush_sys::threads::start("cmd-wait", move || {
         let _ = tx.send(child.wait());
     });
+    if let Err(r) = started {
+        kill(pid); // unwatched, it would have no limit
+        return Err(r.later());
+    }
     let status = match rx.recv_timeout(limit) {
         Ok(st) => st?,
         Err(_) => {

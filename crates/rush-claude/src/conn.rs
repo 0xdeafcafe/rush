@@ -21,6 +21,7 @@ use rush_core::adapter::{
 };
 use rush_core::agent::PreviewLine;
 use rush_core::event::{self, Event};
+use rush_core::threads;
 use rush_core::time::{Ms, format_rfc3339, now};
 use rush_core::usage;
 use rush_core::wire::RawJson;
@@ -32,6 +33,7 @@ use crate::adapter::{Claude, account};
 use crate::headless::{self, ControlReply, Event as HEvent, Image, PermissionRequest, Session};
 use crate::heard::heard_in;
 use crate::neutral::Neutral;
+use crate::submod::{self, Refresher};
 
 /// Turns on Claude Code's own watchdog for a model stream that goes
 /// silent.
@@ -116,6 +118,15 @@ pub(crate) fn moved_off(root: bool, now: &Account, acct: &Account) -> bool {
     root && now.config_dir != acct.config_dir
 }
 
+/// The login a session on acct spends: who acct is signed in as, unless
+/// it pays with its environment's credentials.
+fn login_of(acct: &Account, own_pay: bool) -> String {
+    if own_pay {
+        return String::new();
+    }
+    crate::login::signed_in_as(acct)
+}
+
 impl Driver for Claude {
     /// Runs claude -p for rush to draw.
     fn start(&self, mut o: StartOptions, sink: Arc<dyn Sink>) -> adapter::Result<Box<dyn Conn>> {
@@ -197,6 +208,18 @@ impl Driver for Claude {
             o.resume = true;
             carried = o.session_id.clone();
         }
+        // A first turn cut short (its host killed) left a transcript, and
+        // Claude Code takes the id of one there only to resume it.
+        // It names its folder for the one it runs in with links followed.
+        let real = std::fs::canonicalize(&o.dir).unwrap_or_default();
+        if !o.resume
+            && !o.session_id.is_empty()
+            && [&*o.dir, &*real.to_string_lossy()]
+                .iter()
+                .any(|d| acct.transcript_path(d, &o.session_id).exists())
+        {
+            o.resume = true;
+        }
         if o.resume {
             ho.resume = o.session_id.clone();
         } else {
@@ -244,6 +267,7 @@ impl Driver for Claude {
         if o.subagents > 0 && unset(SUBAGENT_CAP_ENV) {
             ho.env.push(format!("{SUBAGENT_CAP_ENV}={}", o.subagents));
         }
+        let refresher = Arc::new(module(&o, &mut ho));
         ho.env.extend(subagent_cache_env(&o.subagent_cache));
         ho.env.extend(subagent_model_env(&o.subagent_model));
         // Checkpoints, as Claude Code keeps them in a terminal, so a rewind
@@ -253,7 +277,9 @@ impl Driver for Claude {
         ho.env.extend(o.env.iter().cloned());
         let names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
         let taps = set_tap(&o, &tools, &mut ho);
-        let login = crate::login::signed_in_as(&acct);
+        set_sift(&refresher, &mut ho);
+        let own_pay = crate::ownpay::own_pay(&ho.env, &acct, &o.dir);
+        let login = login_of(&acct, own_pay);
         let (s, reader) = headless::start(&ho)?;
         // Every process needs rush's tools registered before its first
         // message.
@@ -277,11 +303,13 @@ impl Driver for Claude {
             tools,
             init_id,
             native,
+            refresher,
             carried: Mutex::new(carried),
             acct,
             root,
             run_as: self.config_source(),
             login,
+            own_pay,
             taps,
             dir: o.dir.clone(),
             sid: Mutex::new(o.session_id.clone()),
@@ -293,6 +321,36 @@ impl Driver for Claude {
         });
         Ok(serve(inner, s, reader))
     }
+}
+
+/// Puts rush's module for refreshing subagents' caches into ho, when o
+/// keeps them (submod.rs). A folder it can't be written to is only said:
+/// the session goes without.
+fn module(o: &StartOptions, ho: &mut headless::Options) -> Refresher {
+    if !o.subagent_keep || o.temp_dir.is_empty() {
+        return Refresher::default();
+    }
+    let root = match submod::install(&rush_state::dir()) {
+        Ok(p) => p,
+        Err(e) => {
+            let mut f = rush_events::Fields::new();
+            f.insert("err".into(), e.to_string().into());
+            rush_events::log("claude-module-unwritten", f);
+            return Refresher::default();
+        }
+    };
+    // In the session's own scratch folder, which goes with it.
+    let asks = Path::new(&o.temp_dir).join(".rush-subagents.json");
+    ho.flags
+        .extend(["--plugin-dir".into(), root.display().to_string()]);
+    ho.env.push(format!("{}={}", submod::ENV, asks.display()));
+    Refresher::new(asks)
+}
+
+/// Has r read every line first: a refresh's go no further.
+fn set_sift(r: &Arc<Refresher>, ho: &mut headless::Options) {
+    let r = r.clone();
+    ho.sift = Some(Arc::new(move |l: &[u8]| r.take(l)));
 }
 
 /// Points o's tap at ho's, but for rush's own tools' traffic, and has ho
@@ -326,6 +384,7 @@ fn serve(inner: Arc<Inner>, s: Arc<Session>, reader: headless::Reader) -> Box<dy
                 end.ended.store(true, Ordering::SeqCst);
                 // Whoever waits on an answer hears the session has ended.
                 lock(&end.waits).clear();
+                end.refresher.end();
                 end.sink.ended(e.map(|e| Box::new(e) as adapter::Error));
             },
         );
@@ -340,12 +399,14 @@ fn serve(inner: Arc<Inner>, s: Arc<Session>, reader: headless::Reader) -> Box<dy
 struct Passed {
     sid: String,
     login: String,
+    own_pay: Option<bool>,
     root: bool,
     acct_name: String,
     acct_dir: String,
     init_id: String,
     seq: i64,
     guard_pid: i32,
+    keep: submod::Kept,
 }
 
 impl Adopter for Claude {
@@ -378,6 +439,10 @@ impl Adopter for Claude {
             seq: p.seq,
         };
         let acct = Account::at(&p.acct_name, &p.acct_dir);
+        // Read again where the build before didn't say.
+        let own_pay = p
+            .own_pay
+            .unwrap_or_else(|| crate::ownpay::own_pay(&o.env, &acct, &o.dir));
         let tools = o.tools.clone();
         let mut ho = headless::Options {
             account: acct.clone(),
@@ -385,6 +450,8 @@ impl Adopter for Claude {
             ..headless::Options::default()
         };
         let taps = set_tap(&o, &tools, &mut ho);
+        let refresher = Arc::new(Refresher::taken(p.keep));
+        set_sift(&refresher, &mut ho);
         let (s, reader) = headless::adopt(&ho, k)?;
         let inner = Arc::new(Inner {
             s: s.clone(),
@@ -392,11 +459,13 @@ impl Adopter for Claude {
             tools,
             init_id: p.init_id,
             native: crate::others::Native::of(&o.others, o.delegate.clone()).map(Arc::new),
+            refresher,
             carried: Mutex::new(String::new()),
             acct,
             root: p.root,
             run_as: self.config_source(),
-            login: p.login,
+            login: if own_pay { String::new() } else { p.login },
+            own_pay,
             taps,
             dir: o.dir.clone(),
             sid: Mutex::new(if p.sid.is_empty() {
@@ -452,12 +521,14 @@ impl adapter::Upgrader for ClaudeConn {
         let p = Passed {
             sid: lock(&c.sid).clone(),
             login: c.login.clone(),
+            own_pay: Some(c.own_pay),
             root: c.root,
             acct_name: c.acct.name.clone(),
             acct_dir: c.acct.config_dir.to_string_lossy().into_owned(),
             init_id: c.init_id.clone(),
             seq: k.seq,
             guard_pid,
+            keep: c.refresher.kept(),
         };
         Ok(adapter::Upgrade {
             pid: k.pid,
@@ -480,10 +551,19 @@ impl Orphans for Claude {
 }
 
 /// Output a caller that has the lines passes on without reading: streamed
-/// deltas and tool results (user messages). They are most of what Claude
-/// Code writes, and the biggest lines.
+/// deltas and the main conversation's tool results (user messages). They
+/// are most of what Claude Code writes, and the biggest lines. A
+/// subagent's results are read: they say which calls it still waits on,
+/// which the host follows to keep its cache.
 fn relay_only(l: &[u8]) -> bool {
-    l.starts_with(br#"{"type":"stream_event""#) || l.starts_with(br#"{"type":"user""#)
+    l.starts_with(br#"{"type":"stream_event""#)
+        || (l.starts_with(br#"{"type":"user""#) && !of_subagent(l))
+}
+
+/// Whether a message's line names the call of the subagent it's from. A
+/// string's quotes are escaped, so no text of a result reads as this key.
+fn of_subagent(l: &[u8]) -> bool {
+    memchr::memmem::find(l, br#""parent_tool_use_id":""#).is_some()
 }
 
 /// The server a tool of Claude Code's name is one of rush's, and the
@@ -576,6 +656,8 @@ struct Inner {
     /// The other models it has as subagent types, and the calls for them
     /// rush answers (others.rs).
     native: Option<Arc<crate::others::Native>>,
+    /// Refreshes of its subagents' caches (submod.rs).
+    refresher: Arc<Refresher>,
     /// Imported history, acknowledged by initialize.
     carried: Mutex<String>,
     acct: Account,
@@ -585,8 +667,10 @@ struct Inner {
     /// Where to read which login new sessions run as now.
     run_as: crate::adapter::ConfigFn,
     /// The account it started signed in as: its plan usage readings are
-    /// that login's.
+    /// that login's. "" when it pays with its environment's credentials.
     login: String,
+    /// It pays with its environment's credentials (ownpay.rs).
+    own_pay: bool,
     /// Its lines reach StartOptions.tap.
     taps: bool,
     /// The folder it started in.
@@ -645,7 +729,7 @@ impl Inner {
                     // on.
                     let s = self.s.clone();
                     let (id, msg) = (e.id.clone(), e.message.clone());
-                    std::thread::spawn(move || {
+                    threads::soon("claude-tool", move || {
                         let null = RawJson::new("null").expect("null is JSON");
                         let reply = h(&msg.unwrap_or(null).0);
                         let _ = s.reply_mcp(&id, &reply);
@@ -705,7 +789,7 @@ impl Inner {
         };
         if e.callback == crate::others::POST {
             let (s, id) = (self.s.clone(), e.id.clone());
-            std::thread::spawn(move || {
+            threads::soon("claude-hook", move || {
                 let out = n.post(&input);
                 let _ = s.reply_hook(&id, out);
             });
@@ -733,7 +817,7 @@ impl Inner {
         // Off the reading thread. Recorded only while the folder is still
         // signed in as it started: after a switch, the reading may be the
         // new login's.
-        std::thread::spawn(move || {
+        threads::soon("claude-usage", move || {
             let login = u.account_id.clone();
             let _ = crate::accounts::record_live_usage(&acct, &login, u);
         });
@@ -991,9 +1075,8 @@ fn bumped(body: Option<&str>) -> adapter::Result<()> {
 /// call is one once it has run 2 seconds), and answers whether it moved
 /// it. The call carries on and tells the subagent when it ends; the
 /// subagent's turn goes on at once, so its next request reads its cache
-/// while it's warm. Claude Code 2.1.316 has no request that reads a
-/// subagent's cache outside its turn: side_question reads only the main
-/// conversation's.
+/// while it's warm. A call that can't be moved, or none, needs the module
+/// rush gives it: submod.rs.
 impl SubagentKeeper for ClaudeConn {
     fn move_call(&self, call_id: &str) -> adapter::Result<bool> {
         if call_id.is_empty() {
@@ -1003,7 +1086,32 @@ impl SubagentKeeper for ClaudeConn {
         let r = self.0.wait_on(|| self.0.s.ask(&req.to_string()))?;
         Ok(moved(r.body.as_ref().map(|b| b.get())))
     }
+
+    fn refresher(&self) -> std::result::Result<(), String> {
+        self.0.refresher.can()
+    }
+
+    fn refresh(&self, task: &str, before: Ms) -> adapter::Result<adapter::Refreshed> {
+        let c = self.0.clone();
+        let r = c.refresher.refresh(task, before);
+        threads::soon("claude-tidy", move || {
+            // Claude Code writes the last of a fork's transcript as it ends.
+            std::thread::sleep(TIDY_AFTER);
+            let sid = lock(&c.sid).clone();
+            if !sid.is_empty() {
+                let path = c.acct.find_transcript(&c.dir, &sid);
+                submod::tidy(
+                    &crate::transcript::subagents_dir(Path::new(&path)),
+                    &c.refresher.busy(),
+                );
+            }
+        });
+        r.map_err(err)
+    }
 }
+
+/// How long after a refresh its transcript is cut down.
+const TIDY_AFTER: Duration = Duration::from_secs(3);
 
 /// Whether a background_tasks reply says the call was found and moved.
 fn moved(body: Option<&str>) -> bool {
@@ -1045,8 +1153,10 @@ impl Homed for ClaudeConn {
     /// Whether ~/.claude's new sessions run as another login now
     /// (conn.go:365-367).
     fn moved(&self) -> bool {
-        // Only a session on ~/.claude reads who the login in use is.
+        // Only a session on ~/.claude reads who the login in use is, and
+        // it's nothing to one that doesn't pay with it.
         self.0.root
+            && !self.0.own_pay
             && moved_off(
                 true,
                 &crate::adapter::run_as_in(&(self.0.run_as)()),
@@ -1055,6 +1165,9 @@ impl Homed for ClaudeConn {
     }
     fn login(&self) -> String {
         self.0.login.clone()
+    }
+    fn own_pay(&self) -> bool {
+        self.0.own_pay
     }
 }
 

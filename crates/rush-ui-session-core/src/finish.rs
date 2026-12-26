@@ -35,29 +35,29 @@ pub use crate::clanker::{FX_EVERY, Fx, Reaction, fx_tick, react};
 pub fn limit_handled(m: &Model, a: &Agent) -> bool {
     use crate::accounts as state;
     use rush_state::profiles::{LIMIT_HANDOFF, LIMIT_WAIT};
-    use rush_ui_accounts::{autoswitch, keys, rows};
+    use rush_ui_accounts::autoswitch::{self, AfterLimit};
+    use rush_ui_accounts::rows;
     let rate = a
         .spend
         .halt
         .as_ref()
         .is_some_and(|h| h.kind == "rate_limit");
-    if !a.rush || !a.job.detail.starts_with("usage limit") && !rate {
+    if !a.rush || a.own_pay || !a.job.detail.starts_with("usage limit") && !rate {
         return false;
     }
     let p = state::cfg(m).profile_for(&a.job.cwd, &a.profile);
     if p.limit() == LIMIT_WAIT {
         return false;
     }
-    let logins = &state::peek(m).logins;
-    if a.kind.as_str() == rush_state::LOGINS_KIND && logins.len() > 1 {
-        let now = m.clock.unwrap_or_else(rush_core::time::now);
-        if autoswitch::next_login(logins, true, now).is_some() || keys::has_room(m) {
-            return true;
-        }
+    let logins = a.kind.as_str() == rush_state::LOGINS_KIND && state::peek(m).logins.len() > 1;
+    let model = a.limited.as_ref().map_or("", |l| l.model.as_str());
+    if logins && autoswitch::after_limit(m, model) != AfterLimit::Stay {
+        return true;
     }
     let room = rows::room(m);
     if p.pick_for(a.kind.as_str(), &room).1 {
-        return true;
+        // A login with room, but not for its model: it waits.
+        return !logins;
     }
     p.next(a.kind.as_str(), &room).is_some() && p.limit() == LIMIT_HANDOFF
 }

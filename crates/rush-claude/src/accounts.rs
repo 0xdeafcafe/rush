@@ -13,7 +13,7 @@ use rush_core::adapter::{
 };
 use rush_core::time::{Ms, now};
 use rush_core::usage::{self as rusage, Quota, Reading};
-use rush_state::vault::{FoundLogin, Restored};
+use rush_state::vault::{FoundLogin, LimitHit, Restored};
 use rush_state::{Config, Login};
 use serde::Deserialize;
 use serde_json::json;
@@ -413,6 +413,12 @@ impl rush_state::vault::LoginKeeper for Claude {
     }
     fn using_login(&self, cfg: &Config) -> String {
         Claude::using_login(self, cfg)
+    }
+    fn login_in_use(&self, cfg: &Config) -> String {
+        signed_in_as(&home::run_account(cfg))
+    }
+    fn ran_out(&self, path: &str, id: &str, hit: &LimitHit) {
+        let _ = usage::record_out(Path::new(path), id, hit);
     }
     fn use_login(&self, cfg: &Config, l: &Login) -> std::io::Result<()> {
         Claude::use_login(self, cfg, l)

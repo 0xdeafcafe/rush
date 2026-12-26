@@ -144,12 +144,14 @@ pub struct PermissionDenied {
 }
 
 /// What set a compaction off (manual or auto) and the context before and
-/// after.
+/// after, when Claude Code counted it. What it counts after is the messages
+/// it kept: the system prompt and the tools come on top with the next
+/// request.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compact {
     pub trigger: String,
     pub pre_tokens: i64,
-    pub post_tokens: i64,
+    pub post_tokens: Option<i64>,
 }
 
 /// How a turn ended (Go's Result).
@@ -224,6 +226,10 @@ pub struct TaskStarted {
     pub workflow: String,
     #[serde(rename = "is_backgrounded", deserialize_with = "nd")]
     pub backgrounded: bool,
+    /// The task of the subagent it runs for: empty for the main
+    /// conversation's.
+    #[serde(deserialize_with = "nd")]
+    pub parent_task_id: String,
 }
 
 /// What changed about a task: status when it ends (completed, failed,
@@ -360,6 +366,8 @@ struct Envelope<'a> {
     subtype: Str<'a>,
     #[serde(borrow)]
     parent_tool_use_id: Str<'a>,
+    #[serde(borrow)]
+    agent_id: Str<'a>,
     #[serde(borrow)]
     request_id: Str<'a>,
     #[serde(borrow)]
@@ -529,12 +537,13 @@ fn decode_system(subtype: &str, line: &str, other: Other) -> Result<Event, Decod
                 trigger: String,
                 #[serde(deserialize_with = "nd")]
                 pre_tokens: i64,
+                post_tokens: Option<i64>,
             }
             let r: R = serde_json::from_str(line).unwrap_or_default();
             Event::Compact(Compact {
                 trigger: r.compact_metadata.trigger,
                 pre_tokens: r.compact_metadata.pre_tokens,
-                post_tokens: 0,
+                post_tokens: r.compact_metadata.post_tokens.filter(|&n| n > 0),
             })
         }
         "permission_denied" => {
@@ -695,6 +704,7 @@ fn decode_envelope_message(e: &Envelope) -> Result<Event, DecodeError> {
     decode_message_parts(&e.typ, e.message, e.tool_use_result)
         .map(|mut m| {
             m.parent_tool_use_id = e.parent_tool_use_id.to_string();
+            m.agent_id = e.agent_id.to_string();
             Event::Message(m)
         })
         .ok_or_else(|| DecodeError("not a message".into()))

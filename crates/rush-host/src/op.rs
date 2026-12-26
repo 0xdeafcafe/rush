@@ -44,6 +44,15 @@ pub struct Op {
     /// send: into the turn under way, not stopping it.
     #[serde(skip_serializing_if = "zero")]
     pub guide: bool,
+    /// upgrade: the rush to move onto, by path; "" for the one in the
+    /// host's own folder.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub exe: String,
+    /// send: a name of the client's own for this message. Sent again under
+    /// it, a message the session has is answered as taken and not done
+    /// twice (server/taken.rs).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
     #[serde(
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "rush_core::wire::nullvec::deserialize"
@@ -65,6 +74,10 @@ pub struct Op {
     /// hello: the client's protocol.
     #[serde(skip_serializing_if = "zero")]
     pub proto: i64,
+    /// hello: each op after it is answered with a reply line once it's
+    /// done, and nothing else is sent (protocol 13).
+    #[serde(skip_serializing_if = "zero")]
+    pub answer: bool,
     /// without: what the session goes without.
     #[serde(
         skip_serializing_if = "Vec::is_empty",

@@ -156,7 +156,8 @@ impl Watch {
         w.watch(&[dir(id)]);
         let stop = rush_sys::fswait::Stop::new().ok().map(Arc::new);
         if let Some(s) = stop.clone() {
-            std::thread::spawn(move || {
+            // Refused a thread, the wait still ends as the folder changes.
+            let _ = rush_core::threads::spawn("host-gone", 0, move || {
                 crate::sys::wait_exit(pid, most);
                 s.close();
             });

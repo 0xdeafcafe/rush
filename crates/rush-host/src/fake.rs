@@ -280,7 +280,12 @@ pub fn registry() -> Registry {
 /// Starts cfg's host on a thread of this process, on reg's agents, as
 /// [`crate::spawn`] starts `rush host run`: its config written, returning
 /// once it takes connections. The thread keeps this thread's rush folder.
-pub fn spawn(reg: Registry, mut cfg: Config) -> Result<Config> {
+pub fn spawn(reg: Registry, cfg: Config) -> Result<Config> {
+    spawn_with(reg, Hooks::quiet(), cfg)
+}
+
+/// spawn, with hooks.
+pub fn spawn_with(reg: Registry, hooks: Hooks, mut cfg: Config) -> Result<Config> {
     cfg.fill_ids();
     let d = dir(&cfg.id);
     std::fs::create_dir_all(&d)?;
@@ -296,7 +301,7 @@ pub fn spawn(reg: Registry, mut cfg: Config) -> Result<Config> {
         .spawn(move || {
             rush_state::set_thread_dir(Some(home));
             rush_state::set_thread_cache_dir(Some(cache));
-            let _ = ended_tx.send(run_with(reg, Hooks::quiet(), &id));
+            let _ = ended_tx.send(run_with(reg, hooks, &id));
         })?;
     // Up once its socket answers: its folder changes then.
     let w = rush_sys::fswait::Watcher::new();

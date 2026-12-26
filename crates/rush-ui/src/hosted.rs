@@ -185,6 +185,8 @@ pub(crate) fn snap(m: &mut Model) {
     if !h.list {
         m.agents = mine.into_iter().collect();
     }
+    // A row and its root are found by the same index.
+    m.roots = m.agents.iter().map(|a| a.root.clone()).collect();
     *m.kept::<Hosted>() = h;
 }
 

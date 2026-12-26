@@ -13,7 +13,7 @@ mod run;
 mod view;
 
 pub use act::{Comment, sel};
-pub use branches::{BRANCH_EVERY, ByBranch, Status, parse_branches};
+pub use branches::{BRANCH_EVERY, ByBranch, QUIET_EVERY, Status, parse_branches};
 pub use links::{GhLink, Job, Run, github_link, parse_run, parse_run_url, run_url};
 pub use run::{Error, MergeError, RunError, Runner, SystemGh, gh_err, merge_err};
 pub use view::{Issue, issue_url, parse_issue_url, parse_one, parse_url, pr_url};
@@ -164,6 +164,15 @@ impl Drop for GatePass<'_> {
     }
 }
 
+/// Named is a repository as GitHub has it now, asked once.
+#[derive(Debug, Clone)]
+struct Named {
+    /// "" when GitHub can't say
+    name: String,
+    /// whether you can push to it; true when GitHub can't say
+    push: bool,
+}
+
 type OnChange = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub(crate) struct Inner {
@@ -176,7 +185,7 @@ pub(crate) struct Inner {
     /// GitHub (its folder when GitHub can't say), shared by everything in
     /// this process that shows it: a repository's every worktree asks once.
     lists: Mutex<HashMap<String, Repo>>,
-    names: Mutex<HashMap<String, String>>,
+    names: Mutex<HashMap<String, Named>>,
     me: Mutex<String>,
     changed: Mutex<Option<OnChange>>,
 }
@@ -330,10 +339,15 @@ impl Gh {
         parse(&out)
     }
 
-    /// repo_name is the name GitHub has for root's repository now, asked
-    /// once: a remote still on a renamed repository's old name reaches it,
-    /// but a search by that name finds nothing. "" when GitHub can't say.
+    /// repo_name is the name GitHub has for root's repository now: a remote
+    /// still on a renamed repository's old name reaches it, but a search by
+    /// that name finds nothing. "" when GitHub can't say.
     fn repo_name(&self, root: &str) -> String {
+        self.named(root).name
+    }
+
+    /// named is root's repository as GitHub has it now, asked once.
+    fn named(&self, root: &str) -> Named {
         if let Some(n) = lock(&self.inner.names).get(root) {
             return n.clone();
         }
@@ -343,16 +357,25 @@ impl Gh {
                 "repo",
                 "view",
                 "--json",
-                "nameWithOwner",
+                "nameWithOwner,viewerPermission",
                 "--jq",
-                ".nameWithOwner",
+                ".nameWithOwner + \" \" + .viewerPermission",
             ],
         ) else {
-            return String::new(); // asked again next time: GitHub may answer then
+            // Asked again next time: GitHub may answer then.
+            return Named {
+                name: String::new(),
+                push: true,
+            };
         };
-        let name = String::from_utf8_lossy(&out).trim().to_string();
-        lock(&self.inner.names).insert(root.to_string(), name.clone());
-        name
+        let out = String::from_utf8_lossy(&out);
+        let mut words = out.split_whitespace();
+        let n = Named {
+            name: words.next().unwrap_or_default().to_string(),
+            push: !matches!(words.next(), Some("READ" | "TRIAGE" | "NONE")),
+        };
+        lock(&self.inner.names).insert(root.to_string(), n.clone());
+        n
     }
 
     /// forget drops every repository's answer, so the next read asks

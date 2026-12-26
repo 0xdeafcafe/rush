@@ -127,6 +127,10 @@ pub struct HostInfo {
     pub profile: String,
     /// The plugin that started it, if one did.
     pub started_by: String,
+    /// It pays with its environment's credentials (host.Info's ownPay).
+    pub own_pay: bool,
+    /// The model it runs, as its agent last said.
+    pub model: String,
     /// When what was sent it was found still waiting behind a turn that
     /// can't take it (host.Info.QueueStuck); 0 when it isn't.
     pub queue_stuck: Ms,

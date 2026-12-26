@@ -887,8 +887,10 @@ impl Host {
     pub(super) fn follow_edits(&self, st: &mut State, m: &event::Message) {
         // A subagent's calls never move the session it works for
         // (left::dirs_worked).
+        let mut more = false;
         for d in crate::left::dirs_worked(m, &st.cfg.cwd, &st.start_cwd) {
             if !crate::tmp::is_temp(&d) {
+                more = true;
                 st.w.edited.push(d);
                 let n = st.w.edited.len();
                 if n > crate::left::EDITS_TO_MOVE {
@@ -896,7 +898,8 @@ impl Host {
                 }
             }
         }
-        if st.w.edited.len() < crate::left::EDITS_TO_MOVE {
+        // Looked at again only as it edits, not at each message.
+        if !more || st.w.edited.len() < crate::left::EDITS_TO_MOVE {
             return;
         }
         let (dirs, was) = (st.w.edited.clone(), st.cfg.cwd.clone());
@@ -1159,7 +1162,8 @@ impl Host {
     /// wait on the very turn it asks about (longtask.go:103).
     pub(super) fn check_in(&self, note: &str) -> (bool, Result<(), String>) {
         let cut = {
-            let st = self.lock();
+            let mut st = self.lock();
+            st.not_yours = note.to_string();
             self.cuts_in(&st) && !crate::inbox::takes_mid_turn(&self.reg, &st.cfg.kind)
         };
         if cut {

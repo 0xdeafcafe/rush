@@ -694,14 +694,21 @@ pub mod testing {
         } else {
             "echo 'Error: no bottle' >&2\n"
         };
+        // Copied into place by another process: a test starting a program while
+        // this one had brew open to write would keep it from running.
+        let text = bin.join("brew.txt");
         std::fs::write(
-            &brew,
+            &text,
             format!(
                 "#!/bin/sh\necho \"$* noauto=$HOMEBREW_NO_AUTO_UPDATE\" >> '{}'\n[ \"$1\" = update ] && exit 0\necho '==> Upgrading 0xdeafcafe/tap/rush'\n{put}{fail}exit {code}\n",
                 prefix.join("ran").display()
             ),
         )
         .unwrap();
+        let cp = std::process::Command::new("cp")
+            .args([&text, &brew])
+            .status();
+        assert!(cp.unwrap().success());
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o755)).unwrap();
     }

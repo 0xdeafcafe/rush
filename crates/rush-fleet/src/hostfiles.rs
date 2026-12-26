@@ -316,6 +316,9 @@ struct WireInfo {
     profile: String,
     #[serde(rename = "startedBy")]
     started_by: String,
+    #[serde(rename = "ownPay")]
+    own_pay: bool,
+    model: String,
     #[serde(rename = "queueStuck")]
     queue_stuck: Option<String>,
     meta: Option<HashMap<String, String>>,
@@ -423,6 +426,8 @@ pub(crate) fn read_info(dir: &Path) -> Option<HostInfo> {
         },
         profile: w.profile,
         started_by: w.started_by,
+        own_pay: w.own_pay,
+        model: w.model,
         queue_stuck: time(&w.queue_stuck),
         meta: w.meta.unwrap_or_default(),
         background: w

@@ -54,9 +54,14 @@ pub fn summarize(
     if let Some(mut stdin) = child.stdin.take() {
         // Written from its own thread: a long text fills the pipe before
         // claude has read it, while claude waits to be read itself.
-        std::thread::spawn(move || {
+        let written = rush_core::threads::spawn("summary-text", 0, move || {
             let _ = stdin.write_all(input.as_bytes());
         });
+        if let Err(e) = written {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e.to_string());
+        }
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     read_answer(

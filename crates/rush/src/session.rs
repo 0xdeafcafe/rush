@@ -657,14 +657,13 @@ fn rehost_said(id: &str, r: &rush_host::upgrade::Rehost) -> Result<String, Strin
         r.asked.join(" ")
     );
     out.push_str(&match (r.now, n) {
-        (1, 1) => "it moves now · its agent keeps running\n".to_string(),
+        (1, 1) => "it moved · its agent keeps running\n".to_string(),
         (0, 1) => "it moves once it's between turns · its agent keeps running\n".to_string(),
-        (k, n) if k == n => "they move now · their agents keep running\n".to_string(),
+        (k, n) if k == n => "they moved · their agents keep running\n".to_string(),
         (0, _) => "each moves once it's between turns · their agents keep running\n".to_string(),
-        (k, _) => format!(
-            "{k} {} now, the rest once they're between turns · their agents keep running\n",
-            if k == 1 { "moves" } else { "move" }
-        ),
+        (k, _) => {
+            format!("{k} moved, the rest once they're between turns · their agents keep running\n")
+        }
     });
     for (i, why) in &r.left {
         out.push_str(&format!("{i} stays: {why}\n"));
@@ -1229,7 +1228,7 @@ mod tests {
                     left: vec![],
                 },
                 Ok(
-                    "asked 1 host to move onto the installed rush: p\nit moves now · its agent keeps running\n",
+                    "asked 1 host to move onto the installed rush: p\nit moved · its agent keeps running\n",
                 ),
             ),
             (
@@ -1239,7 +1238,7 @@ mod tests {
                     left: vec![why("c", "it's asleep")],
                 },
                 Ok(
-                    "asked 3 hosts to move onto the installed rush: p a b\n1 moves now, the rest once they're between turns · their agents keep running\nc stays: it's asleep\n",
+                    "asked 3 hosts to move onto the installed rush: p a b\n1 moved, the rest once they're between turns · their agents keep running\nc stays: it's asleep\n",
                 ),
             ),
             (

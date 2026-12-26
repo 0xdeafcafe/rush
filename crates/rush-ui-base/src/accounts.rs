@@ -109,10 +109,18 @@ pub struct LoginOps {
 /// What runs once a switch is done.
 pub type AfterSwitch = Box<dyn FnOnce(&mut Model) -> Out + Send>;
 
-/// Whether a rush session on the login folder named root was stopped by a
-/// usage limit, under a profile that moves on from it; set by the screens
-/// that host sessions.
-pub type LimitStopped = fn(&Model, &str) -> bool;
+/// The rush sessions on the login folder named root stopped by a usage
+/// limit under a profile that moves on from it; set by the screens that
+/// host sessions.
+pub type LimitStopped = fn(&Model, &str) -> Vec<LimitedOn>;
+
+/// A rush session a usage limit stopped, by its rush id, and the model it
+/// ran.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LimitedOn {
+    pub id: String,
+    pub model: String,
+}
 /// Tells every rush session in the folder named root that it runs as
 /// another login now, carrying on those a limit stopped (reloginHosts);
 /// set by the screens that host sessions.
@@ -169,24 +177,8 @@ impl AcctRow {
     }
 }
 
-/// One Claude Code login with its plan's usage (fleet.LoginView).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LoginView {
-    pub login: Login,
-    /// Who it is and its plan, as last read.
-    pub usage: Reading,
-    /// The plan's limits, as usage read them.
-    pub quota: Quota,
-    /// The one new sessions run as.
-    pub current: bool,
-}
-
-impl std::ops::Deref for LoginView {
-    type Target = Login;
-    fn deref(&self) -> &Login {
-        &self.login
-    }
-}
+// A login with its plan's usage, and all of them, are the fleet's.
+pub use rush_fleet::{LoginView, login_views as logins};
 
 /// Why a login's sign-in couldn't be refreshed, and when; why is "" while
 /// it's being refreshed (renewNote).
@@ -281,9 +273,15 @@ pub struct Accounts {
     /// When sessions a limit stopped were last told to carry on in the
     /// login in use (m.resumedAt).
     pub resumed_at: Ms,
-    /// Whether a rush session is stopped by a limit: set by the screens
-    /// that host sessions.
+    /// The rush sessions stopped by a limit: set by the screens that host
+    /// sessions.
     pub limit_stopped: Option<LimitStopped>,
+    /// The login in use, and those stopped, as auto_switch last looked.
+    /// Rust-only.
+    pub limits_seen: (String, Vec<LimitedOn>),
+    /// Those that no login has room for, by rush id: each is said once
+    /// (limit-no-login). Rust-only.
+    pub no_login: std::collections::HashSet<String>,
     /// Carries on the sessions a limit stopped: set by the screens that
     /// host sessions.
     pub relogin: Option<Relogin>,
@@ -434,8 +432,11 @@ impl Read {
             .unwrap_or_default();
         let mut fetched = readings(&dir.join("usage.json"));
         for (k, r) in kept {
-            if fetched.get(k).is_none_or(|f| f.fetched_at <= r.fetched_at) {
-                fetched.insert(k.clone(), r.clone());
+            let shared = fetched.get(k);
+            if shared.is_none_or(|f| f.fetched_at <= r.fetched_at) {
+                // A session's host adds what it's out of to the file.
+                let out = shared.map_or_else(|| r.out.clone(), |f| f.out.clone());
+                fetched.insert(k.clone(), Reading { out, ..r.clone() });
             }
         }
         let root = signed_in_as(claude_json);
@@ -457,42 +458,6 @@ pub fn readings(path: &Path) -> BTreeMap<String, Reading> {
                 .map(|pr| pr.readings(&path.to_string_lossy()))
         })
         .unwrap_or_default()
-}
-
-/// The logins with their readings: the one in use is the one rush runs
-/// new sessions as (using, when it's one of them), else the one ~/.claude
-/// is signed in as (root).
-pub fn logins(
-    cfg: &Config,
-    using: &str,
-    root: &str,
-    fetched: &BTreeMap<String, Reading>,
-    now: Ms,
-) -> Vec<LoginView> {
-    let using = if cfg.login(using).is_some() {
-        using
-    } else {
-        ""
-    };
-    cfg.logins
-        .iter()
-        .map(|lg| {
-            let mut u = fetched.get(&lg.usage_key()).cloned().unwrap_or_default();
-            u.email = lg.email.clone();
-            u.org = lg.org.clone();
-            let u = u.since(now);
-            LoginView {
-                quota: u.quota(&lg.usage_key()),
-                current: if using.is_empty() {
-                    !lg.id.is_empty() && lg.id == root
-                } else {
-                    using == lg.id
-                },
-                login: lg.clone(),
-                usage: u,
-            }
-        })
-        .collect()
 }
 
 /// The logins agent's own state file: whom ~/.claude is signed in as.

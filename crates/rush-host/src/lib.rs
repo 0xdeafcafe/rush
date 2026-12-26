@@ -24,6 +24,7 @@ pub mod agentmatch;
 pub mod agents;
 pub mod agtools;
 pub mod away;
+pub mod byname;
 pub mod cheap;
 pub mod cli;
 pub mod client;
@@ -51,6 +52,7 @@ pub mod open;
 pub mod pack;
 pub mod paths;
 pub mod reload;
+pub mod relogin;
 pub mod remind;
 pub mod replace;
 pub mod revive;
@@ -61,6 +63,7 @@ pub mod subtool;
 pub mod sys;
 pub mod taskwatch;
 pub mod timer;
+pub use timer::threads_later;
 pub mod title;
 pub mod tmp;
 pub mod trim;
@@ -92,7 +95,8 @@ pub use op::Op;
 pub use paths::{dir, events_path, new_session_id, root, short_id, sock_path};
 pub use server::run;
 pub use wire::{
-    Away, BinStamp, Branch, Config, Held, Info, Left, Limit, PROTO, Retry, Task, Workspace,
+    ANSWERS_FROM, Away, BinStamp, Branch, Config, Held, Info, Left, Limit, PROTO, Retry, Task,
+    Workspace,
 };
 
 /// How long a sent message keeps an idle agent up (host.go:1145).

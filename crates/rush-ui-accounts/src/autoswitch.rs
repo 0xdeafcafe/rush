@@ -1,8 +1,7 @@
 //! Moving new sessions to another Claude Code login before the one in use
-//! runs out: which login is next, and when it's worth the move. After
-//! Go's internal/fleet/logins.go (NextLogin :69, Urgency :114, Left :124,
-//! Week :133, switchFor/minRoom :145, otherFor :152) and
-//! internal/ui/logins.go (switchGap/earlyGap :57, autoSwitch :240). And
+//! runs out, when it's worth it (which login is next is rush-fleet's
+//! next_login). After Go's internal/ui/logins.go (switchGap/earlyGap :57,
+//! autoSwitch :240). And
 //! every other agent's: switching to another of its accounts when the one
 //! in use is nearly out (agentquota.go:90-114 checkLimits, nextAccount
 //! :121, profiles.go:73 limitStopped), then handing on the conversations
@@ -12,11 +11,12 @@
 //! [`super::logins`] with a loop running); carrying on the sessions a
 //! limit stopped is [`super::state::Accounts::limit_stopped`]'s and
 //! `relogin`'s (logins.rs's unless the screens that host sessions set
-//! their own). Only the rush that leads switches on its own (`leads`).
+//! their own). Only the rush that leads switches on its own (`leads`);
+//! with no view open, the host of a session a limit stopped does
+//! (rush-host's server/limitmove.rs).
 
 use rush_core::time::Ms;
-use rush_core::usage::{self, Quota, Window};
-use rush_state::config::SWITCH_AT;
+use rush_fleet::{week, window_left as left};
 use rush_state::profiles::LIMIT_WAIT;
 
 use super::keys::{has_room, login_ops, on_borrowed, switch_account};
@@ -36,124 +36,119 @@ pub const SWITCH_GAP: Ms = 10 * MIN;
 /// room (earlyGap).
 pub const EARLY_GAP: Ms = HOUR;
 
-/// How many times more urgent another login must be than the one in use,
-/// with room still, to move to it; minRoom is how much room it must have
-/// left, so a few percent about to reset isn't worth the move.
-const SWITCH_FOR: f64 = 2.0;
-const MIN_ROOM: f64 = 5.0;
-
-/// How old a reading of a login not in use may be and still be switched
-/// to (otherFor).
-const OTHER_FOR: Ms = HOUR;
-
-/// q's longest window that limits every model: its scarce one, whose
-/// unspent room is lost when it resets (Week).
-pub fn week(q: &Quota) -> Option<&Window> {
-    let mut out: Option<&Window> = None;
-    for c in &q.windows {
-        if c.scope.models.is_empty() && out.is_none_or(|w| c.span > w.span) {
-            out = Some(c);
-        }
-    }
-    out
-}
-
-/// How long until w resets, in ms: all of it when it hasn't begun (Left).
-pub fn left(w: &Window, now: Ms) -> Ms {
-    if w.resets_at == 0 {
-        return w.span.as_millis() as Ms;
-    }
-    w.resets_at - now
-}
-
-/// How fast q must be spent, in percent an hour, not to lose any of the
-/// room left in its longest window by the time it resets (Urgency).
-pub fn urgency(q: &Quota, now: Ms) -> f64 {
-    let Some(w) = week(q) else {
-        return 0.0;
-    };
-    (100.0 - w.percent) / (left(w, now) as f64 / HOUR as f64).max(0.1)
-}
-
-/// The login to switch to. Room an account doesn't use before its week
-/// resets is lost, so the one to spend is whichever loses the most
-/// soonest: the most urgent login that isn't nearly out. rush moves to it
-/// when the one in use is nearly out, stopped says a session already hit
-/// a limit on it, or another would lose far more room by waiting. Once
-/// the one in use is out altogether, any login with room left will do. A
-/// borrowed login is never moved to (NextLogin).
-pub fn next_login(logins: &[LoginView], stopped: bool, now: Ms) -> Option<LoginView> {
-    let mut cur: Option<&LoginView> = None;
-    let mut others: Vec<&LoginView> = Vec::new();
-    for l in logins {
-        if l.current {
-            cur = Some(l);
-        } else if l.borrowed {
-        } else if now - l.quota.fetched_at < OTHER_FOR && !l.quota.windows.is_empty() {
-            // Only a login with a reading: one rush can't read would look
-            // empty. A login not in use only empties, so an older reading
-            // of it still holds.
-            others.push(l);
-        }
-    }
-    let cur = cur?;
-    if others.is_empty() {
-        return None;
-    }
-    let fresh = now - cur.quota.fetched_at < 3 * usage::EVERY.as_millis() as Ms;
-    if !stopped && !fresh {
-        return None;
-    }
-    others.sort_by(|a, b| urgency(&b.quota, now).total_cmp(&urgency(&a.quota, now)));
-    let nearly = cur.quota.nearly_out("", usage::LEAD, now);
-    // Full with credits on hand isn't out: they pay until another
-    // account has room.
-    let out = stopped || (cur.quota.used("") >= 100.0 && !cur.quota.credits_pay());
-    for o in &others {
-        if o.quota.used("") >= SWITCH_AT || o.quota.nearly_out("", usage::LEAD, now) {
-            continue;
-        }
-        if stopped || nearly {
-            return Some((*o).clone());
-        }
-        if 100.0 - o.quota.used("") >= MIN_ROOM
-            && urgency(&o.quota, now) >= SWITCH_FOR * urgency(&cur.quota, now)
-        {
-            return Some((*o).clone());
-        }
-        return None; // the most urgent with room isn't worth moving for
-    }
-    if !out {
-        return None;
-    }
-    // Out, and every other nearly: whichever has the most room now.
-    let best = others
-        .iter()
-        .min_by(|a, b| a.quota.used("").total_cmp(&b.quota.used("")))?;
-    (best.quota.used("") < 100.0).then(|| (*best).clone())
-}
+// Which login is next is the fleet's: a session's host asks it too, with
+// no view open (rush-host's server/limitmove.rs).
+pub use rush_fleet::{AfterLimit, next_login};
 
 // What the screens that host sessions set is the base's (crate::accounts).
-pub use crate::accounts::{LimitStopped, Relogin};
+pub use crate::accounts::{LimitStopped, LimitedOn, Relogin};
+
+/// What a session on model that a limit stopped does next, by the rule its
+/// host has too. Rust-only.
+pub fn after_limit(m: &Model, model: &str) -> AfterLimit {
+    let logins = &peek(m).logins;
+    if logins.len() < 2 {
+        return AfterLimit::Stay; // no other to have moved from or to
+    }
+    let now = m.clock.unwrap_or_else(rush_core::time::now);
+    let over = |l: &LoginView| super::guard::over(m, LOGINS_KIND, &l.id);
+    rush_fleet::after_limit(logins, model, over, now)
+}
+
+/// Whether this rush may switch logins now: only the one that leads does
+/// (model.go:1100), one switch at a time.
+fn switches_logins(m: &Model) -> bool {
+    let a = peek(m);
+    m.leads() && !a.hosted && !a.switching && a.store.is_some()
+}
+
+/// The sessions on the logins' folder a limit stopped.
+fn limited_on(m: &Model) -> Vec<LimitedOn> {
+    let f = peek(m).limit_stopped;
+    f.map_or_else(Vec::new, |f| f(m, &cfg(m).active_account().name))
+}
+
+/// The id of the login in use.
+fn in_use(m: &Model) -> &str {
+    let mut logins = peek(m).logins.iter();
+    logins.find(|l| l.current).map_or("", |l| l.id.as_str())
+}
+
+/// Whether a limit stopped other sessions than auto_switch last saw, or
+/// the same ones on another login: the list may show one stopped only
+/// after the reading its limit changed was looked at, or while a switch
+/// was under way. Rust-only.
+pub fn limits_changed(m: &Model) -> bool {
+    let (login, seen) = &peek(m).limits_seen;
+    if !switches_logins(m) {
+        return false;
+    }
+    let limited = limited_on(m);
+    &limited != seen || !limited.is_empty() && in_use(m) != login
+}
+
+/// Says of each of stay, sessions a limit stopped that no login has room
+/// for, that it stays stopped: once, until it isn't one of them.
+fn say_no_login(m: &mut Model, stay: &[LimitedOn], now: Ms) {
+    let a = accounts(m);
+    a.no_login.retain(|id| stay.iter().any(|s| &s.id == id));
+    // Not before the login in use was read, or known out: nothing has room
+    // until then.
+    let known = |l: &&LoginView| {
+        l.current
+            && (l.quota.fetched_at != 0 || !l.usage.out.is_empty() || !l.usage.problem.is_empty())
+    };
+    let Some(from) = a.logins.iter().find(known).map(|l| l.id.clone()) else {
+        return;
+    };
+    for s in stay {
+        if a.no_login.insert(s.id.clone()) {
+            rush_host::relogin::log_no_login(&s.id, &from, &a.logins, &s.model, now);
+        }
+    }
+}
 
 /// Moves new sessions to another login when the one in use is nearly out
 /// of its 5-hour or weekly usage, or a rush session was stopped by a
 /// limit on it, unless the default profile waits and so do the sessions a
-/// limit stopped (autoSwitch). Called after each reading of the logins.
+/// limit stopped (autoSwitch). Called after each reading of the logins
+/// that changed one, or once the sessions a limit stopped are others
+/// (limits_changed).
 pub fn auto_switch(m: &mut Model) -> Out {
     let now = m.clock.unwrap_or_else(rush_core::time::now);
-    let a = peek(m);
-    // Only the rush that leads switches logins (model.go:1100).
-    if !m.leads()
-        || a.hosted
-        || a.switching
-        || a.store.is_none()
-        || now - a.login_switched_at < SWITCH_GAP
-    {
+    if !switches_logins(m) {
         return Out::Idle;
     }
     let root = cfg(m).active_account();
-    let stopped = a.limit_stopped.is_some_and(|f| f(m, &root.name));
+    let limited = limited_on(m);
+    accounts(m).limits_seen = (in_use(m).to_string(), limited.clone());
+    let a = peek(m);
+    // What each does next; the sessions no login has room for wait for a
+    // reset, and hold nothing else up.
+    let (mut carry_on, mut switch, mut stay) = (false, None, Vec::new());
+    for s in &limited {
+        match after_limit(m, &s.model) {
+            AfterLimit::CarryOn => carry_on = true,
+            AfterLimit::Switch(to) => switch = switch.or(Some(*to)),
+            AfterLimit::Stay => stay.push(s.clone()),
+        }
+    }
+    let stopped = carry_on || switch.is_some();
+    // A limit that stopped a session is proof, no reading to wait for: the
+    // login it ran on is kept as out until it resets, so moving on from it
+    // at once can't go back and forth.
+    let out = a.logins.iter().find(|l| l.current).is_some_and(|l| {
+        l.quota.used("") >= 100.0 || limited.iter().any(|s| l.usage.out_for(&s.model))
+    });
+    say_no_login(m, &stay, now);
+    if !stay.is_empty() && !has_room(m) && super::handoff::hand_off_stopped(m) == Out::Draw {
+        // The sessions whose profile hands on went to the next provider
+        // (handOffStopped).
+        return Out::Draw;
+    }
+    if now - peek(m).login_switched_at < SWITCH_GAP && !(stopped && out) {
+        return Out::Idle;
+    }
     if cfg(m).default_profile().limit() == LIMIT_WAIT && !stopped {
         return Out::Idle;
     }
@@ -165,7 +160,7 @@ pub fn auto_switch(m: &mut Model) -> Out {
         .filter(|l| l.current || !super::guard::over(m, LOGINS_KIND, &l.id))
         .cloned()
         .collect();
-    if stopped && has_room(m) && logins.len() > 1 {
+    if carry_on {
         // Stopped under a login rush has switched away from since: the
         // one in use has room, so they carry on in it.
         let a = accounts(m);
@@ -185,13 +180,7 @@ pub fn auto_switch(m: &mut Model) -> Out {
             None => Out::Idle,
         };
     }
-    let to = next_login(&logins, stopped, now);
-    let (Some(to), true) = (to, logins.len() >= 2) else {
-        // With no login left with room, the sessions whose profile hands
-        // on go to the next provider (handOffStopped).
-        if stopped && !has_room(m) {
-            return super::handoff::hand_off_stopped(m);
-        }
+    let Some(to) = switch.or_else(|| next_login(&logins, false, now)) else {
         return Out::Idle;
     };
     // Early: the one in use still has room, so only sessions that start
@@ -211,10 +200,10 @@ pub fn auto_switch(m: &mut Model) -> Out {
             why = format!(
                 "{}'s {:.0}% left resets in {}, {}'s in {}",
                 to.name,
-                100.0 - tw.map_or(0.0, |w| w.percent),
-                roughly(tw.map_or(0, |w| left(w, now))),
+                100.0 - tw.as_ref().map_or(0.0, |w| w.percent),
+                roughly(tw.map_or(0, |w| left(&w, now))),
                 l.name,
-                roughly(lw.map_or(0, |w| left(w, now)))
+                roughly(lw.map_or(0, |w| left(&w, now)))
             );
         } else {
             why = format!("{} was at {:.0}%", l.name, l.quota.used(""));

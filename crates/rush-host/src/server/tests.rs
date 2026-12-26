@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rush_core::adapter::Kind;
+use rush_core::adapter::{Adapter, Kind};
 
 use super::*;
 use crate::client::Client;
@@ -69,6 +69,291 @@ fn op(name: &str, f: impl FnOnce(&mut Op)) -> Op {
     let mut o = Op::named(name);
     f(&mut o);
     o
+}
+
+/// Ends h's turn: what's queued starts the next.
+fn turn_ends(h: &Host) {
+    let mut st = h.lock();
+    st.pending.clear();
+    st.info.state = "idle".into();
+    h.send_queue(&mut st);
+}
+
+/// An ask for a model by name lasts through its turn and what the agent
+/// takes up on its own after it, to the user's next message.
+#[test]
+fn an_ask_for_a_model_ends_with_the_next_message() {
+    let home = Home::new();
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"modelTiers":{"fable":"by-name"}}"#,
+    )
+    .unwrap();
+    let send = |text: &str, guide: bool| {
+        op("send", |o| {
+            o.text = text.into();
+            o.guide = guide;
+        })
+    };
+    let from = |kind: &str| {
+        op("send", |o| {
+            o.text = "the review is done".into();
+            o.exchange = Some(Box::new(Exchange {
+                id: "x1".into(),
+                text: o.text.clone(),
+                sender: Peer {
+                    kind: kind.into(),
+                    ..Peer::default()
+                },
+                ..Exchange::default()
+            }));
+        })
+    };
+    let answer = |a: &str| {
+        op("allow", |o| {
+            o.id = "q1".into();
+            o.input = RawJson::new(&json!({"answers": {"Which?": a}}).to_string()).ok();
+        })
+    };
+    let host_for = |id: &str| {
+        let h = host(Config {
+            id: id.into(),
+            kind: "claude".into(),
+            ..Config::default()
+        });
+        with_conn(&h, Arc::new(Kept::default()));
+        h.lock().info.state = "idle".into();
+        h
+    };
+    let allowed = |id: &str| crate::byname::refusal(id, "claude-fable-5-2").is_none();
+    // The agent takes something up on its own: a background task ended.
+    let wakes = |h: &Host| {
+        std::thread::sleep(Duration::from_millis(3)); // a turn is known by when it began
+        let mut st = h.lock();
+        let m = event::Message {
+            role: "assistant".into(),
+            ..event::Message::default()
+        };
+        h.on_message(&mut st, &m);
+        assert_eq!(st.info.state, "working");
+    };
+
+    let h = host_for("asks0001");
+    h.do_op(send("have Fable review it", false)).unwrap();
+    assert!(allowed("asks0001"));
+    // The rest of its turn, whatever else you say in it.
+    h.do_op(send("and the tests", true)).unwrap();
+    assert!(allowed("asks0001"), "another message in the turn");
+    // One that waits for the turn's end changes nothing yet.
+    h.do_op(send("then the docs", false)).unwrap();
+    assert_eq!(h.lock().info.queue, ["then the docs"]);
+    assert!(allowed("asks0001"), "a message still queued");
+    turn_ends(&h);
+    assert!(!allowed("asks0001"), "a later message without the name");
+
+    // Turns that aren't yours leave it be.
+    let h = host_for("asks0002");
+    h.do_op(send("use fable", false)).unwrap();
+    turn_ends(&h);
+    wakes(&h);
+    assert!(allowed("asks0002"), "a wake-up");
+    turn_ends(&h);
+    for (what, o) in [
+        ("an agent's answer", from("claude")),
+        ("rush's news", from("rush")),
+        ("rush's restart", send(crate::revive::REVIVE_NOTE, false)),
+        ("rush's new account", send(LIMIT_CONTINUE, false)),
+    ] {
+        h.do_op(o).unwrap();
+        assert!(allowed("asks0002"), "{what}");
+        turn_ends(&h);
+    }
+    let _ = h.check_in("these have gone quiet");
+    assert!(allowed("asks0002"), "rush's check-in");
+    turn_ends(&h);
+    let summary = op("compacted", |o| {
+        o.text = "s2".into();
+        o.message = "What was done so far".into();
+    });
+    h.do_op(summary).unwrap();
+    assert!(allowed("asks0002"), "a compaction");
+    with_conn(&h, Arc::new(Kept::default()));
+    turn_ends(&h);
+    // An answer is a message too: one in a later turn takes its place.
+    wakes(&h);
+    let ask = |h: &Host| {
+        h.lock()
+            .pending
+            .insert("q1".into(), Asked { question: true })
+    };
+    ask(&h);
+    let _ = h.do_op(answer("Opus"));
+    assert!(!allowed("asks0002"), "a later answer without the name");
+    ask(&h);
+    let _ = h.do_op(answer("Fable"));
+    assert!(allowed("asks0002"), "an answer with it, the same turn");
+
+    // Queued, it counts once it's given; of several given at once, any.
+    let h = host_for("asks0003");
+    h.do_op(send("start", false)).unwrap();
+    h.do_op(send("use fable", false)).unwrap();
+    h.do_op(send("then the docs", false)).unwrap();
+    assert!(!allowed("asks0003"), "an ask still queued");
+    turn_ends(&h);
+    assert!(allowed("asks0003"), "given with another");
+    // A session it started goes by its newest message too.
+    let mut child = Config {
+        id: "asks0004".into(),
+        ..Config::default()
+    };
+    child.meta.insert("spawnedBy".into(), "asks0003".into());
+    let _child = host(child.clone());
+    crate::emeritus::write_config(&child).unwrap();
+    assert!(allowed("asks0004"), "asked in its parent");
+    turn_ends(&h);
+    h.do_op(send("thanks", false)).unwrap();
+    assert!(!allowed("asks0004"), "its parent's next message");
+}
+
+/// Only the user's own words let agents start a model that runs by name:
+/// a message, one edited in the queue, one told a subagent, an answer to a
+/// question. Never another agent's message, a result it sends back, rush's
+/// notes, or what the question itself or a call's input says.
+#[test]
+fn only_the_users_words_ask_for_a_model_by_name() {
+    let home = Home::new();
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"modelTiers":{"fable":"by-name"}}"#,
+    )
+    .unwrap();
+    let answer = |v: Value| {
+        op("allow", |o| {
+            o.id = "q1".into();
+            o.input = RawJson::new(&v.to_string()).ok();
+        })
+    };
+    let send = |text: &str, from: Option<&str>| {
+        op("send", |o| {
+            o.text = text.into();
+            o.exchange = from.map(|kind| {
+                Box::new(Exchange {
+                    id: "x1".into(),
+                    text: text.into(),
+                    sender: Peer {
+                        kind: kind.into(),
+                        ..Peer::default()
+                    },
+                    ..Exchange::default()
+                })
+            });
+        })
+    };
+    let cases = [
+        ("a message", true, vec![send("have Fable review it", None)]),
+        (
+            "into the turn",
+            true,
+            vec![Op {
+                guide: true,
+                ..send("use fable", None)
+            }],
+        ),
+        ("said no to", true, vec![send("no fable", None)]),
+        ("another message", false, vec![send("review it", None)]),
+        ("an agent's", false, vec![send("use fable", Some("claude"))]),
+        ("rush's", false, vec![send("use fable", Some("rush"))]),
+        (
+            "rush's note",
+            false,
+            vec![send(
+                &format!("{} fable", crate::revive::CUT_AGENTS_NOTE),
+                None,
+            )],
+        ),
+        (
+            "told a subagent",
+            true,
+            vec![op("tell", |o| {
+                o.id = "a1".into();
+                o.text = "use fable".into();
+            })],
+        ),
+        (
+            "edited in the queue",
+            true,
+            vec![
+                send("use opus", None),
+                op("queue_edit", |o| o.text = "use fable".into()),
+            ],
+        ),
+        (
+            "an agent's, edited",
+            false,
+            vec![
+                send("use opus", Some("claude")),
+                op("queue_edit", |o| o.text = "use fable".into()),
+            ],
+        ),
+        (
+            "an answer",
+            true,
+            vec![answer(
+                json!({"questions": [], "answers": {"Which?": "Fable"}}),
+            )],
+        ),
+        (
+            "a question",
+            false,
+            vec![answer(
+                json!({"questions": [{"question": "Fable?"}], "answers": {"Fable?": "No"}}),
+            )],
+        ),
+    ];
+    for (i, (what, want, ops)) in cases.into_iter().enumerate() {
+        let id = format!("byname{i:02}");
+        let h = host(Config {
+            id: id.clone(),
+            kind: "claude".into(),
+            ..Config::default()
+        });
+        with_conn(&h, Arc::new(Kept::default()));
+        {
+            let mut st = h.lock();
+            st.info.state = "working".into();
+            st.pending.insert("q1".into(), Asked { question: true });
+        }
+        for o in &ops {
+            let _ = h.do_op(o.clone());
+        }
+        // What waits goes at the turn's end.
+        turn_ends(&h);
+        assert_eq!(h.lock().cfg.asked_models == ["fable"], want, "{what}");
+        // Kept in its config, which the refusal reads.
+        let refused = crate::byname::refusal(&id, "claude-fable-5-2").is_some();
+        assert_eq!(refused, !want, "{what}");
+    }
+    // A call allowed with fable in its input isn't an answer.
+    let h = host(Config {
+        id: "byname99".into(),
+        kind: "claude".into(),
+        ..Config::default()
+    });
+    with_conn(&h, Arc::new(Kept::default()));
+    h.lock()
+        .pending
+        .insert("q1".into(), Asked { question: false });
+    let _ = h.do_op(answer(json!({"answers": {"x": "fable"}})));
+    assert!(h.lock().cfg.asked_models.is_empty());
+    // /clear begins a conversation the user has asked nothing in; a
+    // compaction carries the one it had on.
+    h.lock().cfg.asked_models = vec!["fable".into()];
+    h.lock().info.state = "idle".into();
+    h.do_op(op("compacted", |o| o.text = "s2".into())).unwrap();
+    assert_eq!(h.lock().cfg.asked_models, ["fable"]);
+    h.lock().info.state = "idle".into();
+    h.do_op(op("rewind", |o| o.text = "s3".into())).unwrap();
+    assert!(h.lock().cfg.asked_models.is_empty());
 }
 
 #[test]
@@ -1511,7 +1796,15 @@ fn exchange_guide_and_rejected_delivery() {
     });
     with_conn(&h, Arc::new(Refuses));
     let mut st = h.lock();
-    let r = h.deliver_inline(&mut st, &e.text, &[], &[], Some(Box::new(e.clone())), "");
+    let r = h.deliver_inline(
+        &mut st,
+        &e.text,
+        &[],
+        &[],
+        Some(Box::new(e.clone())),
+        "",
+        false,
+    );
     assert!(r.is_err(), "accepted a refused delivery");
     assert!(
         st.ring.is_empty(),
@@ -1868,10 +2161,89 @@ fn a_failed_write_keeps_unread_ops() {
     let ws = host_end.try_clone().unwrap();
     let info = br#"{"type":"agtop_info","info":{}}"#.repeat(4096);
     let queued = std::sync::atomic::AtomicUsize::new(0);
-    write_client(ws, None, Vec::new(), Vec::new(), info, rx, &queued);
+    write_client(
+        WriterEnd(ws),
+        None,
+        Vec::new(),
+        Vec::new(),
+        info,
+        rx,
+        &queued,
+    );
     let mut got = String::new();
     (&host_end).read_to_string(&mut got).unwrap();
     assert_eq!(got, "{\"op\":\"effort\",\"effort\":\"high\"}\n");
+}
+
+// A writer that ends any other way, by a panic or a thread that never
+// started, tells its client too: the client reads the end, not a silence.
+#[test]
+fn a_writer_gone_ends_its_client() {
+    use std::io::Read;
+    for started in [true, false] {
+        let (host_end, mut client) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (tx, rx) = channel::<Arc<[u8]>>();
+        let conn = ClientConn {
+            tx,
+            queued: Arc::default(),
+            stream: host_end.try_clone().unwrap(),
+        };
+        let ws = WriterEnd(host_end.try_clone().unwrap());
+        let writer = move || {
+            let _ws = ws;
+            let _ = rx.recv();
+            std::panic::resume_unwind(Box::new("a line it can't take"));
+        };
+        if started {
+            let t = std::thread::spawn(writer);
+            assert!(conn.push(&Arc::from(b"{}".as_slice())));
+            assert!(t.join().is_err());
+        } else {
+            drop(writer);
+        }
+        assert!(!conn.push(&Arc::from(b"{}".as_slice())));
+        // host_end is still open, as the client's reader holds it.
+        assert_eq!(client.read(&mut [0; 8]).unwrap(), 0, "started: {started}");
+        drop(host_end);
+    }
+}
+
+// Accepting that fails, as with no descriptors left, goes on: a client
+// that dials later is served, not left waiting on a host that never takes
+// it.
+#[test]
+fn accepting_goes_on_after_an_error() {
+    use std::io::{BufRead, BufReader};
+    let home = Home::new();
+    let h = host(Config {
+        id: "again1".into(),
+        kind: "fake".into(),
+        ..Config::default()
+    });
+    let sock = home.path().join("s");
+    let ln = UnixListener::bind(&sock).unwrap();
+    // Each accept fails for now, there being no client.
+    ln.set_nonblocking(true).unwrap();
+    let same = ln.try_clone().unwrap();
+    let h2 = h.clone();
+    let hp = home.path();
+    let t = std::thread::spawn(move || {
+        Home::enter(&hp);
+        h2.accept(ln);
+    });
+    std::thread::sleep(ACCEPT_AGAIN * 2);
+    same.set_nonblocking(false).unwrap();
+    let c = UnixStream::connect(&sock).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut l = String::new();
+    BufReader::new(&c).read_line(&mut l).unwrap();
+    assert!(l.contains("agtop_info"), "{l:?}");
+    h.lock().quit = true;
+    let _ = UnixStream::connect(&sock); // wakes the accept to see it
+    t.join().unwrap();
 }
 
 // A client that dials, says hello, sends an op and closes at once has its
@@ -3094,4 +3466,173 @@ fn compaction_prompt_logs_measurements_without_content() {
     let v: Value = serde_json::from_str(line).unwrap();
     assert_eq!(v["uncached"], 20000);
     assert_eq!(v["first_delta_ms"], 1350);
+}
+
+/// A host for id with an agent running a turn, and its agents' queue.
+fn working(id: &str, hooks: Hooks) -> (Host, Receiver<Msg>, u64) {
+    let cfg = Config {
+        id: id.into(),
+        kind: "fake".into(),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(dir(&cfg.id)).unwrap();
+    let (h, rx) = build(registry(), hooks, cfg);
+    with_conn(&h, Arc::new(Kept::default()));
+    let key = {
+        let mut st = h.lock();
+        st.info.state = "working".into();
+        st.conn_key
+    };
+    (h, rx, key)
+}
+
+fn says(h: &Host, m: Msg) {
+    h.tx.lock().unwrap().send(m).unwrap();
+}
+
+fn assistant(id: &str) -> Event {
+    Event::Message(event::Message {
+        id: id.into(),
+        role: "assistant".into(),
+        tokens: Some(rush_core::usage::TokenUsage {
+            input: 7,
+            ..Default::default()
+        }),
+        ..event::Message::default()
+    })
+}
+
+// With no thread to be had, what the agent says is still taken, and what
+// each event sets going is done once there is one.
+#[test]
+fn agents_are_heard_while_threads_are_refused() {
+    let _home = Home::new();
+    let (did, done) = channel();
+    let did = Mutex::new(did);
+    let (h, rx, key) = working(
+        "refused1",
+        Hooks {
+            health_answered: Arc::new(move |_| did.lock().unwrap().send(()).unwrap()),
+            ..Hooks::quiet()
+        },
+    );
+    let end = event::TurnEnd {
+        reason: "done".into(),
+        ..Default::default()
+    };
+    says(&h, Msg::Event(key, Event::TurnEnd(end)));
+    says(&h, Msg::Event(key, assistant("m1")));
+    says(&h, Msg::Quit);
+    threads::refuse_here(true);
+    h.take_agents(rx);
+    threads::refuse_here(false);
+    assert_eq!(h.lock().info.context_tokens, 7, "the event after it");
+    done.recv_timeout(Duration::from_secs(20))
+        .expect("done once a thread could be had");
+}
+
+// An event that can't be taken in is one event lost: the ones after it
+// still reach the session.
+#[test]
+fn agents_are_heard_after_a_panic() {
+    let _home = Home::new();
+    let n = AtomicUsize::new(0);
+    let (h, rx, key) = working(
+        "panicked1",
+        Hooks {
+            net_answer: Arc::new(move |_, _| {
+                assert!(n.fetch_add(1, Ordering::SeqCst) > 0, "can't be taken in");
+            }),
+            ..Hooks::quiet()
+        },
+    );
+    says(&h, Msg::Event(key, assistant("m1")));
+    says(&h, Msg::Event(key, assistant("m2")));
+    says(&h, Msg::Quit);
+    h.take_agents(rx);
+    assert_eq!(h.lock().info.context_tokens, 7);
+}
+
+// A turn's end that can't be taken in leaves the session idle, not working
+// for good, and what's queued goes; another start's changes nothing.
+#[test]
+fn a_turn_whose_end_panicked_is_over() {
+    let _home = Home::new();
+    let (h, _rx, key) = working("panicked2", Hooks::quiet());
+    h.lost_event("no", Some((key + 1, false)));
+    assert_eq!(h.lock().info.state, "working");
+    h.lost_event("no", Some((key, false)));
+    {
+        let st = h.lock();
+        assert_eq!(st.info.state, "idle");
+        assert!(st.info.error.contains("no"), "{}", st.info.error);
+        assert!(st.conn.is_some());
+    }
+    h.lock().info.state = "working".into();
+    h.lost_event("no", Some((key, true)));
+    let st = h.lock();
+    assert_eq!((st.info.state.as_str(), st.conn.is_none()), ("idle", true));
+}
+
+/// A fake whose first starts fail as they do at the system's task limit.
+struct Crowded(AtomicUsize);
+
+impl Adapter for Crowded {
+    fn kind(&self) -> Kind {
+        Kind::from("fake")
+    }
+    fn name(&self) -> String {
+        "Fake".into()
+    }
+    fn features(&self) -> adapter::Features {
+        Fake::default().features()
+    }
+    fn level(&self) -> adapter::Level {
+        adapter::Level::Preview
+    }
+    fn profiles(&self) -> Vec<Profile> {
+        Vec::new()
+    }
+    rush_core::has!(driver: Driver);
+}
+
+impl Driver for Crowded {
+    fn start(&self, o: StartOptions, sink: Arc<dyn Sink>) -> adapter::Result<Box<dyn Conn>> {
+        if self.0.fetch_add(1, Ordering::SeqCst) < 2 {
+            return Err(std::io::Error::from_raw_os_error(libc::EAGAIN).into());
+        }
+        Fake::default().start(o, sink)
+    }
+}
+
+// A message whose agent the system has no room to start is kept, and sent
+// once it has, with nothing more asked of anyone.
+#[test]
+fn a_message_waits_for_room_to_start_its_agent() {
+    let _home = Home::new();
+    let reg = Registry::new();
+    reg.register(Crowded(AtomicUsize::new(0)));
+    let cfg = Config {
+        id: "crowded1".into(),
+        kind: "fake".into(),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(dir(&cfg.id)).unwrap();
+    let (h, _rx) = build(reg, Hooks::quiet(), cfg);
+    h.lock().info.state = "idle".into();
+    h.do_op(op("send", |o| o.text = "hello".into())).unwrap();
+    {
+        let st = h.lock();
+        assert_eq!(st.info.queue, ["hello"]);
+        assert!(threads::no_room(&st.info.error), "{}", st.info.error);
+    }
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.lock().conn.is_none() {
+        assert!(Instant::now() < end, "never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let st = h.lock();
+    assert!(st.info.queue.is_empty(), "{:?}", st.info.queue);
+    assert_eq!((st.info.state.as_str(), st.turn), ("working", 1));
+    assert!(st.info.error.is_empty(), "{}", st.info.error);
 }

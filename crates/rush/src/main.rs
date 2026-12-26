@@ -604,9 +604,9 @@ fn register() {
     });
     // Its logins kept in rush's vault: switching, refreshing, adding and
     // forgetting them (state.Logins, the logins agent's LoginKeeper).
-    rush_ui::screens::accounts::logins::register_keeper(std::sync::Arc::new(
-        rush_claude::Claude::at(rush_claude::Account::home()),
-    ));
+    rush_state::vault::register_keeper(std::sync::Arc::new(rush_claude::Claude::at(
+        rush_claude::Account::home(),
+    )));
     rush_codex::register();
     rush_codex::hooks::use_command(rush_gate::plugin::codex_hook_command);
     reg.register(rush_pi::Pi::new());

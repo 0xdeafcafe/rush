@@ -24,11 +24,11 @@ pub const EVENTS_FROM: i64 = 6;
 /// reads, before it's taken for an older rush's.
 pub const HELLO_WAIT: Duration = Duration::from_millis(300);
 
-/// A connection's first line, waited for up to HELLO_WAIT: the protocol
-/// the client says it speaks, or 0; what's left to read of the connection
+/// A connection's first line, waited for up to HELLO_WAIT: the client's
+/// hello, or an empty one (protocol 0); what's left to read of the connection
 /// as ops; and the first line (or what came of it) when that wasn't a
 /// hello, to be read as an op first.
-pub fn hello(nc: &UnixStream) -> std::io::Result<(i64, BufReader<UnixStream>, Vec<u8>)> {
+pub fn hello(nc: &UnixStream) -> std::io::Result<(Op, BufReader<UnixStream>, Vec<u8>)> {
     let mut r = BufReader::with_capacity(64 << 10, nc.try_clone()?);
     // Errors setting the wait are let be, as Go's are (hello.go:34): on
     // macOS they come from a client that has already gone, whose ops are
@@ -41,10 +41,10 @@ pub fn hello(nc: &UnixStream) -> std::io::Result<(i64, BufReader<UnixStream>, Ve
         && let Ok(o) = Op::parse(&line)
         && o.op == "hello"
     {
-        return Ok((o.proto, r, Vec::new()));
+        return Ok((o, r, Vec::new()));
     }
     // No hello: what came is the start of the ops, read again from the top.
-    Ok((0, r, line))
+    Ok((Op::default(), r, line))
 }
 
 /// Turns Claude Code's lines into rush's own events, for one client that
@@ -116,7 +116,7 @@ mod tests {
         b.write_all(b"{\"op\":\"hello\",\"proto\":11}\n{\"op\":\"send\"}\n")
             .unwrap();
         let (p, mut r, first) = hello(&a).unwrap();
-        assert_eq!(p, 11);
+        assert_eq!(p.proto, 11);
         assert!(first.is_empty());
         let mut l = String::new();
         r.read_line(&mut l).unwrap();
@@ -126,7 +126,7 @@ mod tests {
         b.write_all(b"{\"op\":\"send\",\"text\":\"hi\"}\n").unwrap();
         let (p, _, first) = hello(&a).unwrap();
         assert_eq!(
-            (p, first.as_slice()),
+            (p.proto, first.as_slice()),
             (0, b"{\"op\":\"send\",\"text\":\"hi\"}\n".as_slice())
         );
     }

@@ -452,11 +452,13 @@ fn fake_host_with_replay(id: &str, name: &str, cwd: &str, replay: Vec<u8>) -> Fa
             l.extend_from_slice(b",\"type\":\"agtop_info\"}\n");
             let _ = c.write_all(&l);
             let tx = tx.clone();
+            let mut w = c.try_clone().unwrap();
             std::thread::spawn(move || {
                 for line in BufReader::new(c).split(b'\n').map_while(Result::ok) {
                     let v: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
                     if v["op"] != "hello" {
                         let _ = tx.send(line);
+                        let _ = w.write_all(b"{\"error\":\"\",\"type\":\"agtop_reply\"}\n");
                     }
                 }
             });
@@ -472,6 +474,86 @@ impl FakeHost {
             .recv_timeout(Duration::from_secs(5))
             .expect("no op reached the host");
         serde_json::from_slice(&l).unwrap()
+    }
+}
+
+/// A send is taken only once the host says so: what the host refuses,
+/// doesn't answer or closes on fails, to be sent again under its key. A
+/// host from before answers is only written to.
+#[test]
+fn a_send_waits_for_the_hosts_answer() {
+    let _h = home();
+    let s = Arc::new(Server::new(
+        Config::default(),
+        TOKEN.into(),
+        rush_core::adapter::Registry::new(),
+    ));
+    let auth = format!("Bearer {TOKEN}");
+    let hdr = [("Authorization", auth.as_str())];
+    let cases: [(&str, i64, &str, u16, usize); 5] = [
+        ("took", 13, r#"{"error":"","type":"agtop_reply"}"#, 202, 1),
+        (
+            "refused",
+            13,
+            r#"{"error":"no","type":"agtop_reply"}"#,
+            409,
+            1,
+        ),
+        ("silent", 13, "", 504, 1),
+        // Woken and sent again, as its key has it done once.
+        ("closes", 13, "close", 502, 3),
+        ("before", 12, "", 202, 1),
+    ];
+    for (id, proto, says, status, times) in cases {
+        std::fs::create_dir_all(rush_host::dir(id)).unwrap();
+        let info = Info {
+            id: id.into(),
+            host_pid: std::process::id() as i64,
+            state: "idle".into(),
+            proto,
+            ..Info::default()
+        };
+        std::fs::write(
+            rush_host::dir(id).join("info.json"),
+            serde_json::to_vec(&info).unwrap(),
+        )
+        .unwrap();
+        let ln = UnixListener::bind(rush_host::sock_path(id)).unwrap();
+        let (tx, ops) = channel();
+        std::thread::spawn(move || {
+            for c in ln.incoming().map_while(Result::ok) {
+                let mut w = c.try_clone().unwrap();
+                for l in BufReader::new(c).lines().map_while(Result::ok) {
+                    if l.contains("hello") {
+                        continue;
+                    }
+                    let _ = tx.send(l);
+                    if says == "close" {
+                        break;
+                    }
+                    let _ = w.write_all(format!("{says}\n").as_bytes());
+                }
+            }
+        });
+        let r = call(
+            &s,
+            "POST",
+            &format!("/api/sessions/{id}/op"),
+            r#"{"op":"send","text":"hi","key":"m1"}"#,
+            &hdr,
+        );
+        assert_eq!(
+            r.status,
+            status,
+            "{id}: {}",
+            String::from_utf8_lossy(r.bytes())
+        );
+        for n in 0..times {
+            let l = ops
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("{id}: {n} ops reached it"));
+            assert!(l.contains(r#""key":"m1""#), "{id}: {l}");
+        }
     }
 }
 
@@ -889,6 +971,47 @@ fn events_of_a_stopped_session() {
     assert!(got.contains("\"name\":\"past\""), "{got}");
 }
 
+/// A running host that never takes the client, or whose socket is gone,
+/// ends the stream, so the client reconnects; keepalives alone would read
+/// as a session with nothing to say.
+#[test]
+fn events_end_when_the_host_never_answers() {
+    let _h = home();
+    let s = server(vec![]);
+    for (id, listens) in [("ab11ab11", true), ("ab11ab12", false)] {
+        let dir = rush_host::dir(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let info = Info {
+            id: id.into(),
+            state: "working".into(),
+            host_pid: std::process::id() as i64,
+            updated_at: Time::now(),
+            ..Info::default()
+        };
+        std::fs::write(dir.join("info.json"), serde_json::to_vec(&info).unwrap()).unwrap();
+        // It takes the dial into its queue and never accepts it.
+        let ln = listens.then(|| UnixListener::bind(rush_host::sock_path(id)).unwrap());
+        let r = call(
+            &s,
+            "GET",
+            &format!("/api/sessions/{id}/events"),
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        );
+        let (tx, rx) = channel();
+        let home = rush_state::dir();
+        std::thread::spawn(move || {
+            rush_state::set_thread_dir(Some(home));
+            tx.send(stream(r, usize::MAX))
+        });
+        let got = rx
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("listens: {listens}: the stream never ended"));
+        assert!(!got.contains("\"error\""), "{got}");
+        drop(ln);
+    }
+}
+
 /// An agent that stopped mid-turn isn't left working on whoever reads it
 /// from another machine: its turn is ended after what was saved.
 #[test]
@@ -1217,6 +1340,42 @@ fn this_machines_token_is_kept_in_the_keychain() {
     let new = crate::config::renew_token().unwrap();
     assert!(new != was && new.len() >= 32);
     assert_eq!(crate::config::token().unwrap(), new);
+}
+
+/// A keychain that's locked or missing is never asked: security(1) opens a
+/// window for one and waits. The file has the token until it's unlocked.
+#[test]
+fn a_locked_keychain_leaves_the_token_in_the_file() {
+    let _h = home();
+    let _open = Unlock;
+    let file = crate::config::dir().join("remote-token");
+    let was = "fedcba9876543210fedcba9876543210";
+    crate::config::write_private(&file, was.as_bytes()).unwrap();
+    rush_state::vault::keychain::lock_fake(true);
+    assert_eq!(crate::config::token().unwrap(), was);
+    assert!(file.exists());
+    let new = crate::config::renew_token().unwrap();
+    assert!(new != was && new.len() >= 32);
+    assert!(file.exists(), "a new one is in the file too");
+    assert_eq!(crate::config::token().unwrap(), new);
+    rush_state::vault::keychain::lock_fake(false);
+    assert_eq!(crate::config::token().unwrap(), new);
+    if rush_state::vault().service().is_none() {
+        return;
+    }
+    assert!(!file.exists(), "unlocked, it's in the keychain");
+    // Locked again, another token would sign out every hub.
+    rush_state::vault::keychain::lock_fake(true);
+    assert!(crate::config::token().unwrap_err().contains("unlock it"));
+}
+
+/// Unlocks the test keychain when a test ends, however it does.
+struct Unlock;
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        rush_state::vault::keychain::lock_fake(false);
+    }
 }
 
 /// Waits for ok, at most 15s: what it waits on is a thread of its own.

@@ -196,7 +196,10 @@ mod tests {
     #[test]
     fn replaces_a_host_and_carries_it_on() {
         let home = Home::new();
-        let cfg = start(&home, "rp1");
+        start(&home, "rp1");
+        // The agent names its conversation once it's up: the one resumed.
+        let named = || read_config("rp1").is_ok_and(|c| c.session_id == "fake-session");
+        assert!(until(&home, "rp1", named));
         let mut info = read_info("rp1").unwrap();
         info.limit = Some(Limit::default());
         replace_host(&info, true, &spawn_fake).unwrap();
@@ -204,7 +207,7 @@ mod tests {
         assert!(until(&home, "rp1", || starts(&home).len() == 2 && carried()));
         let s = starts(&home);
         assert_eq!(s.len(), 2, "{s:?} {}", events("rp1"));
-        assert_eq!(s[1], format!("start {}", cfg.session_id), "resumed");
+        assert_eq!(s[1], "start fake-session", "resumed");
         let back = read_config("rp1").unwrap();
         assert!(back.resume && back.prompt.is_empty(), "{back:?}");
         let ev = events("rp1");

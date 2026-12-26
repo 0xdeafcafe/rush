@@ -116,6 +116,15 @@ impl Neutral {
                 vec![Event::TurnEnd(end)]
             }
             h::Event::TaskStarted(e) => vec![Event::TaskStarted(event::TaskStarted {
+                // Its own id first: one a subagent started is woken as
+                // itself, not as its parent.
+                subagent: self
+                    .subagents
+                    .get(&e.id)
+                    .or_else(|| self.subagents.get(&e.parent_task_id))
+                    .cloned()
+                    .unwrap_or_default(),
+                parent: e.parent_task_id,
                 id: e.id,
                 call_id: e.tool_use_id,
                 kind: task_kind(&e.kind),
@@ -865,6 +874,46 @@ mod tests {
         }
     }
 
+    /// A subagent's task names it by its own id, which only its messages
+    /// tie to the call that started it. One woken by a message has a new
+    /// task, under that message's call.
+    #[test]
+    fn a_subagents_tasks() {
+        let mut n = Neutral::new();
+        let mut started = |line: &str| {
+            let ev = h::decode(line.as_bytes()).unwrap();
+            match n.event(ev, 0).remove(0) {
+                Event::TaskStarted(t) => t.subagent,
+                _ => String::new(),
+            }
+        };
+        let cases = [
+            (
+                r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_1","task_type":"local_agent"}"#,
+                "",
+            ),
+            (
+                r#"{"type":"assistant","message":{"id":"m1","role":"assistant","content":[]},"parent_tool_use_id":"toolu_1","agent_id":"a1"}"#,
+                "",
+            ),
+            (
+                r#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"repl_1","task_type":"local_bash","is_backgrounded":false,"parent_task_id":"a1"}"#,
+                "toolu_1",
+            ),
+            (
+                r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_2","task_type":"local_agent"}"#,
+                "toolu_1",
+            ),
+            (
+                r#"{"type":"system","subtype":"task_started","task_id":"b2","tool_use_id":"toolu_3","task_type":"local_bash"}"#,
+                "",
+            ),
+        ];
+        for (line, want) in cases {
+            assert_eq!(started(line), want, "{line}");
+        }
+    }
+
     #[test]
     fn tasks() {
         let mut nt = Neutral::new();
@@ -1047,6 +1096,39 @@ mod tests {
             ("done", "ported", 300, Duration::from_secs(5)),
             "one done"
         );
+    }
+
+    /// A compaction says the size Claude Code counted, and none where it
+    /// gave none.
+    #[test]
+    fn a_compaction_says_the_size_it_left() {
+        let after = |meta: &str| {
+            let line = format!(
+                r#"{{"type":"system","subtype":"compact_boundary","session_id":"s-1","compact_metadata":{meta}}}"#
+            );
+            let evs = n(&mut Neutral::new(), &line);
+            let [Event::Compacted(c)] = &evs[..] else {
+                panic!("{evs:?}")
+            };
+            (c.trigger.clone(), c.before, c.after)
+        };
+        for (meta, want) in [
+            (
+                r#"{"trigger":"manual","pre_tokens":61196,"post_tokens":1522,"cumulative_dropped_tokens":59674,"duration_ms":2478}"#,
+                ("manual", 61_196, Some(1_522)),
+            ),
+            (
+                r#"{"trigger":"auto","pre_tokens":367459}"#,
+                ("auto", 367_459, None),
+            ),
+            (
+                r#"{"trigger":"auto","pre_tokens":367459,"post_tokens":0}"#,
+                ("auto", 367_459, None),
+            ),
+        ] {
+            let (trigger, before, size) = want;
+            assert_eq!(after(meta), (trigger.into(), before, size), "{meta}");
+        }
     }
 
     /// Resumed with a background task its last process left running,
