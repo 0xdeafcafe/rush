@@ -193,9 +193,18 @@ impl Config {
 /// too.
 type Change = Box<dyn Fn(&mut rush_state::Config) + Send>;
 
-/// The changes not yet written, in the order they were made.
-static WAITING: std::sync::Mutex<std::collections::VecDeque<Change>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
+/// The changes not yet written, in the order they were made, each with the
+/// rush folder it's for: tests side by side have one each, and none takes
+/// another's.
+static WAITING: std::sync::Mutex<Vec<(std::path::PathBuf, Change)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn wait_to_write(f: Change) {
+    WAITING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((rush_state::dir(), f));
+}
 
 /// One writer of config.json at a time, from whichever thread.
 static KEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -205,10 +214,11 @@ static KEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// all, so a later change never lands before an earlier one.
 pub fn write_waiting() -> Result<(), String> {
     let _g = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
-    let changes: Vec<Change> = WAITING
+    let here = rush_state::dir();
+    let changes: Vec<(std::path::PathBuf, Change)> = WAITING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .drain(..)
+        .extract_if(.., |c| c.0 == here)
         .collect();
     if changes.is_empty() {
         return Ok(()); // an earlier thread wrote this one with its own
@@ -216,7 +226,7 @@ pub fn write_waiting() -> Result<(), String> {
     // A save still on its way to disk is there before it's read again.
     rush_state::flush().map_err(|e| e.to_string())?;
     let mut s = rush_state::Store::load();
-    for f in changes {
+    for (_, f) in changes {
         f(&mut s.config);
     }
     s.save_config().map_err(|e| e.to_string())
@@ -225,8 +235,11 @@ pub fn write_waiting() -> Result<(), String> {
 /// Makes every change not yet written in c too: config.json taken in
 /// from outside while one waits keeps it (it lands on disk after).
 pub fn reapply_waiting(c: &mut rush_state::Config) {
-    for f in WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        f(c);
+    let here = rush_state::dir();
+    for (d, f) in WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        if *d == here {
+            f(c);
+        }
     }
 }
 
@@ -262,10 +275,7 @@ pub fn save_whole(m: &mut crate::model::Model, what: &'static str) {
     let Some(c) = held_config(m).map(|c| c.clone()) else {
         return;
     };
-    WAITING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(Box::new(move |dst| *dst = c.clone()));
+    wait_to_write(Box::new(move |dst| *dst = c.clone()));
     m.later(write_waiting, move |m, r| match r {
         Ok(()) => crate::frame::Out::Idle,
         Err(e) => {
@@ -279,10 +289,7 @@ pub fn save_whole(m: &mut crate::model::Model, what: &'static str) {
 /// made on top of the last one kept, so two quick ones (a pin and a
 /// drag, say) don't save over each other.
 pub fn keep(f: impl Fn(&mut rush_state::Config) + Send + 'static) -> Result<(), String> {
-    WAITING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(Box::new(f));
+    wait_to_write(Box::new(f));
     write_waiting()
 }
 
@@ -303,10 +310,7 @@ pub fn save(
     if crate::accounts::read_only(m) {
         return; // --render leaves config.json as it was
     }
-    WAITING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(Box::new(f));
+    wait_to_write(Box::new(f));
     m.later(write_waiting, move |m, r| match r {
         Ok(()) => crate::frame::Out::Idle,
         Err(e) => {
@@ -319,10 +323,7 @@ pub fn save(
 /// For tests: queues a change without writing it.
 #[doc(hidden)]
 pub fn queue(f: impl Fn(&mut rush_state::Config) + Send + 'static) {
-    WAITING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(Box::new(f));
+    wait_to_write(Box::new(f));
 }
 
 /// For tests: no writer takes the changes queued while it's held.

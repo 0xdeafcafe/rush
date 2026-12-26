@@ -5,10 +5,18 @@ use crate::config::{hold, hold_writers, queue, save, write_waiting};
 use crate::screens::accounts::askrush::on_config;
 use crate::screens::settings::{config, config_mut, use_store};
 
+/// A rush folder of this test's own: others run beside it.
+fn own_folder() -> tempfile::TempDir {
+    let d = tempfile::tempdir().expect("a temp dir");
+    rush_state::set_thread_dir(Some(d.path().to_path_buf()));
+    d
+}
+
 /// A change is made in Settings' copy of the config too, so a setting
 /// changed there afterwards doesn't save the old value back.
 #[test]
 fn a_change_reaches_settings_copy() {
+    let _d = own_folder();
     let mut m = crate::new_model("t");
     use_store(&mut m, rush_state::Store::load());
     let mark = "settings-copy-test".to_string();
@@ -26,6 +34,7 @@ fn a_change_reaches_settings_copy() {
 /// whole save after doesn't write the old value back.
 #[test]
 fn a_kept_change_is_held() {
+    let _d = own_folder();
     let mut m = crate::new_model("t");
     use_store(&mut m, rush_state::Store::load());
     hold(&mut m, |c| c.set_view("agent"));
@@ -36,6 +45,7 @@ fn a_kept_change_is_held() {
 /// to be written keeps that change.
 #[test]
 fn an_outside_reload_keeps_waiting_changes() {
+    let _d = own_folder();
     let mut m = crate::new_model("t");
     use_store(&mut m, rush_state::Store::load());
     {
