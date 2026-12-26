@@ -12,9 +12,10 @@
 //! Where no call can be moved, its agent refreshes the cache instead, where
 //! it can (SubagentKeeper::refresh), as often as the wait needs and the rule
 //! allows. The subagent's own next request starts all of this over. A
-//! refresh that missed the cache ends them for its subagent, and two in a
-//! row for the session's agent; one that failed is tried again while there
-//! is time.
+//! refresh that missed the cache ends them for that wait, and a second one
+//! in a row for its subagent, until it has compacted; misses of two
+//! subagents in a row end them for the session's agent. One that failed is
+//! tried again while there is time.
 //!
 //! A subagent that ended with a job of its own running (a command or a
 //! subagent in the background, a Monitor) is woken as that ends, so it's
@@ -58,9 +59,10 @@ const POLL_RETURNS: Ms = 280_000;
 const POLL_LEAD: Ms = 20_000;
 
 /// How many refreshes in a row may miss their caches before none is asked
-/// of this agent process again: what changes a fork's request from its
-/// subagent's changes every one's. And how many may fail for one request of
-/// a subagent's before its cache is let go.
+/// again: one subagent's, for it, and as many subagents', for this agent
+/// process, as what changes a fork's request from its subagent's changes
+/// every one's. And how many may fail for one request of a subagent's
+/// before its cache is let go.
 const MISSES: u32 = 2;
 const FAILS: u32 = 2;
 
@@ -212,9 +214,9 @@ pub(crate) struct SubWatch {
     refresh: bool,
     /// Why no refresh is made for now: the session's account is at a limit.
     pub halt: Option<&'static str>,
-    /// The subagents a refresh missed the cache of, and how many refreshes
-    /// did in a row.
-    missed: HashSet<String>,
+    /// The subagents whose last refresh missed the cache, and how many
+    /// subagents' did in a row.
+    missed: HashMap<String, Missed>,
     misses: u32,
     /// The smallest context a refresh was compacted at instead of reading
     /// it (0: none was): its agent compacts any as big.
@@ -222,6 +224,24 @@ pub(crate) struct SubWatch {
     /// Whether why it can't was said, and whether it is asked for no more.
     told: bool,
     off: bool,
+}
+
+/// A subagent's refreshes that missed its cache, the last ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Missed {
+    /// How many in a row.
+    n: u32,
+    /// Its context at the last, and when it had made its last request.
+    context: i64,
+    request: Ms,
+}
+
+impl Missed {
+    /// Whether a subagent of this context is past it: it has compacted
+    /// since, so its requests begin otherwise now.
+    fn over(&self, context: i64) -> bool {
+        context < self.context / 2
+    }
 }
 
 /// A shell command that ended, and how long it took.
@@ -758,7 +778,11 @@ impl SubWatch {
             "its agent can't refresh a cache now: rush's module isn't ready"
         } else if task.is_empty() {
             "its task isn't known"
-        } else if self.missed.contains(sub) {
+        } else if self
+            .missed
+            .get(sub)
+            .is_some_and(|m| !m.over(f.context) && (m.n >= MISSES || m.request == f.last))
+        {
             "a refresh before missed its cache"
         } else if self.full > 0 && f.context >= self.full {
             "its context is so full a refresh would be compacted"
@@ -772,10 +796,10 @@ impl SubWatch {
     }
 
     /// What came of the refresh d asked for: whether it kept the cache. One
-    /// that wrote the context again costs as much as the lapse, so the
-    /// subagent gets no other. One that wrote far less than the context was
-    /// compacted first: that tells how big a context may be, and nothing of
-    /// the others' refreshes.
+    /// that wrote the context again costs as much as the lapse, so this wait
+    /// gets no other, and a second in a row ends them for the subagent. One
+    /// that wrote far less than the context was compacted first: that tells
+    /// how big a context may be, and nothing of any other refresh.
     pub fn refreshed(&mut self, d: &Decided, r: &Result<Refreshed, String>) -> bool {
         let missed = r
             .as_ref()
@@ -783,17 +807,25 @@ impl SubWatch {
         let kept = r.is_ok() && !missed;
         if kept {
             self.misses = 0;
+            self.missed.remove(&d.sub);
         }
-        if missed {
-            self.missed.insert(d.sub.clone());
-            if r.as_ref().is_ok_and(|t| compacted(d, t)) {
-                self.full = match self.full {
-                    0 => d.seen.context,
-                    n => n.min(d.seen.context),
-                };
-            } else {
-                self.misses += 1;
-            }
+        if missed && r.as_ref().is_ok_and(|t| compacted(d, t)) {
+            self.full = match self.full {
+                0 => d.seen.context,
+                n => n.min(d.seen.context),
+            };
+        } else if missed {
+            let before = self.missed.get(&d.sub);
+            let n = before
+                .filter(|m| !m.over(d.seen.context))
+                .map_or(0, |m| m.n);
+            self.misses += u32::from(n == 0);
+            let m = Missed {
+                n: n + 1,
+                context: d.seen.context,
+                request: d.seen.last_request,
+            };
+            self.missed.insert(d.sub.clone(), m);
         }
         if let Some(f) = self.subs.get_mut(&d.sub) {
             f.refreshing = false;
@@ -2169,7 +2201,8 @@ mod tests {
     }
 
     /// A refresh of a context so big that its agent compacts it: it says
-    /// how big one may be, and stops no other subagent's.
+    /// how big one may be, and stops no refresh of a smaller one, its own
+    /// subagent's after it compacts included.
     #[test]
     fn a_full_context_is_not_refreshed_again() {
         let t0 = 1_000 * MIN;
@@ -2183,6 +2216,14 @@ mod tests {
         });
         assert!(!w.refreshed(&d, &r));
         assert_eq!((w.full, w.misses), (365_500, 0));
+        for (n, tokens, want) in [(1, 366_000, false), (2, 90_000, true)] {
+            let from = t0 + n * 10 * MIN;
+            let mut m = asked(&format!("n{n}"), &[(&format!("tn-{n}"), "Fetch", "")]);
+            m.tokens = wrote(tokens);
+            w.message(&m, from);
+            let got = refreshes(&looks(&mut w, from, from + 4 * MIN + 1_000));
+            assert_eq!(!got.is_empty(), want, "{tokens}: {got:?}");
+        }
         for (n, context, want) in [(2, 366_000, false), (3, 200_000, true)] {
             starts(&mut w, &format!("agent-{n}"), &format!("a{n}"), context, t0);
             let got = refreshes(&looks(&mut w, t0, t0 + 4 * MIN + 1_000));
@@ -2255,13 +2296,28 @@ mod tests {
             let asks = w.look(at + 2_000);
             assert_eq!(asks.iter().any(|d| d.sub == "agent-9"), goes_on);
         }
-        // One subagent's miss is no other's, but it gets none again.
+        // One subagent's miss ends its refreshes for that wait. The next
+        // tries again, and a second miss in a row ends them until it has
+        // compacted. None of it is another subagent's.
         let mut w = waiting(t0, 100_000);
-        let d = w.look(at).remove(0);
-        w.refreshed(&d, &miss);
-        let t1 = t0 + 10 * MIN;
-        w.message(&asked("m2", &[("tu-2", "Fetch", "")]), t1);
-        assert!(refreshes(&looks(&mut w, t1, t1 + 10 * MIN)).is_empty());
+        let ask = |w: &mut SubWatch, n: i64, tokens: i64| {
+            let from = t0 + n * 10 * MIN;
+            let mut m = asked(&format!("m{n}"), &[(&format!("tu-{n}"), "Fetch", "")]);
+            m.tokens = wrote(tokens);
+            w.message(&m, from);
+            w.look(from + 4 * MIN)
+        };
+        for n in 1..=2 {
+            let d = ask(&mut w, n, 100_000).remove(0);
+            assert_eq!(d.step, Step::Refresh, "wait {n}");
+            w.refreshed(&d, &miss);
+            let from = t0 + n * 10 * MIN;
+            let got = looks(&mut w, from + 4 * MIN + 1, from + 9 * MIN);
+            assert!(refreshes(&got).is_empty(), "wait {n}: {got:?}");
+        }
+        assert!(ask(&mut w, 3, 100_000).is_empty());
+        assert!(!w.gave_up(), "one subagent's misses end no other's");
+        assert_eq!(ask(&mut w, 4, 40_000)[0].step, Step::Refresh);
         // At a limit the cache lapses, and that's said.
         let mut w = waiting(t0, 100_000);
         w.halt = Some("its account is at a usage limit");
@@ -2279,7 +2335,14 @@ mod tests {
             (|w| drop(w.can(Err("not loaded".into()))), NOT_READY),
             (|w| w.ids.clear(), "its task isn't known"),
             (
-                |w| assert!(w.missed.insert("agent-1".into())),
+                |w| {
+                    let m = Missed {
+                        n: MISSES,
+                        context: 100_500,
+                        request: 0,
+                    };
+                    w.missed.insert("agent-1".into(), m);
+                },
                 "a refresh before missed its cache",
             ),
             (

@@ -3155,13 +3155,15 @@ its `task_progress`, so its cache isn't kept.
 
 **A miss** (the refresh wrote more than it read, and read under half the
 context: `subkeep::missed`) costs what the lapse would have. It ends
-refreshes for its subagent, and a second one in a row for the agent process:
-`subagent-cache-refresh-off` with why. One that failed cost nothing, and is
-tried once more while over 3 seconds of the cache are left; the module begins
-none later than that. A context as
+refreshes for that wait of its subagent; a second in a row ends them for the
+subagent until it has compacted (its context under half of what it was). Two
+subagents missing in a row, with no refresh kept between, end them for the
+agent process: `subagent-cache-refresh-off` with why. One that failed cost
+nothing, and is tried once more while over 3 seconds of the cache are left;
+the module begins none later than that. A context as
 big as Claude Code compacts at is compacted by the fork instead (it writes
-less than half of it): that isn't counted for the agent, but no context as
-big is refreshed again. The same
+less than half of it): that is no miss, but no context as big is refreshed
+again, so the subagent's refreshes go on once it has compacted. The same
 event says, once, that this Claude Code didn't load the module. What makes a
 fork miss is a tool list unlike its subagent's: in Code Mode, Claude Code
 2.1.328 leaves `Poll` out of a fork of a subagent that was started with it.
