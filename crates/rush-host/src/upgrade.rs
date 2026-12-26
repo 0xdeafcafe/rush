@@ -209,6 +209,9 @@ pub fn why_stays(i: &Info, exe: &Path) -> Option<String> {
         .then(|| "its rush is too old to move to one in another folder · /restart it".into())
 }
 
+/// Sessions staying on the rush they run, each with why.
+pub type Left = Vec<(String, String)>;
+
 /// Why a host on a newer rush than the one asking stays.
 pub const NEWER: &str = "it runs a newer rush than this one";
 
@@ -257,8 +260,8 @@ pub struct Rehost {
     pub asked: Vec<String>,
     /// How many of those were between turns, and have moved.
     pub now: usize,
-    /// The ones left where they are, each with why.
-    pub left: Vec<(String, String)>,
+    /// The ones left where they are.
+    pub left: Left,
 }
 
 /// Asks session id's host and those of every agent it spawned, theirs

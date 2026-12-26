@@ -413,9 +413,8 @@ pub struct Lister {
     /// A sweep asks again a host whose last move failed: you asked.
     /// Rust-only.
     pub retry: bool,
-    /// The sessions the last sweep found staying on the rush they run,
-    /// each with why. Rust-only.
-    pub left: Vec<(String, String)>,
+    /// The sessions the last sweep found staying. Rust-only.
+    pub left: crate::upgrade::Left,
     /// The last listing for the list (list_hosts): every session as a
     /// HostInfo, where each is by id, and the Infos of those awake.
     hosts: Option<Arc<Vec<HostInfo>>>,
@@ -827,7 +826,7 @@ fn sweep_over(
     installed: BinStamp,
     restart_due: bool,
     retry: bool,
-) -> ((usize, usize, usize, usize), Vec<(String, String)>) {
+) -> ((usize, usize, usize, usize), crate::upgrade::Left) {
     let (mut stale, mut moved, mut gone) = (0, 0, 0);
     let (mut left, mut now, mut newer) = (Vec::new(), Vec::new(), Vec::new());
     let exe = LazyLock::new(|| crate::reload::installed_exe().map_err(|e| e.to_string()));
