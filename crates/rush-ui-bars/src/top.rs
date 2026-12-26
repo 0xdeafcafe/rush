@@ -308,7 +308,10 @@ pub fn provider_usage(m: &Model, rows: &[AcctRow], now: Ms, room: usize) -> Line
         if r.head && rows.iter().any(|a| !a.head && a.kind == r.kind) {
             continue;
         }
-        let provider = m.reg.provider_of(&r.kind);
+        let provider = match r.kind.as_str() {
+            "glm-claude" | "glm-pi" => "glm".to_owned(),
+            _ => m.reg.provider_of(&r.kind),
+        };
         let i = groups
             .iter()
             .position(|(p, _)| *p == provider)
@@ -318,6 +321,13 @@ pub fn provider_usage(m: &Model, rows: &[AcctRow], now: Ms, room: usize) -> Line
             });
         let accounts = &mut groups[i].1;
         if let Some(old) = accounts.iter_mut().find(|a| {
+            // Both bridges read the same Coding Plan key. The cache uses
+            // a harness directory as the account ID for each reading.
+            let shared =
+                |row: &AcctRow| row.head && matches!(row.kind.as_str(), "glm-claude" | "glm-pi");
+            if shared(a) && shared(r) {
+                return true;
+            }
             if !r.q.account.is_empty() && !a.q.account.is_empty() {
                 a.q.account == r.q.account
             } else {

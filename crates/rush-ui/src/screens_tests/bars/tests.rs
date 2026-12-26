@@ -886,3 +886,39 @@ fn every_account_groups_the_provider_and_includes_single_plans() {
         assert!(render(room).width() <= room, "{room}");
     }
 }
+
+#[test]
+fn shared_glm_plan_uses_one_fresh_meter_even_with_distinct_cache_ids() {
+    use crate::accounts::AcctRow;
+    let mut m = model(140);
+    m.reg = Registry::new();
+    let reading = |kind: &str, percent: f64, age: Ms| {
+        let mut r = AcctRow {
+            kind: kind.into(),
+            head: true,
+            ..Default::default()
+        };
+        r.q.account = format!("{kind}:/config/rush/{kind}");
+        r.q.fetched_at = NOW - age;
+        r.q.windows.push(Window {
+            label: "5h".into(),
+            percent,
+            ..Default::default()
+        });
+        r
+    };
+    let mut rows = [
+        reading("glm-pi", 30.0, 0),
+        reading("glm-claude", 28.0, 1000),
+    ];
+    for _ in 0..2 {
+        assert_eq!(top::provider_usage(&m, &rows, NOW, 120).plain(), "glm 30%");
+        assert_eq!(top::provider_usage(&m, &rows, NOW, 6).plain(), "▲ 30%");
+        rows.reverse();
+    }
+    rows[1] = reading("glm", 41.0, 0);
+    assert_eq!(
+        top::provider_usage(&m, &rows, NOW, 120).plain(),
+        "glm 30% 41%"
+    );
+}
