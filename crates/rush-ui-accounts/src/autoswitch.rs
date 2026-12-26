@@ -240,6 +240,7 @@ pub fn kind_limit_stopped(m: &Model, k: &str) -> bool {
     let c = cfg(m);
     m.agents.iter().any(|a| {
         a.rush
+            && a.peer.is_empty()
             && a.kind.as_str() == k
             && a.job.detail.starts_with("usage limit")
             && c.profile_for(&a.job.cwd, &a.profile).limit() != LIMIT_WAIT

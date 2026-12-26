@@ -50,6 +50,8 @@ pub enum EdgeAct {
     /// A part of the chip: the Start sheet on that row, as #model and
     /// #effort open it.
     Sheet(usize),
+    /// Another machine's New session sheet: what its next agent starts as.
+    There,
     /// The own worktree chip: switches whether a session started in the
     /// project gets a worktree of its own (#worktree on|off).
     Worktree(String),
@@ -186,12 +188,42 @@ fn labels(m: &mut Model, text: &str, w: usize) -> (Line, Line, String, Parts, Pa
     if typing_hash(text) {
         return (
             line([sp("rush command · enter runs it", DIM)]),
-            // What #new starts, or why it can't (view.go:2741 newPreview).
-            rush_ui_accounts::newcmd::new_preview(m, text).unwrap_or_default(),
+            // What #new starts, or why it can't (view.go:2741 newPreview);
+            // on another machine, that it's that one's.
+            match m.picked_head() {
+                Some(n) => line([
+                    sp("on ", DIM),
+                    spb(n.to_string(), rush_ui_base::heads::head_tint(n)),
+                ]),
+                None => rush_ui_accounts::newcmd::new_preview(m, text).unwrap_or_default(),
+            },
             String::new(),
             Vec::new(),
             Vec::new(),
         );
+    }
+    if let Some(n) = m.picked_head().map(str::to_string) {
+        // Typed here, run there: which machine, before which folder.
+        let mut tag = spb(format!(" {n} "), TAB_ON_FG);
+        tag.style.bg = rush_ui_base::heads::head_tint(&n);
+        let dir = m.head_dir_shown(&n);
+        let mut l = line([sp("new agent on ", DIM), tag, sp(" in ", DIM)]);
+        let from = l.width();
+        l.spans.push(sp(short_dir(&dir, 48), TEXT));
+        let left = vec![(from, l.width(), EdgeAct::There)];
+        let words = m
+            .heads()
+            .and_then(|h| h.start_of(&n))
+            .map(|s| s.words())
+            .unwrap_or_default();
+        // Until it has said, that they're its own is what's known.
+        let r = if words.is_empty() {
+            line([sp(format!("{n}'s own agents and keys"), DIM)])
+        } else {
+            line([sp(words, TEXT), sp(" ▾", FAINT)])
+        };
+        let right = vec![(0, r.width(), EdgeAct::There)];
+        return (l, r, "describe a task".into(), left, right);
     }
     let dir = start_dir(m);
     let lead = "new agent in ";
@@ -312,6 +344,10 @@ fn box_at(m: &mut Model, w: usize) -> InputBox {
         anchor: m.input.anchor,
         holder,
         lead: line([sp("❯ ", ORANGE)]),
+        edge: m
+            .picked_head()
+            .filter(|_| !m.keys_beside && !embedded)
+            .map(rush_ui_base::heads::head_tint),
         max_rows,
         top,
         // An empty box with nothing asked of it shows no cursor: the
@@ -451,6 +487,7 @@ fn edge_click(m: &mut Model, act: EdgeAct) -> Out {
             super::shelf::pick(m, o);
             Out::Draw
         }
+        EdgeAct::There => m.press("alt+m"),
         EdgeAct::Sheet(row) => rush_ui_accounts::startsheet::open_on(m, row, ""),
         EdgeAct::Worktree(project) => switch_worktree(m, &project),
         EdgeAct::Repo => match super::gitlink::offer(m) {
@@ -573,19 +610,16 @@ pub fn hint(m: &Model, w: usize) -> Option<Line> {
         // What left the box lately, and the key that brings it back
         // first, as under a Session's box (Rust-only).
         pairs.extend(brought_back(m));
-        if let Some(i) = a {
+        if a.is_some() {
             pairs.push(p("enter", "open"));
-            if !m.agents[i].rush {
-                pairs.push(p("ctrl+o", "reply"));
-            }
         }
         if needs > 0 {
             pairs.push(p("ctrl+n", &needs_label(needs)));
         }
-        pairs.push(p("ctrl+k", "go anywhere"));
-        if a.is_some() {
-            pairs.push(p("ctrl+r", "rename"));
+        if m.heads().is_some() {
+            pairs.push(p("ctrl+] e", "machine"));
         }
+        pairs.push(p("ctrl+k", "go anywhere"));
         if let Some(i) = a {
             let ag = &m.agents[i];
             if ag.halted() || ag.your_turn(m.now) {
@@ -602,11 +636,9 @@ pub fn hint(m: &Model, w: usize) -> Option<Line> {
             pairs.retain(|(k, _)| k != "ctrl+k");
             pairs.insert(0, p("esc · ctrl+6", "hide Agents"));
         }
-        // With one side on screen, how to have both is kept in view.
-        if let Some(v) = super::split::hint(m) {
-            let at = pairs.len().min(1);
-            pairs.insert(at, v);
-        }
+        // Only what this agent wants, and the ways to everything else:
+        // replying, renaming and the split are in f1's guide (Go's row
+        // had them too, view.go:2830).
         // f1, as under a Session's box: it opens the keys from anywhere,
         // ? only with nothing typed (Not Go's "? more").
         pairs.push(p("f1", "more"));

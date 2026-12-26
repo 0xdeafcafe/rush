@@ -1724,7 +1724,7 @@ impl Host {
             o.api_key = rush_state::api_key(&p);
             if o.api_key.is_empty() {
                 return Err(format!(
-                    "{} has no API key: add one in Settings › Providers",
+                    "{} has no API key: add one in Models › Providers",
                     self.reg.provider_label(&p)
                 ));
             }

@@ -555,6 +555,12 @@ fn send_reply(m: &mut Model, key: &str, text: &str) -> Out {
     if let Some(v) = m.session.as_mut() {
         v.sel.clear(); // back to typing
     }
+    // The agent wrote it: one rush would run as a command of its own is
+    // yours to send, once you've read it (Rust-only).
+    if text.trim_start().starts_with(['#', '/', '!']) {
+        m.flash("that's a command · it's in your message box to look at first");
+        return Out::Draw;
+    }
     match super::keys::send(m, key, false) {
         Out::Pass | Out::Idle => Out::Draw,
         o => o,
@@ -598,6 +604,9 @@ pub fn act_on_needs(m: &mut Model, key: &str, kind: &str, text: &str) -> Out {
                 v.sel.clear(); // back to typing
             }
             m.flash("type your answer · enter sends it");
+        }
+        "link" if !rush_core::text::web_url(text) => {
+            m.flash_err("that isn't a web page's link · it's left closed");
         }
         "link" => {
             rush_ui_accounts::signin::browse(text);

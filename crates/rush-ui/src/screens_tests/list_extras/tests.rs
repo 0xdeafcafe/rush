@@ -88,22 +88,12 @@ fn screen(m: &mut Model) -> Vec<String> {
 // ---- the Agents box and its keys (view.go promptLines) ----
 
 /// The box sits over the row of keys at the foot, as wide as the screen,
-/// its edge saying where a new agent starts; the keys say what you can
-/// do now, at Go's widths.
+/// its edge saying where a new agent starts; the keys say only what the
+/// picked agent wants and the ways to everything else.
 #[test]
 fn prompt_box_and_keys() {
-    for (w, keys) in [
-        (
-            120,
-            // Room for the Session beside the list: the way back to both
-            // follows open (view.go:2853 splitHint).
-            "  enter open  ·  shift+← · #view split back to side by side  ·  ctrl+o reply  ·  ctrl+n 1 needs you  ·  f1 more",
-        ),
-        (
-            70,
-            "  enter open  ·  ctrl+o reply  ·  ctrl+n 1 needs you  ·  f1 more",
-        ),
-    ] {
+    let keys = "  enter open  ·  ctrl+n 1 needs you  ·  ctrl+k go anywhere  ·  f1 more";
+    for w in [120, 80] {
         let mut m = fleet();
         m.w = w;
         let f = screen(&mut m);

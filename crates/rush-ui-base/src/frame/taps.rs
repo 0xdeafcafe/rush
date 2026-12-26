@@ -17,6 +17,8 @@ pub enum Tap {
     Command(String),
     /// A column's name: the rows sorted by it.
     Sort(&'static str),
+    /// The machine whose agents the list shows.
+    Head(crate::heads::Pick),
     /// The rows below the list's last.
     More,
     /// The picked agent, by its preview.
@@ -151,6 +153,20 @@ impl Model {
         };
         keys_in(&out[foot], foot, spots);
         let list = !self.on_place();
+        let rule = self.top_h().saturating_sub(1);
+        if rule < foot {
+            spots.extend(
+                self.head_rule(self.w)
+                    .1
+                    .into_iter()
+                    .map(|(from, to, p)| Spot {
+                        y: rule,
+                        from,
+                        to,
+                        tap: Tap::Head(p),
+                    }),
+            );
+        }
         for (y, l) in out.iter().enumerate().take(self.top_h().min(foot)) {
             if let Some((a, _)) = cells(&l.plain(), "[ ]") {
                 for (from, k) in [(a.saturating_sub(1), "["), (a + 2, "]")] {
@@ -224,9 +240,8 @@ impl Model {
             } else if text.starts_with(" # ") {
                 keys_in(l, y, &mut rows);
             } else if !beside
-                && ["  ╭", "  │", "  ├", "  ╰"]
-                    .iter()
-                    .any(|p| text.starts_with(p))
+                && (self.card_at.0..self.card_at.1).contains(&y)
+                && self.focused().is_some()
             {
                 whole(y, Tap::Open);
             }
@@ -271,6 +286,10 @@ impl Model {
                     self.input = draft;
                 }
                 o
+            }
+            Tap::Head(p) => {
+                self.pick_head(p);
+                Out::Draw
             }
             Tap::Sort(by) => {
                 self.cfg.sort_by = by.into();

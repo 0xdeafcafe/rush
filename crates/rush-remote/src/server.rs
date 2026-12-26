@@ -1,5 +1,5 @@
 //! rush serve: an HTTP server in front of this machine's session hosts,
-//! for the web app and for rush on other machines. A serve with peers is a
+//! for the iPhone app and for rush on other machines. A serve with peers is a
 //! hub, proxying to theirs.
 //!
 //! After Go's internal/remote/server.go (Server :35, StartRequest :52,
@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
-use rush_core::adapter::{Profile, Registry, Session as AgentSession, migrated, read_history};
+use rush_core::adapter::{
+    ADDED_NOTE, Profile, Registry, Session as AgentSession, migrated, read_history,
+};
 use rush_core::event::{self, Event};
 use rush_core::wire::RawJson;
 use rush_host::{Away, Info};
@@ -35,11 +37,12 @@ use crate::ctx::Ctx;
 use crate::devices::{Device, Devices, LiveConns, device_name, same};
 use crate::expose::{Log, Up, expose, fields, say};
 use crate::http::{self, Request, Response};
+use crate::oidc::SignIns;
 use crate::pair::{PairCodes, Pairing};
 use crate::push::{Notice, Push, Subscription};
 use crate::rows;
 
-/// A new session as a remote client asks for it: what the web app's form
+/// A new session as a remote client asks for it: what an app's form
 /// offers, and nothing that reaches past the agent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -75,7 +78,7 @@ pub struct Session {
     pub alive: bool,
 }
 
-/// One machine the web app shows: this one, or a peer.
+/// One machine an app shows: this one, or a peer.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Machine {
     pub name: String,
@@ -96,13 +99,26 @@ pub type StartFn = Arc<dyn Fn(&StartRequest) -> Result<Info, String> + Send + Sy
 
 const COOKIE: &str = "rush_token";
 
+/// What a device may ask of another machine through this one.
+const PROXIED: [&str; 7] = [
+    "sessions", "agents", "machines", "others", "git", "feed", "push",
+];
+
+/// What a sign-in made with nothing but a request may send.
+const STRANGER_MOST: usize = 1 << 20;
+
+/// The bearer token's place among what's open (LiveConns), which no
+/// device's id is.
+const BY_TOKEN: &str = "token";
+
 /// One machine's rush serve.
 pub struct Server {
     pub config: Config,
     /// The peers are remote.json's as it is now, not config's as serve
     /// began: one added, changed or removed is so at once. Rust-only.
     pub live_peers: bool,
-    pub token: String,
+    /// Another once a device is unpaired: see revoke_device.
+    token: Mutex<String>,
     /// Starts a session as rush session start does.
     pub start: Option<StartFn>,
     /// Sends notifications, when set up.
@@ -116,6 +132,7 @@ pub struct Server {
     pub(crate) pairs: PairCodes,
     pub(crate) devs: Devices,
     pub(crate) live: LiveConns,
+    signins: SignIns,
     /// Each SSH device's rush.
     pub(crate) tuis: crate::sshd::Tuis,
 }
@@ -125,7 +142,7 @@ impl Server {
         Server {
             config,
             live_peers: false,
-            token,
+            token: Mutex::new(token),
             start: None,
             push: None,
             reg,
@@ -134,6 +151,7 @@ impl Server {
             pairs: PairCodes::default(),
             devs: Devices::default(),
             live: LiveConns::default(),
+            signins: SignIns::default(),
             tuis: crate::sshd::Tuis::default(),
         }
     }
@@ -159,28 +177,42 @@ impl Server {
         if p == "/api/login" && r.method == "POST" {
             return self.login(r);
         }
+        if p.starts_with("/api/oidc") {
+            return self.oidc(r);
+        }
         if p == "/api/logout" && r.method == "POST" {
-            return logout(r);
+            return self.logout(r);
         }
         if p.starts_with("/api/") || p.starts_with("/m/") {
             return self.auth(r);
         }
-        if !current().web {
-            return text(
-                404,
-                "The web app is off on this machine: Settings › Remote in rush turns it on.\n",
-            );
-        }
-        let mut resp = crate::web::serve(r);
-        // FileServer drops it from an error.
-        if resp.status < 400 && resp.get("Cache-Control").is_empty() {
-            resp.set("Cache-Control", "no-cache");
-        }
-        resp
+        // No pages: what's here is for rush and the iPhone app. A link from
+        // Pair a device opened in a browser says so (Rust-only).
+        text(
+            404,
+            "This is rush, and it has no web pages. Connect to it from rush on another computer with #connect and this link, or scan its code in Rush on your iPhone.\n",
+        )
     }
 
     fn token_ok(&self, t: &str) -> bool {
-        !t.is_empty() && same(t.as_bytes(), self.token.as_bytes())
+        let own = self.token.lock().unwrap_or_else(|e| e.into_inner());
+        !t.is_empty() && same(t.as_bytes(), own.as_bytes())
+    }
+
+    /// How long a body r may send: one that isn't signed in has nothing
+    /// long to say, and it's read before it's answered (Rust-only).
+    pub(crate) fn body_most(&self, r: &Request) -> usize {
+        let known = match r.header("authorization").strip_prefix("Bearer ") {
+            Some(b) => self.token_ok(b),
+            None => r
+                .cookie(COOKIE)
+                .is_some_and(|c| self.devs.web(&c).is_some()),
+        };
+        if known {
+            http::BODY_MOST
+        } else {
+            STRANGER_MOST
+        }
     }
 
     /// Lets through a request with the token, as a bearer (rush on another
@@ -191,7 +223,10 @@ impl Server {
             if !self.token_ok(b) {
                 return fail(401, "bad token");
             }
-            return self.api(r, None);
+            let live = self.live.add(BY_TOKEN, r.ctx.clone());
+            let mut resp = self.api(r, None);
+            resp.hold = Some(Box::new((live, resp.hold.take())));
+            return resp;
         }
         let Some(c) = r.cookie(COOKIE) else {
             return fail(401, "sign in");
@@ -209,7 +244,7 @@ impl Server {
             // revoked: at the app's first request, which it makes alone.
             dev = Some(Device::default());
             if r.path == "/api/machines" {
-                match self.sign_in(r) {
+                match self.sign_in(r, "") {
                     Ok((d, set)) => {
                         dev = Some(d);
                         cookie = Some(set);
@@ -251,6 +286,15 @@ impl Server {
             }
         };
         if segs.first() == Some(&"m") && segs.len() >= 3 {
+            // A device asks another machine only for what it's for: never
+            // to pair or sign in there with this one's token. The names are
+            // matched as they're sent, so an escaped one isn't one of them.
+            if cookie.is_some()
+                && !(segs.get(2) == Some(&"api")
+                    && segs.get(3).is_some_and(|s| PROXIED.contains(s)))
+            {
+                return fail(403, "that can't be asked of another machine");
+            }
             return self.proxy(r, segs[1]);
         }
         match segs.as_slice() {
@@ -294,10 +338,13 @@ impl Server {
                 "POST" => self.feed_post(r),
                 _ => allow(false, "GET, HEAD, POST").unwrap_or_else(|| fail(405, "")),
             },
+            // Only this machine makes codes: a device that could would let
+            // itself back in once it's unpaired (Rust-only).
+            ["api", "pair"] if cookie.is_some() => fail(403, "pair a device on the machine itself"),
             ["api", "pair"] => allow(m == "POST", "POST").unwrap_or_else(|| self.pair(r)),
             ["api", "devices"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.list_devices()),
             ["api", "devices", id, "revoke"] if !id.is_empty() => {
-                allow(m == "POST", "POST").unwrap_or_else(|| self.revoke_device(id))
+                allow(m == "POST", "POST").unwrap_or_else(|| self.revoke_device(id, cookie))
             }
             ["api", "push"] => match m {
                 "GET" | "HEAD" => self.push_key(),
@@ -331,6 +378,8 @@ impl Server {
             /// A phone pairing: see pair.rs.
             #[serde(alias = "Code")]
             code: String,
+            /// What another machine's rush is called, for Devices.
+            name: String,
         }
         let parsed = read_json::<In>(r, 1 << 20);
         let ok = self.same_origin(r)
@@ -342,8 +391,18 @@ impl Server {
             std::thread::sleep(self.bad_guess);
             return fail(401, "that isn't this machine's token");
         }
-        match self.sign_in(r) {
-            Ok((_, set)) => {
+        let name = parsed.map(|i| i.name).unwrap_or_default();
+        self.let_in(r, &name, "code")
+    }
+
+    /// Signs r in, as a device called name; how is what it showed.
+    fn let_in(&self, r: &Request, name: &str, how: &str) -> Response {
+        match self.sign_in(r, name) {
+            Ok((d, set)) => {
+                rush_events::log(
+                    "device-paired",
+                    fields(json!({ "id": d.id, "name": d.name, "how": how })),
+                );
                 let mut resp = write_json(&json!({ "name": self.config.name }));
                 resp.add("Set-Cookie", &set);
                 resp
@@ -352,9 +411,49 @@ impl Server {
         }
     }
 
+    /// Signing in with your own provider (oidc.rs): none of it is there
+    /// unless remote.json names one, as it is now.
+    fn oidc(&self, r: &Request) -> Response {
+        let Some(c) = current().oidc.filter(crate::oidc::Oidc::on) else {
+            return fail(404, "not found");
+        };
+        let asked = r.method == "POST"
+            && self.same_origin(r)
+            && r.header("content-type").starts_with("application/json");
+        match (r.path.as_str(), r.method.as_str()) {
+            ("/api/oidc", "GET") => write_json(&json!({ "on": true })),
+            ("/api/oidc/start", "POST") if asked => match read_json(r, 8 << 10)
+                .and_then(|q: crate::oidc::Start| self.signins.begin(&c, q))
+            {
+                Ok(s) => write_json(&s),
+                Err(e) => fail(400, &e),
+            },
+            ("/api/oidc/callback", "GET") => match self.signins.back(&c, r) {
+                Ok(page) => page,
+                Err(e) => text(403, &format!("Not signed in: {e}\n")),
+            },
+            ("/api/oidc/finish", "POST") if asked => {
+                let q = read_json::<crate::oidc::Got>(r, 8 << 10).unwrap_or_default();
+                if self.signins.finish(&c, &q.code, &q.verifier) {
+                    self.let_in(r, &q.name, "oidc")
+                } else {
+                    // No pause: nobody guesses 256 bits, and a stranger's
+                    // wait would hold a connection.
+                    fail(401, "that sign-in ran out, or was used: start again")
+                }
+            }
+            _ => fail(404, "not found"),
+        }
+    }
+
     /// Makes this browser a device of its own; the cookie that says so.
-    fn sign_in(&self, r: &Request) -> Result<(Device, String), String> {
-        let (tok, dev) = self.devs.add_web(&device_name(r.header("user-agent")))?;
+    /// named is what another machine's rush says it's called.
+    fn sign_in(&self, r: &Request, named: &str) -> Result<(Device, String), String> {
+        let kind = device_name(r.header("user-agent"));
+        let (tok, dev) = self.devs.add_web(&match device_word(named).as_str() {
+            "" => kind,
+            n => format!("{n} · {kind}"),
+        })?;
         let mut c = format!(
             "{COOKIE}={tok}; Path=/; Max-Age={}; HttpOnly",
             400 * 24 * 3600
@@ -395,6 +494,8 @@ impl Server {
     fn agents(&self) -> Response {
         // The one a session starts with when none is named (session.rs).
         let c = rush_state::Store::load().config;
+        // Those you added since serve started, too.
+        rush_providers::apis::sync(&self.reg, &c);
         let first = c
             .profile_for("", "")
             .pick(&Default::default())
@@ -413,6 +514,7 @@ impl Server {
     }
 
     fn agent_choices(&self, kind: &str) -> Response {
+        rush_providers::apis::sync(&self.reg, &rush_state::Store::load().config);
         let Some(a) = rush_host::kind::installed(&self.reg)
             .into_iter()
             .find(|a| a.kind().as_str() == kind)
@@ -420,11 +522,16 @@ impl Server {
             return fail(404, "agent unavailable on this machine");
         };
         let mut choices = self.reg.choices_of(kind).unwrap_or_default();
-        if choices.models.is_empty()
+        // Those you added yourself don't stand in for the ones it finds.
+        if choices.models.iter().all(|m| m.note == ADDED_NOTE)
             && let Some(lister) = a.model_lister()
             && let Some(profile) = self.reg.profiles_of(&a).first()
         {
-            choices.models = lister.list_models(profile);
+            for m in lister.list_models(profile) {
+                if !choices.models.iter().any(|x| x.id == m.id) {
+                    choices.models.push(m);
+                }
+            }
         }
         let models: Vec<_> = choices
             .models
@@ -509,6 +616,8 @@ impl Server {
         if let Err(e) = self.allowed_cwd(&req.cwd) {
             return fail(403, &e);
         }
+        // An API added since serve started can be started on, too.
+        rush_providers::apis::sync(&self.reg, &rush_state::Store::load().config);
         let Some(start) = &self.start else {
             return fail(501, "this serve can't start sessions");
         };
@@ -633,14 +742,19 @@ impl Server {
         let Some(p) = peer.filter(|_| rest.starts_with("/api/")) else {
             return fail(404, "no such machine");
         };
+        if !plain_path(rest) {
+            return fail(400, "that isn't a path rush has");
+        }
         let mut url = format!("{}{rest}", p.url.trim_end_matches('/'));
         if !r.query.is_empty() {
             url.push('?');
             url.push_str(&r.query);
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
+        let agent = match crate::client::agent_for(&p) {
+            Ok(a) => a,
+            Err(e) => return fail(502, &format!("{name}: {e}")),
+        };
+        let agent: ureq::Agent = agent
             // A machine that's asleep says nothing at all. The body has no
             // limit: a stream's is as long as it's open.
             .timeout_resolve(Some(Duration::from_secs(5)))
@@ -673,7 +787,11 @@ impl Server {
             }
             b = b.header(k.as_str(), v.as_str());
         }
-        b = b.header("Authorization", format!("Bearer {}", p.token));
+        let (k, v) = match p.sign() {
+            Ok(s) => s,
+            Err(e) => return fail(502, &e),
+        };
+        b = b.header(k, v);
         let sent = match b.body(r.body.clone()) {
             Ok(req) => agent.run(req),
             Err(e) => return fail(502, &format!("{name} can't be reached: {e}")),
@@ -698,16 +816,35 @@ impl Server {
         }
         let mut headers = Vec::new();
         for (k, v) in res.headers() {
+            // Its answer comes from this machine's address: it sets no
+            // cookie here and is no page or script (Rust-only).
             let k = k.as_str();
-            if matches!(
+            if !matches!(
                 k,
-                "connection" | "content-length" | "transfer-encoding" | "keep-alive"
+                "content-type"
+                    | "content-encoding"
+                    | "cache-control"
+                    | "etag"
+                    | "last-modified"
+                    | "vary"
+                    | "allow"
+                    | "retry-after"
+                    | "x-accel-buffering"
             ) {
                 continue;
             }
-            if let Ok(v) = v.to_str() {
-                headers.push((k.to_string(), v.to_string()));
-            }
+            let Ok(v) = v.to_str() else { continue };
+            let kind = v.split(';').next().unwrap_or_default().trim();
+            let v = if k == "content-type"
+                && !["application/json", "text/event-stream", "text/plain"]
+                    .iter()
+                    .any(|t| kind.eq_ignore_ascii_case(t))
+            {
+                "application/octet-stream"
+            } else {
+                v
+            };
+            headers.push((k.to_string(), v.to_string()));
         }
         let mut body = res.into_body().into_reader();
         let mut out = Response::stream(
@@ -757,13 +894,7 @@ impl Server {
     /// The address phones reach this serve at: remote.json's origin, else
     /// the tailnet's name for it while it's reached over Tailscale.
     fn reached_at(&self) -> String {
-        if !self.config.origin.is_empty() {
-            return self.config.origin.trim_end_matches('/').to_string();
-        }
-        if current().reach != crate::config::REACH_TAILSCALE {
-            return String::new();
-        }
-        crate::expose::tailnet_url(&self.config)
+        crate::expose::reached_at(&self.config)
     }
 
     fn list_devices(&self) -> Response {
@@ -776,15 +907,69 @@ impl Server {
         write_json(&(!list.is_empty()).then_some(list))
     }
 
-    fn revoke_device(&self, id: &str) -> Response {
+    /// Unpairs a device. It could run agents here, and an agent can read
+    /// what you can, this machine's own token too: so that's another from
+    /// now on, and who signed in with the old one is let go. A device that
+    /// takes itself away only signs out (Rust-only).
+    fn revoke_device(&self, id: &str, cookie: Option<String>) -> Response {
+        let itself = cookie
+            .and_then(|c| self.devs.web(&c))
+            .is_some_and(|d| d.id == id);
         if !self.devs.revoke(id) {
             return fail(404, "no such device");
         }
+        self.ended(id, "unpaired");
+        if itself {
+            return write_json(&json!({}));
+        }
+        match crate::config::renew_token() {
+            Ok(t) => {
+                *self.token.lock().unwrap_or_else(|e| e.into_inner()) = t;
+                self.live.drop_device(BY_TOKEN);
+                rush_events::log("serve-token-renewed", fields(json!({ "why": "unpaired" })));
+            }
+            Err(e) => {
+                return fail(
+                    500,
+                    &format!(
+                        "it's unpaired, but this machine's own token couldn't be changed: {e}"
+                    ),
+                );
+            }
+        }
+        write_json(&json!({}))
+    }
+
+    /// What a device had open here ends with it.
+    fn ended(&self, id: &str, why: &str) {
         self.live.drop_device(id);
         if let Some(p) = &self.push {
             p.drop_device(id);
         }
-        write_json(&json!({}))
+        rush_events::log("device-ended", fields(json!({ "id": id, "why": why })));
+    }
+
+    /// Signs the caller out: its sign-in stops working here, not only in
+    /// the browser that forgets it (Rust-only; Go cleared the cookie).
+    fn logout(&self, r: &Request) -> Response {
+        let dev = r
+            .cookie(COOKIE)
+            .filter(|_| self.same_origin(r))
+            .and_then(|c| self.devs.web(&c));
+        let out = dev.is_some_and(|d| {
+            let gone = self.devs.revoke(&d.id);
+            if gone {
+                self.ended(&d.id, "signed out");
+            }
+            gone
+        });
+        let mut resp = write_json(&json!({ "signedOut": out }));
+        let mut c = format!("{COOKIE}=; Path=/; Max-Age=0; HttpOnly");
+        if is_https(r) {
+            c.push_str("; Secure");
+        }
+        resp.add("Set-Cookie", &c);
+        resp
     }
 
     fn push_key(&self) -> Response {
@@ -899,9 +1084,23 @@ impl Server {
                         if !resume {
                             send(w, "info", &data);
                         }
+                        let mut open = false;
                         history_events(&reg, &info, Time::default(), full, resume, &mut |t, b| {
+                            open = !matches!(t, "turn_end" | "cut");
                             replay.event(w, t, &b);
                         });
+                        // Its agent stopped mid-turn: nothing more of it
+                        // comes, so the view isn't left saying it works. A
+                        // resumed stream's info says it, after.
+                        if open && !resume {
+                            let end = Event::TurnEnd(event::TurnEnd {
+                                reason: "done".into(),
+                                ..Default::default()
+                            });
+                            if let Ok(b) = event::marshal(&end) {
+                                replay.event(w, "turn_end", b.as_bytes());
+                            }
+                        }
                         if !replay.finish(w) || (resume && !send(w, "info", &data)) {
                             return;
                         }
@@ -1451,14 +1650,15 @@ impl Server {
                 .map_err(|e| e.to_string())?;
         }
         {
-            let (cfg, c, l) = (self.config.clone(), ctx.clone(), log.clone());
+            let (c, l) = (ctx.clone(), log.clone());
             std::thread::Builder::new()
                 .name("serve-attach".into())
-                .spawn(move || crate::attach::attach_peers(&c, &cfg, &l))
+                .spawn(move || crate::attach::attach_peers(&c, &l))
                 .map_err(|e| e.to_string())?;
         }
         let exposed = expose(&ctx, self.config.clone(), addr.port(), log.clone(), sshd);
-        let r = http::serve(&ctx, ln, self.handler());
+        let s = self.clone();
+        let r = http::serve_with(&ctx, ln, self.handler(), Arc::new(move |r| s.body_most(r)));
         ctx.cancel();
         let _ = exposed.join();
         rush_events::log("serve-stopped", serde_json::Map::new());
@@ -1493,20 +1693,21 @@ pub(crate) fn go_dial_err(e: &ureq::Error, url: &str) -> String {
 fn secure(r: &mut Response) {
     r.set(
         "Content-Security-Policy",
-        "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     );
     r.set("X-Content-Type-Options", "nosniff");
     r.set("Referrer-Policy", "no-referrer");
 }
 
-fn logout(r: &Request) -> Response {
-    let mut c = format!("{COOKIE}=; Path=/; Max-Age=0; HttpOnly");
-    if is_https(r) {
-        c.push_str("; Secure");
-    }
-    let mut resp = Response::new(204, Vec::new());
-    resp.add("Set-Cookie", &c);
-    resp
+/// What a machine says it's called, safe to show: letters, digits and a
+/// few marks.
+pub(crate) fn device_word(s: &str) -> String {
+    let s: String = s
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+        .take(40)
+        .collect();
+    s.trim().into()
 }
 
 /// Whether the browser reached serve over HTTPS, itself or through what's
@@ -2196,7 +2397,7 @@ fn pump(ctx: &Ctx, c: &rush_host::Client, w: &mut dyn Write, replay: &mut Replay
     }
 }
 
-/// A host's line as the web app reads it, None for what it has no use for.
+/// A host's line as an app reads it, None for what it has no use for.
 pub fn wire_line(l: &[u8]) -> Option<Vec<u8>> {
     wire_event(l).map(|(_, bytes)| bytes)
 }
@@ -2264,7 +2465,7 @@ fn parse_cursor(c: &str) -> Option<(u64, u64)> {
     (at <= end).then_some((end, at))
 }
 
-/// ev from a saved transcript as the web app is told it. Claude Code's
+/// ev from a saved transcript as an app is told it. Claude Code's
 /// text in your name all comes as put there by it, since a live host says
 /// what you sent itself; read back, there's no host to, so what isn't a
 /// wrapper of the agent's own is yours, as the terminal has it.
@@ -2551,4 +2752,17 @@ fn text(code: u16, msg: &str) -> Response {
     r.set("Content-Type", "text/plain; charset=utf-8");
     r.set("X-Content-Type-Options", "nosniff");
     r
+}
+
+/// Whether every part of a path is itself: none a step up, or one that
+/// what's in front of the other machine would read as another path.
+fn plain_path(p: &str) -> bool {
+    p.strip_prefix('/').is_some_and(|p| {
+        p.split('/').all(|seg| {
+            let read = http::unescape_path(seg);
+            !matches!(read.as_str(), "" | "." | "..")
+                && !read.contains(['/', '\\', '%', '?', '#', ';'])
+                && !read.contains(char::is_control)
+        })
+    })
 }

@@ -304,7 +304,7 @@ pub fn location_summary(a: &Agent, root: &str) -> String {
         if is_temp(&a.job.cwd) {
             return format!("tmp/{}", base(&a.job.cwd));
         }
-        return tildify(&a.job.cwd);
+        return tildify(crate::heads::dir_of(a, &a.job.cwd));
     }
     let mut s = base(if root.is_empty() { &a.repo } else { root }).to_string();
     if !a.branch.is_empty() {
@@ -503,7 +503,7 @@ impl Model {
         let mut placed: HashMap<String, i64> = HashMap::new();
         for it in laid {
             let a = of(&it);
-            if !filters.iter().all(|f| f(self, a)) {
+            if !crate::heads::shows(self, a) || !filters.iter().all(|f| f(self, a)) {
                 continue;
             }
             regroup = regroup.min(group_turn(a, now, active_for, just_left_for));
@@ -718,7 +718,11 @@ impl Model {
                 let a = of(it);
                 cost += a.spend.cost;
                 if names.len() < 4 {
-                    names.push(one_line(&a.display_name));
+                    names.push(one_line(if self.picked_head().is_some() {
+                        crate::heads::row_name(a)
+                    } else {
+                        &a.display_name
+                    }));
                 }
             }
             let fold = self.folded(&g.name);
@@ -982,10 +986,11 @@ impl Model {
                 _ => None,
             })
             .map(|a| {
-                let n = if plain_one_line(&a.display_name) {
-                    a.display_name.len()
+                let said = crate::heads::row_name(a);
+                let n = if plain_one_line(said) {
+                    said.len()
                 } else {
-                    one_line_into(&mut name, &a.display_name);
+                    one_line_into(&mut name, said);
                     width(&name)
                 };
                 match self.badges(a, false).width() {
@@ -1823,7 +1828,7 @@ impl Model {
             None if live || busy => st(TEXT),
             None => st(DIM),
         };
-        let name = one_line(&a.display_name);
+        let name = one_line(crate::heads::row_name(a));
         let short = self.badges(a, false);
         let mut badges = short.clone();
         // What plugins put on its row, after its badges (view.go:2336).
@@ -1987,6 +1992,13 @@ impl Model {
             return fit(by, w);
         }
         let mut parts: Vec<Line> = Vec::new();
+        if !a.peer.is_empty() && self.picked_head().is_none() {
+            // The machine it runs on, when that isn't this one and the rule
+            // doesn't say so already. Rust-only.
+            let mut tag = spb(format!(" {} ", a.peer), TAB_ON_FG);
+            tag.style.bg = crate::heads::head_tint(&a.peer);
+            parts.push(line([tag]));
+        }
         let fk = folder_key(a, root);
         if let Some(t) = self.titles.get(fk)
             && !t.is_empty()

@@ -863,7 +863,7 @@ fn alt_keys_open_the_pickers() {
         // No harness installed here.
         assert_eq!(
             flash(&m),
-            "rush can't run any harness here yet · Settings › Config"
+            "rush can't run any harness here yet · Models › Config"
         );
         return;
     }

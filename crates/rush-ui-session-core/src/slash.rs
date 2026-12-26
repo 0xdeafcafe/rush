@@ -286,7 +286,8 @@ fn load_local(m: &mut Model, key: &str) {
     if conn(m, key).local_at.is_some_and(|at| now - at < LOCAL_FOR) {
         return;
     }
-    let Some(a) = agent(m, key).cloned() else {
+    // Another machine's says its own; those on disk here aren't its.
+    let Some(a) = agent(m, key).filter(|a| a.peer.is_empty()).cloned() else {
         return;
     };
     let kind = kind_of(m, key);

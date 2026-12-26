@@ -1,11 +1,11 @@
      !
-    ▄▄▄▄      rush    Agents   Projects   Harnesses   Settings                                                                                                                                 default
+    ▄▄▄▄      rush    Agents   Projects   Models   Settings                                                                                                                                    default
    ▀▀▀▀▀▀             Agents   Wall   [ ]                                                                                                                                0% cpu · – · 37.0G free · 80%
     RUSH      ● 1 needs you   ✻ 2 working
    ▀▀▀▀▀▀
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   AGENTS▾                                   COS╭─ ⌨ Keys ──────────────────────────────────────────────────────────────────────────────────────── f1 ─╮
-┃ Needs you  1 · $0.19                         │ ❯ ▏find a key by its keys or what it does                                                   140 keys │
+┃ Needs you  1 · $0.19                         │ ❯ ▏find a key by its keys or what it does                                                   141 keys │
 ▌ └─ ? fix the flaky tax rounding test ✻   $0.1│ ──────────────────────────────────────────────────────────────────────────────────────────────────── │ode   open in a terminal · /rush copies it here
 ▌      checkout · main                         │ Here · Agents and the Prompt ──────────────────────────────────────────────────────────────────────  │
 ▌        ╰ asks: Round half up, or half to even│ ▍ ↑                     the agent above                                                              │─────────────────────────────────────────────────
@@ -22,9 +22,10 @@
                                                │   ctrl+r                rename the agent                                                             │                                     │
 ┃ Today  1 · $1.71                             │   shift+tab · ⌥m        pick the next session's agent, model and effort                              │                                     │
 ┃ └─ · why does the ledger import tim… ✻   $1.7│   ctrl+] l · ⌥l         new sessions from a worktree agent: its worktree or main checkout            │                                     │
-┃      checkout · main                         │   ctrl+l                choose the folder, or move the agent                                         │                                     │
-                                               │   ctrl+y                open the agent's pull request                                                │                                     │
- ▸ Earlier  1 · $0.42   rename Invoice to Bill │   ctrl+t                pin the agent                                                                │                                     │
+┃      checkout · main                         │   ctrl+] e · ⌥e         the next machine: all of them, this one, or another you connected            │                                     │
+                                               │   ctrl+l                choose the folder, or move the agent                                         │                                     │
+ ▸ Earlier  1 · $0.42   rename Invoice to Bill │   ctrl+y                open the agent's pull request                                                │                                     │
+                                               │   ctrl+t                pin the agent                                                                │                                     │
                                                │   ctrl+s                group agents by the next                                                     │                                     │
                                                │   ctrl+p                split each section by project, or stop                                       │                                     │
                                                │   ctrl+x                stop the agent with all it started, and hide it                              │                                     │
@@ -32,19 +33,18 @@
                                                │   ctrl+d · ctrl+] d     stop the agent and put it away in Earlier, or bring it back                  │                                     │
                                                │   ctrl+b · ⌥g           tell the agent to keep going                                                 │                                     │
                                                │   ctrl+] p · ⌥p         tell the agent to land its work: commit, then merge its branch or pull requ… │                                     │
-                                               │   v                     a Claude Code agent's screen or its summary, with nothing typed              │                                     │
- ✦ Getting started  1/8                        │   [                     the agent's view before                                                      │                                     │
- ○ Start an agent                              │   ]                     the agent's next view                                                        │                                     │
- ○ Open its Session                            │   ctrl+n                the next agent that needs you                                                │                                     │
- ○ Run a command                               │   shift+← · ⌥←          less of the screen for the list                                              │                                     │
- ○ Jump to who needs you                       │   shift+→ · ⌥→          more of the screen for the list                                              │                                     │
- ○ Rename an agent                             │   ?                     the keys, with nothing typed                                                 │                                     │
- ○ Pin one to the top                          │   ctrl+g                write what's typed in your editor; with nothing typed, bring a Done agent b… │                                     │
- ○ Put one away                                │   ctrl+v · ⌘v           paste an image                                                               │                                     │
+ ✦ Getting started  1/8                        │   v                     a Claude Code agent's screen or its summary, with nothing typed              │                                     │
+ ○ Start an agent                              │   [                     the agent's view before                                                      │                                     │
+ ○ Open its Session                            │   ]                     the agent's next view                                                        │                                     │
+ ○ Run a command                               │   ctrl+n                the next agent that needs you                                                │                                     │
+ ○ Jump to who needs you                       │   shift+← · ⌥←          less of the screen for the list                                              │                                     │
+ ○ Rename an agent                             │   shift+→ · ⌥→          more of the screen for the list                                              │                                     │
+ ○ Pin one to the top                          │   ?                     the keys, with nothing typed                                                 │                                     │
+ ○ Put one away                                │   ctrl+g                write what's typed in your editor; with nothing typed, bring a Done agent b… │                                     │
  ✓ See all the keys                            │                                                                                                      │                                     │
                                                │ ↑↓ choose  ·  enter change its keys  ·  tab next section  ·  esc close                               │                                     │
  # for commands · #tips off hides this         ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ new agent in checkout ──────────────────────────────╮│  ╭─ open in a terminal, so it can't take messages here ─────────────────────────────────────────────────────────────────────────╮
 │ ❯ describe a task                                    ││  │ ❯ enter or → to talk to this agent                                                                                           │
 ╰──────────────────────────────────────────────────────╯│  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  enter open  ·  ctrl+o reply  ·  f1 more               │    enter · → type here  ·  ctrl+n next needing you
+  enter open  ·  ctrl+n 1 needs you  ·  f1 more         │    enter · → type here  ·  ctrl+n next needing you

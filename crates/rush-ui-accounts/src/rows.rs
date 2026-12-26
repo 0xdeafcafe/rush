@@ -1,7 +1,7 @@
 //! Every installed agent (a provider: Claude Code, Codex, Copilot…) can
 //! be signed in as one account at a time. Every agent runs from its own
 //! home (~/.claude, ~/.codex…); an account is a sign-in rush puts in that
-//! home when you switch to it. Settings › Providers shows them, a row an
+//! home when you switch to it. Models › Providers shows them, a row an
 //! agent or one of its accounts, each with its limits. After Go's
 //! internal/ui/accounts.go (acctRow :76, agentOrder :111, profileOf :136,
 //! acctKey :150, signInAccount :158, accountRows :183, switches :233,

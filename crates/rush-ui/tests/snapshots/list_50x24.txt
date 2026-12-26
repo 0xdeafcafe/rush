@@ -1,6 +1,6 @@
     RUSH     rush  ● 1 needs  ✻ 2
               ✻ default
-               Agents   Projects   Harnesses  ›
+               Agents   Projects   Models  ›
               Agents   Wall   [ ]
 ──────────────────────────────────────────────────
   AGENTS▾                             COST   TIME
@@ -10,15 +10,15 @@
 ▌        ╰ asks: Round half up, or half to even?
 
 ┃ Working  2 · $5.72
-  ↓ 13 more lines
-  ╭─ waiting on you ───────────────────────────╮
-  │  asks: Round half up, or half to even?     │
-  │                                            │
-  │                                            │
-  ├────────────────────────────────────────────┤
-  │  spent $0.19   │   out 0  cache 0   │   …  │
-  ╰────────────────────────────────────────────╯
+┃ ├─ ✳ add Apple Pay to chec… ✻ ↳1   $2.62    21m
+┃ │    checkout · feat/apple-pay
+  ↓ 11 more lines
+
+  waiting on you
+    asks: Round half up, or half to even?
+
+
 ╭─ new agent in checkout ────────────────────────╮
 │ ❯ describe a task                              │
 ╰────────────────────────────────────────────────╯
-  enter open  ·  ctrl+o reply  ·  f1 more
+  enter open  ·  ctrl+n 1 needs you  ·  f1 more

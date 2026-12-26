@@ -32,7 +32,7 @@ anthropic-pi,Anthropic,Pi,preview,True,stats,Usage history,no,declaration; see c
 anthropic-pi,Anthropic,Pi,preview,True,live,Running sessions,no,declaration; see caveats,not for a provider in another's harness yet
 anthropic-pi,Anthropic,Pi,preview,True,history,Past sessions,no,declaration; see caveats,not for a provider in another's harness yet
 anthropic-pi,Anthropic,Pi,preview,True,remote,Remote sessions,no,declaration; see caveats,
-anthropic-pi,Anthropic,Pi,preview,True,switch,Account switching,no,declaration; see caveats,"one API key, kept in Settings › Providers"
+anthropic-pi,Anthropic,Pi,preview,True,switch,Account switching,no,declaration; see caveats,"one API key, kept in Models › Providers"
 anthropic-pi,Anthropic,Pi,preview,True,signin,Sign-in,no,declaration; see caveats,"an API key, not a sign-in"
 anthropic-pi,Anthropic,Pi,preview,True,quota,Limits,no,declaration; see caveats,paid per token with the API key
 anthropic-pi,Anthropic,Pi,preview,True,pricing,Pricing,no,declaration; see caveats,"the provider's own prices, which rush doesn't know"
@@ -137,7 +137,7 @@ codex,OpenAI,Codex,tested,True,commands,Commands and skills,planned,declaration;
 codex,OpenAI,Codex,tested,True,btw,Side questions (btw),no,declaration; see caveats,
 codex,OpenAI,Codex,tested,True,dirs,cd and add-dir,no,declaration; see caveats,
 codex,OpenAI,Codex,tested,True,mcp,MCP,yes,declaration; see caveats,
-codex,OpenAI,Codex,tested,True,hooks,Hooks,no,declaration; see caveats,"no /hooks command; rush's gate and context guard as Codex's own trusted hooks once you turn it on (Settings › Harnesses › Codex), in every Codex session"
+codex,OpenAI,Codex,tested,True,hooks,Hooks,no,declaration; see caveats,"no /hooks command; rush's gate and context guard as Codex's own trusted hooks once you turn it on (Models › Harnesses › Codex), in every Codex session"
 codex,OpenAI,Codex,tested,True,plugins,Plugins,no,declaration; see caveats,
 codex,OpenAI,Codex,tested,True,statusline,Statusline,no,declaration; see caveats,
 codex,OpenAI,Codex,tested,True,screen,Its own screen,no,declaration; see caveats,
@@ -266,7 +266,7 @@ deepseek-claude,DeepSeek,Claude Code,preview,True,stats,Usage history,yes,declar
 deepseek-claude,DeepSeek,Claude Code,preview,True,live,Running sessions,no,declaration; see caveats,not for a provider in another's harness yet
 deepseek-claude,DeepSeek,Claude Code,preview,True,history,Past sessions,no,declaration; see caveats,not for a provider in another's harness yet
 deepseek-claude,DeepSeek,Claude Code,preview,True,remote,Remote sessions,no,declaration; see caveats,
-deepseek-claude,DeepSeek,Claude Code,preview,True,switch,Account switching,no,declaration; see caveats,"one API key, kept in Settings › Providers"
+deepseek-claude,DeepSeek,Claude Code,preview,True,switch,Account switching,no,declaration; see caveats,"one API key, kept in Models › Providers"
 deepseek-claude,DeepSeek,Claude Code,preview,True,signin,Sign-in,no,declaration; see caveats,"an API key, not a sign-in"
 deepseek-claude,DeepSeek,Claude Code,preview,True,quota,Limits,no,declaration; see caveats,paid per token with the API key
 deepseek-claude,DeepSeek,Claude Code,preview,True,pricing,Pricing,no,declaration; see caveats,"the provider's own prices, which rush doesn't know"
@@ -305,7 +305,7 @@ deepseek-pi,DeepSeek,Pi,preview,True,stats,Usage history,no,declaration; see cav
 deepseek-pi,DeepSeek,Pi,preview,True,live,Running sessions,no,declaration; see caveats,not for a provider in another's harness yet
 deepseek-pi,DeepSeek,Pi,preview,True,history,Past sessions,no,declaration; see caveats,not for a provider in another's harness yet
 deepseek-pi,DeepSeek,Pi,preview,True,remote,Remote sessions,no,declaration; see caveats,
-deepseek-pi,DeepSeek,Pi,preview,True,switch,Account switching,no,declaration; see caveats,"one API key, kept in Settings › Providers"
+deepseek-pi,DeepSeek,Pi,preview,True,switch,Account switching,no,declaration; see caveats,"one API key, kept in Models › Providers"
 deepseek-pi,DeepSeek,Pi,preview,True,signin,Sign-in,no,declaration; see caveats,"an API key, not a sign-in"
 deepseek-pi,DeepSeek,Pi,preview,True,quota,Limits,no,declaration; see caveats,paid per token with the API key
 deepseek-pi,DeepSeek,Pi,preview,True,pricing,Pricing,no,declaration; see caveats,"the provider's own prices, which rush doesn't know"
@@ -422,7 +422,7 @@ glm-claude,GLM,Claude Code,preview,True,stats,Usage history,yes,declaration; see
 glm-claude,GLM,Claude Code,preview,True,live,Running sessions,no,declaration; see caveats,not for a provider in another's harness yet
 glm-claude,GLM,Claude Code,preview,True,history,Past sessions,no,declaration; see caveats,not for a provider in another's harness yet
 glm-claude,GLM,Claude Code,preview,True,remote,Remote sessions,no,declaration; see caveats,
-glm-claude,GLM,Claude Code,preview,True,switch,Account switching,no,declaration; see caveats,"one Coding Plan key, kept in Settings › Providers"
+glm-claude,GLM,Claude Code,preview,True,switch,Account switching,no,declaration; see caveats,"one Coding Plan key, kept in Models › Providers"
 glm-claude,GLM,Claude Code,preview,True,signin,Sign-in,no,declaration; see caveats,"a Coding Plan key, not a sign-in"
 glm-claude,GLM,Claude Code,preview,True,quota,Limits,yes,declaration; see caveats,the GLM Coding Plan's
 glm-claude,GLM,Claude Code,preview,True,pricing,Pricing,no,declaration; see caveats,"the plan's, not per token"
@@ -461,7 +461,7 @@ glm-pi,GLM,Pi,preview,True,stats,Usage history,no,declaration; see caveats,
 glm-pi,GLM,Pi,preview,True,live,Running sessions,no,declaration; see caveats,not for a provider in another's harness yet
 glm-pi,GLM,Pi,preview,True,history,Past sessions,no,declaration; see caveats,not for a provider in another's harness yet
 glm-pi,GLM,Pi,preview,True,remote,Remote sessions,no,declaration; see caveats,
-glm-pi,GLM,Pi,preview,True,switch,Account switching,no,declaration; see caveats,"one Coding Plan key, kept in Settings › Providers"
+glm-pi,GLM,Pi,preview,True,switch,Account switching,no,declaration; see caveats,"one Coding Plan key, kept in Models › Providers"
 glm-pi,GLM,Pi,preview,True,signin,Sign-in,no,declaration; see caveats,"a Coding Plan key, not a sign-in"
 glm-pi,GLM,Pi,preview,True,quota,Limits,yes,declaration; see caveats,the GLM Coding Plan's
 glm-pi,GLM,Pi,preview,True,pricing,Pricing,no,declaration; see caveats,"the plan's, not per token"
@@ -695,7 +695,7 @@ openai-pi,OpenAI,Pi,preview,True,stats,Usage history,no,declaration; see caveats
 openai-pi,OpenAI,Pi,preview,True,live,Running sessions,no,declaration; see caveats,not for a provider in another's harness yet
 openai-pi,OpenAI,Pi,preview,True,history,Past sessions,no,declaration; see caveats,not for a provider in another's harness yet
 openai-pi,OpenAI,Pi,preview,True,remote,Remote sessions,no,declaration; see caveats,
-openai-pi,OpenAI,Pi,preview,True,switch,Account switching,no,declaration; see caveats,"one API key, kept in Settings › Providers"
+openai-pi,OpenAI,Pi,preview,True,switch,Account switching,no,declaration; see caveats,"one API key, kept in Models › Providers"
 openai-pi,OpenAI,Pi,preview,True,signin,Sign-in,no,declaration; see caveats,"an API key, not a sign-in"
 openai-pi,OpenAI,Pi,preview,True,quota,Limits,no,declaration; see caveats,paid per token with the API key
 openai-pi,OpenAI,Pi,preview,True,pricing,Pricing,no,declaration; see caveats,"the provider's own prices, which rush doesn't know"

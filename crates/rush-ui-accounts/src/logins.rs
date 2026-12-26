@@ -538,7 +538,9 @@ pub fn forget_login(m: &mut Model, id: &str) {
 pub fn limit_stopped(m: &Model, root: &str) -> bool {
     let c = cfg(m);
     m.agents.iter().any(|a| {
+        // Another machine's never moves the logins here.
         a.rush
+            && a.peer.is_empty()
             && a.job.account == root
             && a.job.state != rush_core::agent::State::Stopped
             && a.job.detail.starts_with("usage limit")
@@ -641,7 +643,10 @@ fn relogin_host(
 ) -> (usize, usize) {
     use rush_host::events::log_event;
     use rush_host::replace::{IDLE_EVERY, busy, replace_host, replace_when_idle};
-    if (info.account != root && !info.account.is_empty()) || info.state == "stopped" {
+    if (info.account != root && !info.account.is_empty())
+        || info.state == "stopped"
+        || info.is_remote()
+    {
         return (0, 0);
     }
     if let Some(name) = roomy.get(&info.login)

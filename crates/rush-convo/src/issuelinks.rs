@@ -27,6 +27,7 @@ static REPOS: LazyLock<Mutex<HashMap<String, Option<String>>>> =
 thread_local! {
     /// The repository of the session being drawn on this thread.
     static DRAWING: RefCell<Option<String>> = const { RefCell::new(None) };
+    static ELSEWHERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The GitHub repository an origin URL names, "owner/repo"; None for any
@@ -105,19 +106,40 @@ pub fn set_repo_of(dir: &str, repo: Option<&str>) {
 
 /// While it lives, the session in cwd is the one drawn on this thread: its
 /// #numbers link to its repository. The one before comes back after.
-pub struct Scope(Option<String>);
+pub struct Scope(Option<String>, bool);
 
 impl Scope {
-    pub fn of(cwd: &str) -> Scope {
-        let repo = repo_of(cwd);
-        Scope(DRAWING.with(|d| d.replace(repo)))
+    /// The session in cwd, or in the folder its host says (at).
+    pub fn of(cwd: &str, at: &str) -> Scope {
+        // A session on another machine is in a folder nothing here can
+        // enter (rush-remote's attach): git isn't asked there.
+        let away = [cwd, at].iter().any(|d| there(d).is_some());
+        let repo = if away { None } else { repo_of(cwd) };
+        Scope(
+            DRAWING.with(|d| d.replace(repo)),
+            ELSEWHERE.with(|e| e.replace(away)),
+        )
     }
+}
+
+/// The folder on another machine that cwd stands for, as that machine has
+/// it: rush-remote's attach puts it under …/remote-cwd/MACHINE, which
+/// nothing here can enter. None for a folder here (Rust-only).
+pub fn there(cwd: &str) -> Option<&str> {
+    let (_, r) = cwd.split_once("/remote-cwd/")?;
+    Some(r.find('/').map_or("/", |i| &r[i..]))
+}
+
+/// Whether the session being drawn is another machine's (Rust-only).
+pub fn elsewhere() -> bool {
+    ELSEWHERE.with(std::cell::Cell::get)
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
         let was = self.0.take();
         DRAWING.with(|d| *d.borrow_mut() = was);
+        ELSEWHERE.with(|e| e.set(self.1));
     }
 }
 
@@ -213,7 +235,7 @@ mod tests {
     fn links_issue_numbers() {
         set_repo_of("/w/rush", Some("o/r"));
         let code = C_TEXT.bold();
-        let _s = Scope::of("/w/rush");
+        let _s = Scope::of("/w/rush", "");
         let t = Txt(vec![
             Span::new(
                 "fixes #3455 and (#12), not a#1, x/#2, &#38; or #abc",
@@ -235,7 +257,7 @@ mod tests {
         assert_eq!(got.plain(), t.plain(), "the words are as written");
         drop(_s);
         set_repo_of("/w/plain", None);
-        let _s = Scope::of("/w/plain");
+        let _s = Scope::of("/w/plain", "");
         let got = issue_links(t, code);
         assert_eq!(links(&got).len(), 1, "no repo: only the link it had");
     }

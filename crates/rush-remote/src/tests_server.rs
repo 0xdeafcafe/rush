@@ -23,7 +23,6 @@ use crate::testutil::home;
 const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn server(peers: Vec<Peer>) -> Arc<Server> {
-    update_config(|c| c.web = true).unwrap();
     let mut s = Server::new(
         Config {
             name: "hub".into(),
@@ -158,7 +157,7 @@ fn auth_origin_and_ops() {
         u16,
     );
     let cases: Vec<Case> = vec![
-        ("shell is public", "GET", "/", "", vec![], 200),
+        ("no pages", "GET", "/", "", vec![], 404),
         ("api needs a token", "GET", "/api/sessions", "", vec![], 401),
         (
             "wrong bearer",
@@ -317,6 +316,7 @@ fn hub_proxies_with_the_peers_token() {
         name: "box".into(),
         url,
         token: peer_tok.clone(),
+        ..Peer::default()
     }]);
     let r = call(
         &hub,
@@ -475,7 +475,7 @@ impl FakeHost {
     }
 }
 
-/// Every control the web app has, sent as the browser would: what reaches
+/// Every control an app has, sent as a browser would: what reaches
 /// the host is what the app asked for, and nothing carries a path.
 #[test]
 fn web_controls_reach_the_host() {
@@ -643,12 +643,11 @@ fn web_controls_reach_the_host() {
 #[test]
 fn a_pairing_code_signs_in_once() {
     let _h = home();
-    let mut c = Config {
+    let c = Config {
         name: "hub".into(),
         origin: "https://rush.test".into(),
         ..Config::default()
     };
-    c.web = true;
     let mut s = Server::new(c, TOKEN.into(), rush_core::adapter::Registry::new());
     s.bad_guess = Duration::ZERO;
     let s = Arc::new(s);
@@ -683,49 +682,20 @@ fn a_pairing_code_signs_in_once() {
     assert_eq!(login(&p.code).status, 401, "the code worked twice");
 }
 
+/// A browser gets no page whatever it asks for, only what this is.
 #[test]
-fn the_web_app_follows_its_switch() {
+fn there_are_no_pages() {
     let _h = home();
     let s = server(vec![]);
-    update_config(|c| c.web = false).unwrap();
-    let r = call(&s, "GET", "/", "", &[]);
-    assert_eq!(r.status, 404);
-    assert_eq!(
-        String::from_utf8_lossy(r.bytes()),
-        "The web app is off on this machine: Settings › Remote in rush turns it on.\n"
-    );
-    assert_eq!(
-        call(
-            &s,
-            "GET",
-            "/api/sessions",
-            "",
-            &[("Authorization", &bearer(TOKEN))]
-        )
-        .status,
-        200
-    );
-    update_config(|c| c.web = true).unwrap();
-    let r = call(&s, "GET", "/", "", &[]);
-    assert_eq!(r.get("Content-Type"), "text/html; charset=utf-8");
-    assert_eq!(r.get("Cache-Control"), "no-cache");
-    let page = String::from_utf8_lossy(r.bytes()).into_owned();
-    assert!(page.contains("<html"));
-    assert_eq!(call(&s, "GET", "/nope.js", "", &[]).status, 404);
-    // What the page loads is named for this build, to be kept; asked for by
-    // another name, or another build's, it's asked for again next time.
-    let id = crate::web::app_id();
-    for f in ["app.css", "core.js", "lists.js", "session.js", "app.js"] {
-        assert!(page.contains(&format!("=/{f}?v={id}>")), "{f}");
-        for (path, kept) in [
-            (format!("/{f}?v={id}"), true),
-            (format!("/{f}?v=old"), false),
-            (format!("/{f}"), false),
-        ] {
-            let r = call(&s, "GET", &path, "", &[]);
-            assert_eq!(r.status, 200, "{path}");
-            assert_eq!(r.get("Cache-Control").contains("immutable"), kept, "{path}");
-        }
+    for p in ["/", "/index.html", "/app.js", "/sw.js", "/nope"] {
+        let r = call(&s, "GET", p, "", &[]);
+        assert_eq!(r.status, 404, "{p}");
+        assert_eq!(r.get("Content-Type"), "text/plain; charset=utf-8", "{p}");
+        assert!(String::from_utf8_lossy(r.bytes()).contains("no web pages"));
+        assert!(
+            r.get("Content-Security-Policy")
+                .starts_with("default-src 'none'")
+        );
     }
 }
 
@@ -841,7 +811,7 @@ fn devices_sign_in_and_revoke() {
         "GET",
         "/api/machines",
         "",
-        &[("Cookie", &cookie(TOKEN))],
+        &[("Cookie", &cookie(&crate::config::token().unwrap()))],
     );
     assert_eq!(r.status, 200);
     assert!(r.get("Set-Cookie").starts_with("rush_token="));
@@ -917,6 +887,25 @@ fn events_of_a_stopped_session() {
     );
     assert!(got.contains("\"t\":\"info\""), "{got}");
     assert!(got.contains("\"name\":\"past\""), "{got}");
+}
+
+/// An agent that stopped mid-turn isn't left working on whoever reads it
+/// from another machine: its turn is ended after what was saved.
+#[test]
+fn a_stopped_session_read_whole_ends_its_open_turn() {
+    let _h = home();
+    let s = paged_server("e5e5e5e5", "plain", 3);
+    let r = call(
+        &s,
+        "GET",
+        "/api/sessions/e5e5e5e5/events?full=1",
+        "",
+        &[("Authorization", &bearer(TOKEN))],
+    );
+    let got = stream(r, 6);
+    let last = got.trim_end().lines().next_back().unwrap_or_default();
+    assert!(got.contains("line 002"), "{got}");
+    assert!(last.contains(r#""t":"turn_end""#), "{got}");
 }
 
 #[test]
@@ -1011,7 +1000,7 @@ fn the_sessions_stream_starts_with_the_list() {
     assert!(got.starts_with("data: {\"sessions\":["), "{got}");
     assert!(got.contains("\"name\":\"first\""), "{got}");
     assert!(got.contains("\"alive\":false"), "{got}");
-    // The web app's: rows, and no session it leaves out.
+    // As the iPhone app asks: rows, and no session it leaves out.
     let run = Info {
         id: "d4d4d4d4".into(),
         name: "a run long over".into(),
@@ -1029,22 +1018,8 @@ fn the_sessions_stream_starts_with_the_list() {
         "",
         &[("Authorization", &bearer(TOKEN))],
     );
-    let got = stream(r, 2);
-    // First which web app serve has, as the page it serves says its own.
-    let page = call(&s, "GET", "/", "", &[]);
-    let crate::http::Body::Bytes(page) = page.body else {
-        panic!("not bytes");
-    };
-    let page = String::from_utf8(page).unwrap();
-    let app = page.split("data-app=").nth(1).unwrap();
-    let app = &app[..app.find('>').unwrap()];
-    assert_ne!(app, "dev");
-    assert!(
-        got.starts_with(&format!(
-            "data: {{\"app\":\"{app}\"}}\n\ndata: {{\"rows\":["
-        )),
-        "{got}"
-    );
+    let got = stream(r, 1);
+    assert!(got.starts_with("data: {\"rows\":["), "{got}");
     assert!(got.contains("\"name\":\"first\""), "{got}");
     assert!(!got.contains("a run long over"), "{got}");
 }
@@ -1068,26 +1043,180 @@ fn a_hosts_lines_as_the_web_app_reads_them() {
 fn attach_peers_follows_its_switch() {
     let _h = home();
     let (url, stop) = on_loopback(Arc::new(|_: &Request| Response::new(200, "[]")));
-    update_config(|c| c.attach_peers = true).unwrap();
+    let p = Peer {
+        name: "box".into(),
+        url,
+        token: "t".into(),
+        ..Peer::default()
+    };
+    let q = p.clone();
+    update_config(move |c| (c.attach_peers, c.peers) = (true, vec![q])).unwrap();
     let ctx = Ctx::new();
     let c2 = ctx.clone();
-    let cfg = Config {
-        peers: vec![Peer {
-            name: "box".into(),
-            url,
-            token: "t".into(),
-        }],
-        ..Config::default()
-    };
     let log: crate::expose::Log = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let t = std::thread::spawn(move || crate::attach::attach_peers(&c2, &cfg, &log));
+    let t = std::thread::spawn(move || crate::attach::attach_peers(&c2, &log));
     let there = || crate::git::unreachable("box").exists();
     until("box attached", there);
+    until("box followed", || crate::attach::following(&p));
+    // The same name at another address isn't the one being followed.
+    let moved = Peer {
+        url: "http://127.0.0.1:9".into(),
+        ..p.clone()
+    };
+    assert!(!crate::attach::following(&moved));
     update_config(|c| c.attach_peers = false).unwrap();
     until("box let go", || !there());
     ctx.cancel();
     t.join().unwrap();
     stop.cancel();
+}
+
+/// Unpairing a device changes this machine's own token, which an agent it
+/// started could have read; a device that takes itself away changes nothing.
+#[test]
+fn unpairing_changes_the_machines_own_token() {
+    let _h = home();
+    let s = server(Vec::new());
+    let (mine, me) = s.devs.add_web("phone").unwrap();
+    let (_, other) = s.devs.add_web("laptop").unwrap();
+    let bearer = format!("Bearer {TOKEN}");
+    let by_token = |b: &str| call(&s, "GET", "/api/machines", "", &[("Authorization", b)]).status;
+    let away = |id: &str| {
+        call(
+            &s,
+            "POST",
+            &format!("/api/devices/{id}/revoke"),
+            "{}",
+            &[
+                ("Cookie", &format!("rush_token={mine}")),
+                ("Content-Type", "application/json"),
+            ],
+        )
+        .status
+    };
+    let open = req(
+        "GET",
+        "/api/sessions/stream",
+        "",
+        &[("Authorization", &bearer)],
+    );
+    let _stream = s.handler()(&open);
+    assert_eq!(away(&other.id), 200);
+    assert!(open.ctx.done(), "what the old token had open ends");
+    assert_eq!(by_token(&bearer), 401);
+    let new = crate::config::token().unwrap();
+    assert_eq!(by_token(&format!("Bearer {new}")), 200);
+    assert_eq!(away(&me.id), 200);
+    assert_eq!(crate::config::token().unwrap(), new);
+}
+
+/// A request that isn't signed in can't have serve hold a long body.
+#[test]
+fn a_stranger_sends_little() {
+    let _h = home();
+    let s = server(Vec::new());
+    let (tok, _) = s.devs.add_web("phone").unwrap();
+    for (name, value, long) in [
+        ("X", "", false),
+        ("Authorization", "Bearer nope".to_string().as_str(), false),
+        ("Cookie", "rush_token=nope", false),
+        ("Authorization", &format!("Bearer {TOKEN}"), true),
+        ("Cookie", &format!("rush_token={tok}"), true),
+    ] {
+        let r = req("POST", "/api/sessions", "", &[(name, value)]);
+        assert_eq!(s.body_most(&r) > 1 << 20, long, "{name}: {value}");
+    }
+}
+
+/// Another machine's answer comes from this one's address: it sets no
+/// cookie here, is no page, and no path climbs out of what may be asked.
+#[test]
+fn a_hub_passes_on_only_answers() {
+    let _h = home();
+    let (url, stop) = on_loopback(Arc::new(|_: &Request| {
+        let mut r = Response::new(200, "<script>1</script>");
+        r.set("Content-Type", "text/html");
+        r.add("Set-Cookie", "rush_token=theirs; Path=/");
+        r.set("Location", "https://x.test");
+        r
+    }));
+    let hub = server(vec![Peer {
+        name: "box".into(),
+        url,
+        token: "t".into(),
+        ..Peer::default()
+    }]);
+    let b = format!("Bearer {TOKEN}");
+    let ask = |path: &str| call(&hub, "GET", path, "", &[("Authorization", &b)]);
+    let r = ask("/m/box/api/sessions");
+    assert_eq!(r.get("Content-Type"), "application/octet-stream");
+    assert_eq!((r.get("Set-Cookie"), r.get("Location")), ("", ""));
+    for path in [
+        "/m/box/api/sessions/../pair",
+        "/m/box/api/sessions/%2e%2e/pair",
+        "/m/box/api/sessions/%252e%252e/pair",
+        "/m/box/api/sessions/..%2fpair",
+        "/m/box/api//pair",
+        "/m/box/api/./pair",
+    ] {
+        assert_eq!(ask(path).status, 400, "{path}");
+    }
+    assert_eq!(ask("/m/box/api/sessions/a%3Ab/events").status, 200);
+    stop.cancel();
+}
+
+/// A sign-in to another machine is in the keychain, where there's one:
+/// remote.json, what's logged and a taken-away machine have none of it.
+#[test]
+fn a_sign_in_is_kept_in_the_keychain() {
+    let _h = home();
+    let secret = "s3cret-sign-in-0123456789abcdef01";
+    let vaulted = rush_state::vault().service().is_some();
+    let written = || std::fs::read_to_string(crate::config::config_path()).unwrap();
+    // One written in remote.json by a rush from before moves there.
+    update_config(|c| {
+        c.peers = vec![Peer {
+            name: "box".into(),
+            url: "https://box.test".into(),
+            token: secret.into(),
+            paired: true,
+            ..Peer::default()
+        }];
+    })
+    .unwrap();
+    assert!(written().contains(secret));
+    crate::config::keep_tokens();
+    assert_eq!(written().contains(secret), !vaulted, "{}", written());
+    let p = crate::config::current().peer("box").unwrap();
+    assert_eq!(p.sign().unwrap().1, format!("rush_token={secret}"));
+    assert!(!format!("{p:?}").contains(secret), "{p:?}");
+    if vaulted {
+        p.forget();
+        assert!(rush_state::vault().get(&p.key).is_err());
+        // Gone from there, it says so and signs nothing with nothing.
+        assert!(p.sign().unwrap_err().contains("connect again"));
+    }
+}
+
+/// So is this machine's own, and a keychain that won't answer isn't one
+/// that has none: another token would sign out every hub.
+#[test]
+fn this_machines_token_is_kept_in_the_keychain() {
+    let _h = home();
+    let file = crate::config::dir().join("remote-token");
+    let was = "0123456789abcdef0123456789abcdef";
+    crate::config::write_private(&file, was.as_bytes()).unwrap();
+    assert_eq!(crate::config::token().unwrap(), was);
+    assert_eq!(crate::config::token().unwrap(), was, "and again");
+    let vaulted = rush_state::vault().service().is_some();
+    assert_eq!(file.exists(), !vaulted);
+    if vaulted {
+        rush_state::vault().forget("serve-token").unwrap();
+        assert!(crate::config::token().unwrap_err().contains("unlock it"));
+    }
+    let new = crate::config::renew_token().unwrap();
+    assert!(new != was && new.len() >= 32);
+    assert_eq!(crate::config::token().unwrap(), new);
 }
 
 /// Waits for ok, at most 15s: what it waits on is a thread of its own.
@@ -1957,4 +2086,175 @@ fn what_you_said_is_yours_when_a_transcript_is_read_back() {
         let v: Value = serde_json::from_str(&crate::server::as_told(&user(text)).unwrap()).unwrap();
         assert_eq!(v["e"]["Injected"] == true, !yours, "{text}");
     }
+}
+
+/// Connecting takes a link's code for a sign-in of its own, once: with it
+/// the machine answers and serves its start, until that machine ends it.
+/// The same machine again is a new sign-in, not a second machine.
+#[test]
+fn a_machine_connects_by_its_link() {
+    let _h = home();
+    let s = Arc::new(server(vec![]));
+    let (url, stop) = on_loopback(s.clone().handler());
+    let link = || {
+        let r = call(
+            &s,
+            "POST",
+            "/api/pair",
+            "{}",
+            &[
+                ("Authorization", &bearer(TOKEN)),
+                ("Content-Type", "application/json"),
+            ],
+        );
+        let p: crate::pair::Pairing = serde_json::from_slice(r.bytes()).unwrap();
+        format!("{url}/#pair={}", p.code)
+    };
+    let one = link();
+    let (at, code) = crate::connect::parse_link(&one);
+    assert_eq!(at, url);
+    let (name, _) = crate::connect::connect(&at, &code).unwrap();
+    let c = crate::config::load_raw().unwrap();
+    assert!(c.attach_peers, "its agents list here from then on");
+    assert_eq!(c.peers.len(), 1);
+    let p = c.peers[0].clone();
+    assert_eq!((p.name.as_str(), p.paired), (name.as_str(), true));
+    let signed = p.secret().unwrap();
+    assert_ne!(signed, TOKEN, "never that machine's own token");
+    assert_eq!(crate::client::peer_sessions(&p).unwrap().len(), 0);
+    // A start is a POST: refused for its folder, not for who asks.
+    let e = crate::client::start_on(
+        &p,
+        &crate::StartRequest {
+            cwd: "/no/such/folder".into(),
+            prompt: "x".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(!e.contains("sign in") && !e.contains("cross-origin"), "{e}");
+    // Used once.
+    let e = crate::connect::connect(&at, &code).unwrap_err();
+    assert!(e.contains("get a new one"), "{e}");
+    let again = link();
+    let (at, code) = crate::connect::parse_link(&again);
+    // The earlier sign-in is ended there, not left behind.
+    assert_eq!(
+        crate::connect::connect(&at, &code).unwrap(),
+        (name.clone(), false)
+    );
+    assert!(crate::client::peer_sessions(&p).is_err());
+    let c = crate::config::load_raw().unwrap();
+    assert_eq!(c.peers.len(), 1);
+    assert_ne!(c.peers[0].secret().unwrap(), signed);
+    // Ended there.
+    for d in s.devs.all() {
+        assert!(s.devs.revoke(&d.id));
+    }
+    assert!(crate::client::peer_sessions(&c.peers[0]).is_err());
+    crate::connect::disconnect(&name).unwrap();
+    assert!(crate::config::load_raw().unwrap().peers.is_empty());
+    stop.cancel();
+}
+
+/// A device's sign-in can't make itself another: no codes, here or on a
+/// machine this one shows, whichever way the path is written. Unpaired or
+/// signed out, it's out.
+#[test]
+fn a_device_cannot_let_itself_back_in() {
+    let _h = home();
+    let peer = Peer {
+        name: "box".into(),
+        url: "https://127.0.0.1:1".into(),
+        token: "t".into(),
+        ..Peer::default()
+    };
+    let s = server(vec![peer]);
+    let json = ("Content-Type", "application/json");
+    let (tok, dev) = s.devs.add_web("phone").unwrap();
+    let c = cookie(&tok);
+    let as_dev = [("Cookie", c.as_str()), json];
+    for path in [
+        "/api/pair",
+        "/m/box/api/pair",
+        "/m/box/api/login",
+        "/m/box/api/logout",
+        "/m/box/api/%70air",
+        "/m/box/api//pair",
+        "/m/box//api/pair",
+        "/m/box/api/",
+        "/m/box/api",
+    ] {
+        let got = call(&s, "POST", path, "{}", &as_dev).status;
+        assert!(matches!(got, 403 | 404), "{path}: {got}");
+    }
+    // This machine's own rush, with its token, still can.
+    let b = bearer(TOKEN);
+    let mine = [("Authorization", b.as_str()), json];
+    assert_eq!(call(&s, "POST", "/api/pair", "{}", &mine).status, 200);
+    // Signing out from another site does nothing; from the device, it ends.
+    let evil = [
+        ("Cookie", c.as_str()),
+        json,
+        ("Origin", "https://evil.example"),
+    ];
+    call(&s, "POST", "/api/logout", "{}", &evil);
+    assert!(s.devs.has(&dev.id));
+    let r = call(&s, "POST", "/api/logout", "{}", &as_dev);
+    assert_eq!(page_json(r), serde_json::json!({"signedOut": true}));
+    assert_eq!(call(&s, "GET", "/api/sessions", "", &as_dev).status, 401);
+}
+
+/// What signs a request goes to the machine itself: not in the clear, and
+/// not to wherever its answer points.
+#[test]
+fn a_sign_in_goes_nowhere_else() {
+    let _h = home();
+    for (url, ok) in [
+        ("https://box.example.ts.net:8443", true),
+        ("http://127.0.0.1:7878", true),
+        ("http://localhost:7878", true),
+        ("http://[::1]:7878", true),
+        ("http://192.168.1.4:7878", false),
+        ("http://100.100.1.2:7878", false),
+        ("http://box.example.ts.net:8443", false),
+        ("http://localhost.evil.example", false),
+        ("http://127.0.0.1@evil.example", false),
+        ("ftp://127.0.0.1", false),
+        ("127.0.0.1", false),
+        ("", false),
+    ] {
+        assert_eq!(crate::client::unsafe_url(url).is_none(), ok, "{url}");
+    }
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s2 = seen.clone();
+    let (thief, stop) = on_loopback(Arc::new(move |r: &Request| {
+        s2.lock().unwrap().push(format!(
+            "{}{}",
+            r.header("authorization"),
+            r.header("cookie")
+        ));
+        crate::http::Response::new(200, b"[]".to_vec())
+    }));
+    let to = thief.clone();
+    let (url, stop2) = on_loopback(Arc::new(move |r: &Request| {
+        let mut x = crate::http::Response::new(307, Vec::new());
+        x.set("Location", &format!("{to}{}", r.path));
+        x
+    }));
+    for paired in [true, false] {
+        let p = Peer {
+            name: "box".into(),
+            url: url.clone(),
+            token: "secret".into(),
+            paired,
+            ..Peer::default()
+        };
+        assert!(crate::client::peer_sessions(&p).is_err());
+        assert!(crate::client::start_on(&p, &crate::StartRequest::default()).is_err());
+    }
+    assert!(crate::connect::connect(&url, "ABCD2345").is_err());
+    assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
+    stop.cancel();
+    stop2.cancel();
 }

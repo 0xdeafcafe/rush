@@ -77,6 +77,9 @@ pub struct Devices {
     inner: Mutex<(bool, Vec<Device>)>,
 }
 
+/// How long a sign-in lasts unused: 90 days (Rust-only).
+const UNUSED_NS: i64 = 90 * 24 * 3600 * 1_000_000_000;
+
 impl Devices {
     fn with<T>(&self, f: impl FnOnce(&mut Vec<Device>) -> T) -> T {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -150,6 +153,15 @@ impl Devices {
             return None;
         }
         let h = hash_token(tok);
+        // One nobody has used for months isn't one to leave open.
+        self.with(|list| {
+            let old = Time::now().add_nanos(-UNUSED_NS);
+            let n = list.len();
+            list.retain(|d| d.kind != "web" || !d.last_seen.before(old));
+            if list.len() != n {
+                let _ = Devices::save(list);
+            }
+        });
         self.find(|d| d.kind == "web" && same(d.token_hash.as_bytes(), h.as_bytes()))
     }
 
@@ -295,6 +307,19 @@ mod tests {
         ] {
             assert_eq!(device_name(ua), want, "{ua}");
         }
+    }
+
+    /// A sign-in nobody used for months stops working.
+    #[test]
+    fn an_unused_sign_in_runs_out() {
+        let _h = crate::testutil::home();
+        let d = Devices::default();
+        let (old, _) = d.add_web("old").unwrap();
+        let (new, _) = d.add_web("new").unwrap();
+        d.with(|l| l[0].last_seen = Time::now().add_nanos(-UNUSED_NS - 1_000_000_000));
+        assert!(d.web(&old).is_none());
+        assert!(d.web(&new).is_some());
+        assert_eq!(d.all().len(), 1);
     }
 
     #[test]

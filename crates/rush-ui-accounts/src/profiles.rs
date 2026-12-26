@@ -1,5 +1,5 @@
 //! ⌥w: which provider new sessions run, as a picker of the installed
-//! providers' own profiles, the default starred, then Settings › Config.
+//! providers' own profiles, the default starred, then Models › Config.
 //! After Go's internal/ui/profiles.go:202 (openProfilePicker, and its
 //! spillTo :222) and agentquota.go:163-195 (spillTo: new sessions move on
 //! to the next provider while the first's accounts are all nearly out,
@@ -40,7 +40,7 @@ pub fn open_profile_picker(m: &mut Model) -> Out {
         });
     }
     rows.push(Pick {
-        label: line([sp("  Settings › Config…", FAINT)]),
+        label: line([sp("  Models › Config…", FAINT)]),
         value: CONFIG.into(),
         ..Pick::default()
     });
@@ -71,7 +71,7 @@ pub fn open_profile_picker(m: &mut Model) -> Out {
     Out::Draw
 }
 
-/// Settings › Config: the settings place, on its page of that name.
+/// Models › Config: the settings place, on its page of that name.
 fn open_config(m: &mut Model) -> Out {
     m.set_place(PlaceId::Settings);
     let page = m

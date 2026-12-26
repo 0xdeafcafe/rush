@@ -1,4 +1,4 @@
-//! Settings › Providers › Ollama and a harness's own sign-in: after Go's
+//! Models › Providers › Ollama and a harness's own sign-in: after Go's
 //! settings_ollama_models.go and settings_auth.go. Ollama is a fake one
 //! on a local port (rush-ollama's testserver), and the sign-in a fake
 //! adapter whose command is /usr/bin/true or /usr/bin/false: nothing here

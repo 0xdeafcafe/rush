@@ -70,6 +70,7 @@ impl Drawer<'_> {
             &i.model
         };
         let cwd = if i.cwd.is_empty() { &s.cwd } else { &i.cwd };
+        let cwd = crate::issuelinks::there(cwd).unwrap_or(cwd);
         let runs: Vec<String> = [
             agent_label(&i.kind),
             pretty_model(model),

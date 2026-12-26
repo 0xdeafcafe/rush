@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use ureq::typestate::AgentScope;
 
 use crate::config::{Peer, dir, or};
 use crate::server::{ErrorBody, Session, StartRequest};
@@ -27,19 +28,53 @@ pub fn status_line(code: u16) -> String {
     }
 }
 
-fn agent(most: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(most))
+/// Why nothing may be sent to url: what signs a request to another machine
+/// lets whoever reads it run commands there, so it goes over https, or to
+/// this machine itself, and nowhere else (Rust-only).
+pub fn unsafe_url(url: &str) -> Option<String> {
+    let t = url.trim();
+    if !t.starts_with("https://") && !t.starts_with("http://") {
+        return Some("give its whole address, starting with https://".into());
+    }
+    let Some((tls, host, _)) = rush_providers::apis::origin(t) else {
+        return Some("that isn't an address rush can sign in to".into());
+    };
+    let here = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    (!tls && !here).then(|| {
+        "plain http:// would show anyone on the way how to sign in there: use its https:// address"
+            .into()
+    })
+}
+
+/// What asks p: never somewhere p points it to, nor through a proxy that
+/// would read it.
+pub fn agent_for(p: &Peer) -> Result<ureq::config::ConfigBuilder<AgentScope>, String> {
+    if let Some(why) = unsafe_url(&p.url) {
+        return Err(why);
+    }
+    let b = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .build()
-        .into()
+        .max_redirects(0);
+    Ok(if p.url.starts_with("http://") {
+        b.proxy(None)
+    } else {
+        b
+    })
+}
+
+fn agent(p: &Peer, most: Duration) -> Result<ureq::Agent, String> {
+    Ok(agent_for(p)?.timeout_global(Some(most)).build().into())
 }
 
 /// Reads JSON from a peer's serve.
 pub fn peer_get<T: DeserializeOwned>(p: &Peer, path: &str, most: Duration) -> Result<T, String> {
-    let mut r = agent(most)
+    let (by, sign) = p.sign()?;
+    let mut r = agent(p, most)?
         .get(&format!("{}{path}", p.url))
-        .header("Authorization", &format!("Bearer {}", p.token))
+        .header(by, &sign)
         .call()
         .map_err(|e| e.to_string())?;
     let status = r.status().as_u16();
@@ -63,9 +98,10 @@ pub fn peer_post<B: Serialize, T: DeserializeOwned>(
     most: Duration,
 ) -> Result<T, String> {
     let b = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-    let mut r = agent(most)
+    let (by, sign) = p.sign()?;
+    let mut r = agent(p, most)?
         .post(&format!("{}{path}", p.url))
-        .header("Authorization", &format!("Bearer {}", p.token))
+        .header(by, &sign)
         .header("Content-Type", "application/json")
         .send(&b[..])
         .map_err(|e| e.to_string())?;
@@ -99,9 +135,10 @@ pub fn peer_sessions(p: &Peer) -> Result<Vec<Session>, String> {
 /// server's to read and check, never resolved here.
 pub fn start_on(p: &Peer, r: &StartRequest) -> Result<Session, String> {
     let body = serde_json::to_vec(r).map_err(|e| e.to_string())?;
-    let res = agent(Duration::from_secs(30))
+    let (by, sign) = p.sign()?;
+    let res = agent(p, Duration::from_secs(30))?
         .post(&format!("{}/api/sessions", p.url))
-        .header("Authorization", &format!("Bearer {}", p.token))
+        .header(by, &sign)
         .header("Content-Type", "application/json")
         .send(&body[..]);
     let mut res =

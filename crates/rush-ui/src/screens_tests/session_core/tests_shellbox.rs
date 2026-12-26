@@ -1142,3 +1142,35 @@ fn sudo_without_a_terminal_says_which_row_once() {
     let f = super::tests::flash(&m);
     assert!(!f.contains("Commands you run"), "said once: {f}");
 }
+
+/// A command another machine's agent wrote is never run on this one: not
+/// by its button, its key, or `!` in that conversation.
+#[test]
+fn another_machines_commands_never_run_here() {
+    let fake = Arc::new(Fake::default());
+    let mut m = replied(&fake);
+    for a in &mut m.agents {
+        a.peer = "studio".into();
+    }
+    shellbox::click(&mut m, KEY, &format!("rush:shell/run/{BOX}"));
+    let said = m.flash.as_ref().unwrap().0.clone();
+    assert!(said.contains("that's for studio"), "{said}");
+    shellbox::start(&mut m, KEY, "t1:bang:1", "rm -rf x", Some((1, 0)));
+    assert!(shellbox::run_of(&mut m, KEY, BOX).is_none());
+    assert!(shellbox::run_of(&mut m, KEY, "t1:bang:1").is_none());
+}
+
+/// Nor once its row has left the list with the conversation still open:
+/// its key says whose it is.
+#[test]
+fn nor_with_its_row_gone() {
+    let mut m = replied(&Arc::new(Fake::default()));
+    m.agents.clear();
+    let key = "@studio/a:abcd1234";
+    assert_eq!(m.peer_of(key).as_deref(), Some("studio"));
+    assert_eq!(m.peer_of("default/a:abcd1234"), None);
+    shellbox::start(&mut m, key, BOX, "rm -rf x", None);
+    assert!(shellbox::run_of(&mut m, key, BOX).is_none());
+    let said = m.flash.as_ref().unwrap().0.clone();
+    assert!(said.contains("that's for studio"), "{said}");
+}

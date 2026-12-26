@@ -104,7 +104,7 @@ impl Placement {
 
 // The words a model's id is known by, kept beside the model lists rush
 // knows: a model added to a harness's list falls into a tier by its family
-// name, and a workhorse when its name says nothing. Settings › Config can
+// name, and a workhorse when its name says nothing. Models › Config can
 // move any model to another tier (Config.model_tiers).
 const TOP_WORDS: &[&str] = &[
     "opus", "astra", "fable", "mythos", "large", "reasoner", "max", "pro", "ultra",

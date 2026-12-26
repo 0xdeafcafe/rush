@@ -1,6 +1,6 @@
      !
     ▄▄▄▄      rush   ● 1 needs you   ✻ 2 working                       default
-   ▀▀▀▀▀▀      Agents   Projects   Harnesses   Settings             0% cpu · –
+   ▀▀▀▀▀▀      Agents   Projects   Models   Settings                0% cpu · –
     RUSH      General   Usage   Keys   Plugins   Updates   Remote   Disk   [ ]
    ▀▀▀▀▀▀
 ────────────────────────────────────────────────────────────────────────────────
