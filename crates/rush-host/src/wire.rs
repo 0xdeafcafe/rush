@@ -736,6 +736,11 @@ pub struct Info {
     pub home_at: Time,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub login: String,
+    /// It pays with its environment's credentials, not a saved login
+    /// (Homed::own_pay): login is "", and it never moves to another.
+    /// Rust-only.
+    #[serde(rename = "ownPay", skip_serializing_if = "zero")]
+    pub own_pay: bool,
     /// The rush binary the host started from, or moved onto since.
     #[serde(skip_serializing_if = "BinStamp::is_zero")]
     pub exe: BinStamp,

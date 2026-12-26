@@ -56,6 +56,7 @@ use crate::wire::*;
 
 mod agent;
 mod emeritus;
+mod limitmove;
 mod upgrade;
 use agent::Watching;
 use emeritus::Em;
@@ -256,6 +257,9 @@ pub struct Hooks {
     /// first request (server/emeritus.rs): its context then, or why it
     /// couldn't start. For tests. Rust-only.
     pub successor: Option<Successor>,
+    /// The agent's saved logins: one with room is moved to when a limit
+    /// stops the session (server/limitmove.rs). Rust-only.
+    pub keeper: Option<Arc<dyn rush_state::vault::LoginKeeper>>,
 }
 
 /// Starts a successor's host for its config and waits for its first
@@ -314,6 +318,7 @@ impl Hooks {
             interrupt_grace: INTERRUPT_GRACE,
             exec: None,
             successor: None,
+            keeper: rush_state::vault::keeper(),
         }
     }
 
@@ -328,6 +333,7 @@ impl Hooks {
             titler: None,
             retitler: None,
             feed_summer: None,
+            keeper: None,
             ..Hooks::wired()
         }
     }
@@ -1408,6 +1414,7 @@ fn restore_sleeping_info(st: &mut State, old: &Info) {
     st.info.home = old.home.clone();
     st.info.home_at = old.home_at;
     st.info.login = old.login.clone();
+    st.info.own_pay = old.own_pay;
     st.info.billing = old.billing.clone();
     st.info.queue_held = old.queue_held;
     st.info.queue_guarded = old.queue_guarded;
@@ -2071,6 +2078,7 @@ impl Host {
             st.info.home = m.home();
             st.info.home_at = Time::now();
             st.info.login = m.login();
+            st.info.own_pay = m.own_pay();
         }
         st.info.claude_pid = conn.pid().unwrap_or(0) as i64;
         st.info.error.clear();
@@ -4380,16 +4388,12 @@ impl Host {
         if self.stalled(st, &e) {
             self.publish(st);
             let moves = conn.homed().is_some_and(|m| m.moved());
-            if st.info.limit.is_some() && (st.info.relogin || conn.stale() || moves) {
-                // Out on the account it was due to move off: it moves now.
-                let (h, c) = (self.clone(), conn.clone());
-                self.go("relogin", move |_| {
-                    let st = h.lock();
-                    if !same_conn(&st.conn, &Some(c.clone())) {
-                        return;
-                    }
-                    h.relogin(st, Some(c));
-                });
+            if st.info.limit.is_some() {
+                // Out on the account it was due to move off, it moves now;
+                // else to another with room.
+                let moves = st.info.relogin || conn.stale() || moves;
+                let said = if e.err.is_empty() { &e.text } else { &e.err };
+                self.at_limit(st, conn, said, moves);
             }
             self.turn_done(st, &e);
             return;
@@ -4780,6 +4784,15 @@ impl Host {
     /// agent keeps the account it started with, so it rests at its first
     /// safe point and your next message starts it on the new one.
     fn relogin<'a>(&'a self, mut st: G<'a>, conn: Option<Arc<dyn Conn>>) {
+        if st.info.own_pay {
+            // No login's switch is for it: it stays on what it pays with,
+            // and a limit that stopped it is that one's.
+            st.info.relogin = false;
+            let f = json!({"account": st.info.home, "stays": "it pays with its environment's credentials"});
+            self.event(&st, "account-move", f);
+            self.publish(&mut st);
+            return;
+        }
         let limited = st.info.limit.is_some();
         let mut moving = json!({"account": st.info.home, "limited": limited, "running": conn.is_some(), "state": st.info.state});
         if let Some(c) = &conn
@@ -4817,7 +4830,8 @@ impl Host {
             self.publish(&mut st);
             return;
         }
-        if st.info.state != "idle" || (conn.is_none() && !limited) {
+        // Told twice, it's stopping its agent already and carries on once.
+        if st.info.state != "idle" || (conn.is_none() && (!limited || st.stopping)) {
             return;
         }
         if conn.is_some() {

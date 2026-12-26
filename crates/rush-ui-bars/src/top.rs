@@ -432,11 +432,9 @@ pub fn acct_queues(m: &Model) -> (Vec<Queue>, Vec<MeterRow>) {
                 .logins
                 .iter()
                 .map(|l| rush_fleet::LoginView {
-                    login: l.login.clone(),
-                    usage: l.usage.clone(),
                     // A window that has reset since is empty.
                     quota: l.quota.since(now),
-                    current: l.current,
+                    ..l.clone()
                 })
                 .collect();
             for l in &logins {

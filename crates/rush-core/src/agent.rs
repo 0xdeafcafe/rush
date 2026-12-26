@@ -313,6 +313,9 @@ pub struct Agent {
     pub left: Vec<Left>,
     /// The profile a rush session was started under.
     pub profile: String,
+    /// A rush session that pays with its environment's credentials, not a
+    /// saved login (Homed::own_pay): no switch of logins is for it.
+    pub own_pay: bool,
     /// The plugin that started a rush session, if one did, and why what
     /// it said it started it for (fleet.go:104).
     pub started_by: String,

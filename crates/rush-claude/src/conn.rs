@@ -118,6 +118,15 @@ pub(crate) fn moved_off(root: bool, now: &Account, acct: &Account) -> bool {
     root && now.config_dir != acct.config_dir
 }
 
+/// The login a session on acct spends: who acct is signed in as, unless
+/// it pays with its environment's credentials.
+fn login_of(acct: &Account, own_pay: bool) -> String {
+    if own_pay {
+        return String::new();
+    }
+    crate::login::signed_in_as(acct)
+}
+
 impl Driver for Claude {
     /// Runs claude -p for rush to draw.
     fn start(&self, mut o: StartOptions, sink: Arc<dyn Sink>) -> adapter::Result<Box<dyn Conn>> {
@@ -269,7 +278,8 @@ impl Driver for Claude {
         let names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
         let taps = set_tap(&o, &tools, &mut ho);
         set_sift(&refresher, &mut ho);
-        let login = crate::login::signed_in_as(&acct);
+        let own_pay = crate::ownpay::own_pay(&ho.env, &acct, &o.dir);
+        let login = login_of(&acct, own_pay);
         let (s, reader) = headless::start(&ho)?;
         // Every process needs rush's tools registered before its first
         // message.
@@ -299,6 +309,7 @@ impl Driver for Claude {
             root,
             run_as: self.config_source(),
             login,
+            own_pay,
             taps,
             dir: o.dir.clone(),
             sid: Mutex::new(o.session_id.clone()),
@@ -388,6 +399,7 @@ fn serve(inner: Arc<Inner>, s: Arc<Session>, reader: headless::Reader) -> Box<dy
 struct Passed {
     sid: String,
     login: String,
+    own_pay: Option<bool>,
     root: bool,
     acct_name: String,
     acct_dir: String,
@@ -427,6 +439,10 @@ impl Adopter for Claude {
             seq: p.seq,
         };
         let acct = Account::at(&p.acct_name, &p.acct_dir);
+        // Read again where the build before didn't say.
+        let own_pay = p
+            .own_pay
+            .unwrap_or_else(|| crate::ownpay::own_pay(&o.env, &acct, &o.dir));
         let tools = o.tools.clone();
         let mut ho = headless::Options {
             account: acct.clone(),
@@ -448,7 +464,8 @@ impl Adopter for Claude {
             acct,
             root: p.root,
             run_as: self.config_source(),
-            login: p.login,
+            login: if own_pay { String::new() } else { p.login },
+            own_pay,
             taps,
             dir: o.dir.clone(),
             sid: Mutex::new(if p.sid.is_empty() {
@@ -504,6 +521,7 @@ impl adapter::Upgrader for ClaudeConn {
         let p = Passed {
             sid: lock(&c.sid).clone(),
             login: c.login.clone(),
+            own_pay: Some(c.own_pay),
             root: c.root,
             acct_name: c.acct.name.clone(),
             acct_dir: c.acct.config_dir.to_string_lossy().into_owned(),
@@ -649,8 +667,10 @@ struct Inner {
     /// Where to read which login new sessions run as now.
     run_as: crate::adapter::ConfigFn,
     /// The account it started signed in as: its plan usage readings are
-    /// that login's.
+    /// that login's. "" when it pays with its environment's credentials.
     login: String,
+    /// It pays with its environment's credentials (ownpay.rs).
+    own_pay: bool,
     /// Its lines reach StartOptions.tap.
     taps: bool,
     /// The folder it started in.
@@ -1133,8 +1153,10 @@ impl Homed for ClaudeConn {
     /// Whether ~/.claude's new sessions run as another login now
     /// (conn.go:365-367).
     fn moved(&self) -> bool {
-        // Only a session on ~/.claude reads who the login in use is.
+        // Only a session on ~/.claude reads who the login in use is, and
+        // it's nothing to one that doesn't pay with it.
         self.0.root
+            && !self.0.own_pay
             && moved_off(
                 true,
                 &crate::adapter::run_as_in(&(self.0.run_as)()),
@@ -1143,6 +1165,9 @@ impl Homed for ClaudeConn {
     }
     fn login(&self) -> String {
         self.0.login.clone()
+    }
+    fn own_pay(&self) -> bool {
+        self.0.own_pay
     }
 }
 

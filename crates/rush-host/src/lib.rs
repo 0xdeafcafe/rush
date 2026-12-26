@@ -52,6 +52,7 @@ pub mod open;
 pub mod pack;
 pub mod paths;
 pub mod reload;
+pub mod relogin;
 pub mod remind;
 pub mod replace;
 pub mod revive;

@@ -40,9 +40,7 @@ const EVERY: Ms = 5 * SEC;
 /// looked for this long.
 pub const SPAWNS_FILE: &str = "guard.json";
 
-/// What the guard holds and has moved, in rush's folder, so the next rush
-/// to lead knows which held queues are its own to let go.
-pub const HELD_FILE: &str = "guard-held.json";
+pub use rush_core::guard::HELD_FILE;
 
 #[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -339,17 +337,7 @@ pub fn tick(mut i: Input, ops: &dyn HostOps) -> Output {
         was_over: i.over.clone(),
         ..Output::default()
     };
-    let xs: Vec<guard::ToPace> = i
-        .accts
-        .iter()
-        .map(|(a, _)| guard::ToPace {
-            id: &a.id,
-            v: h.of(&a.id),
-            was_over: i.over.contains(&a.id),
-            shares: !a.borrowed && !a.out,
-        })
-        .collect();
-    let paces = guard::pace_all(&xs, &cfg, now);
+    let paces = guard::paces(&h, &i.accts, &i.over, &cfg, now);
     for ((a, _), p) in i.accts.iter_mut().zip(paces) {
         a.pace = p;
         out.paces.insert(a.id.clone(), a.pace);
@@ -403,7 +391,9 @@ pub fn tick(mut i: Input, ops: &dyn HostOps) -> Output {
                 i.let_through.remove(&x.id);
             }
         }
-        let login = if x.login.is_empty() {
+        let login = if x.own_pay {
+            String::new() // it spends no login's week
+        } else if x.login.is_empty() {
             i.in_use.get(&x.kind).cloned().unwrap_or_default()
         } else {
             format!("{}:{}", x.kind, x.login)

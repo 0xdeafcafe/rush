@@ -243,6 +243,9 @@ fn limit_stopped_sessions() {
         !limit_stopped(&m, &root),
         "one stopped since waits for nothing"
     );
+    m.agents[0] = a.clone();
+    m.agents[0].own_pay = true;
+    assert!(!limit_stopped(&m, &root), "its limit is no login's");
     m.agents[0] = a;
     cfg_mut(&mut m).at_limit = rush_state::setup::AT_LIMIT_WAIT.into();
     assert!(!limit_stopped(&m, &root), "its profile waits");
@@ -933,6 +936,13 @@ fn only_the_lead_hands_off_and_once() {
         "a rush that follows hands nothing on"
     );
     m.follows = false;
+    m.agents[0].own_pay = true;
+    hand_off_stopped_in(&mut m, &room, |_, _| hand_profile());
+    assert!(
+        m.kept::<Moved>().0.is_empty(),
+        "it pays with a key of its own"
+    );
+    m.agents[0].own_pay = false;
     hand_off_stopped_in(&mut m, &room, |_, _| hand_profile());
     assert_eq!(m.kept::<Moved>().0, ["s1 → hob "]);
     assert_eq!(flash(&m), "fix the upload is out of HOA · moving it to HOB");
@@ -960,5 +970,27 @@ fn the_login_in_use_is_read_too() {
             asked.contains(&format!("refresh {id}")),
             "{id} not read: {asked:?}"
         );
+    }
+}
+
+/// Within the wait between switches, only a login a limit proved out is
+/// moved on from: a reading of nearly out waits.
+#[test]
+fn a_login_out_within_the_gap_is_moved_on_from() {
+    for (used, stopped, want) in [
+        (100.0, true, true),
+        (99.0, true, false),
+        (100.0, false, false),
+    ] {
+        let (mut m, k, _d) = model(Fake::default());
+        nearly_out(&mut m);
+        accounts(&mut m).logins[0].quota = quota(40.0, used);
+        accounts(&mut m).login_switched_at = NOW - 60_000;
+        if stopped {
+            accounts(&mut m).limit_stopped = Some(|_, _| true);
+        }
+        auto_switch(&mut m);
+        let moved = k.asked().iter().any(|a| a == "use b");
+        assert_eq!(moved, want, "{used}% used, stopped {stopped}");
     }
 }

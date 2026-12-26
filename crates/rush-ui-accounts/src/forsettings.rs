@@ -88,17 +88,7 @@ fn fetch(m: &mut Model) {
 /// room (fleet.Chain).
 fn chain(m: &Model) -> Vec<sacct::Link> {
     let now = m.clock.unwrap_or(m.now);
-    let logins: Vec<rush_fleet::LoginView> = peek(m)
-        .logins
-        .iter()
-        .map(|l| rush_fleet::LoginView {
-            login: l.login.clone(),
-            usage: l.usage.clone(),
-            quota: l.quota.clone(),
-            current: l.current,
-        })
-        .collect();
-    rush_fleet::chain(&logins, now)
+    rush_fleet::chain(&peek(m).logins, now)
         .into_iter()
         .map(|k| {
             let w = rush_fleet::week(&k.login.quota).unwrap_or_default();

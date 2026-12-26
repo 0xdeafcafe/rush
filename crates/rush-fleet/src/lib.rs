@@ -58,8 +58,8 @@ pub use loader::{
     Handle, Loader, ProcSource, STUCK_NEEDS, Snapshot, System, background_kind, is_print,
 };
 pub use logins::{
-    AccountView, Link, LoginView, chain, freshest, left as window_left, next_login, reading_key,
-    urgency, week,
+    AccountView, Link, LoginView, chain, freshest, has_room, left as window_left, login_views,
+    next_login, read_lately, reading_key, urgency, week,
 };
 pub use machine::{
     Leftover, Machine, ProcRow, Reaper, Role, machine_rows, orphan_label, shell_cmd,

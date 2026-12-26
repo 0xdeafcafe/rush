@@ -188,11 +188,17 @@ pub trait Backgrounder {
 /// that home; moved is whether new sessions run in another now. A moved
 /// session needn't follow while its prompt cache is warm: the new login's
 /// cache is empty, so its next turn would write the whole context again.
-/// login is the account it started signed in as.
+/// login is the account it started signed in as. own_pay: it pays with
+/// credentials from its environment (a token, a key, a cloud's), so it
+/// spends no saved login, its limits aren't one's, and it never moves to
+/// another; login is "" then.
 pub trait Homed {
     fn home(&self) -> String;
     fn moved(&self) -> bool;
     fn login(&self) -> String;
+    fn own_pay(&self) -> bool {
+        false
+    }
 }
 
 /// Can say whether its agent took in a message sent at since, as text:

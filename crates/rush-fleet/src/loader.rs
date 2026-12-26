@@ -1907,6 +1907,7 @@ impl Loader {
             rush: true,
             profile: info.profile.clone(),
             started_by: info.started_by.clone(),
+            own_pay: info.own_pay,
             why: info.meta.get("why").cloned().unwrap_or_default(),
             peer: info.remote.clone(),
             decides: blocked && info.decisions.is_some(),

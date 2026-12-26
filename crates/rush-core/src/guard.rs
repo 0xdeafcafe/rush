@@ -42,6 +42,11 @@ const HOUR: Ms = 60 * MIN;
 /// Where every rush keeps the weekly readings it has seen, in its folder.
 pub const FILE: &str = "weekuse.json";
 
+/// What the guard holds and has moved, and the accounts past their pace,
+/// in rush's folder, so the next rush to lead knows which held queues are
+/// its own to let go.
+pub const HELD_FILE: &str = "guard-held.json";
+
 /// How long readings are kept for: the longest a burn is measured over.
 const KEEP: Ms = 3 * HOUR;
 
@@ -260,6 +265,59 @@ pub fn pace_all(xs: &[ToPace], c: &PaceCfg, now: Ms) -> Vec<Pace> {
                 alone[i]
             }
         })
+        .collect()
+}
+
+/// Each of accts' pace at now, with h's readings of their weeks; over are
+/// those past theirs until now.
+pub fn paces(
+    h: &History,
+    accts: &[(Acct, Option<Sample>)],
+    over: &HashSet<String>,
+    c: &PaceCfg,
+    now: Ms,
+) -> Vec<Pace> {
+    let xs: Vec<ToPace> = accts
+        .iter()
+        .map(|(a, _)| ToPace {
+            id: &a.id,
+            v: h.of(&a.id),
+            was_over: over.contains(&a.id),
+            shares: !a.borrowed && !a.out,
+        })
+        .collect();
+    pace_all(&xs, c, now)
+}
+
+/// The accounts of accts past their pace at now, from what the guard keeps
+/// in dir and these readings, by id: for a process that picks an account
+/// with no view open. It writes nothing.
+pub fn past_pace(
+    dir: &Path,
+    accts: &[(Acct, Option<Sample>)],
+    c: &PaceCfg,
+    now: Ms,
+) -> HashSet<String> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Kept {
+        over: HashSet<String>,
+    }
+    let kept: Kept = std::fs::read(dir.join(HELD_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let mut h = History::load(&dir.join(FILE));
+    for (a, s) in accts {
+        if let Some(s) = s {
+            h.note(&a.id, *s, now);
+        }
+    }
+    accts
+        .iter()
+        .zip(paces(&h, accts, &kept.over, c, now))
+        .filter(|(_, p)| p.level == Level::Over)
+        .map(|((a, _), _)| a.id.clone())
         .collect()
 }
 

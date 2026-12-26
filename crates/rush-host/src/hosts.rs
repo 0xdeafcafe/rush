@@ -254,6 +254,7 @@ pub fn host_info(i: &Info) -> HostInfo {
         },
         profile: i.profile.clone(),
         started_by: i.started_by.clone(),
+        own_pay: i.own_pay,
         emeritus: i.emeritus.clone(),
         successor: i.successor.clone(),
         queue_stuck: ms(i.queue_stuck),

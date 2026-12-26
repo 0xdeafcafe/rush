@@ -1355,6 +1355,61 @@ the empty turn Claude Code runs on resume for a stale task's notice
 ends no turn (`neutral::noop_notice`), so it isn't read as the answer to
 the message just sent.
 
+### Moving on from a usage limit with no view open (Rust-only)
+
+A turn that ends on a usage limit moves the session to another saved
+login and carries it on, whether or not a view is open. With one that
+leads (`instances::led`), the view does it (`auto_switch`). With none,
+the session's host does (`server/limitmove.rs`). Nothing is watched and
+no timer runs: the turn's end is the only thing that starts it. The rules
+are one set, rush-fleet's `next_login`, with the profile that waits,
+borrowed logins and the runaway guard (`guard::past_pace`, from
+`weekuse.json` and `guard-held.json`).
+
+1. The limit is kept with the login's reading in `usage.json`
+   (`FetchedUsage.out`, `LoginKeeper::ran_out`): the window reads as
+   100% until it resets, for the view too. The reset is the error's, else
+   the reading's, else an hour on. A later reading under 90% clears it,
+   once: hit again, it holds until the reset. A limit that's one model's
+   is kept for that model alone (`out_for`) and the login stays in for
+   the others.
+2. The host takes `logins.lock`, so hosts stopped together go one after
+   another. The first switches and tells the other stopped sessions; one
+   that then finds the login in use changed and with room only carries on
+   (`limit-carry-on`).
+3. Every login's plan is read where its reading is over 5 minutes old,
+   each on a thread, so a login full an hour ago whose week has reset has
+   room. One whose sign-in is revoked or signed out, or that Anthropic
+   answers 403 for, is skipped by `next_login` for the view as well.
+4. It switches (`login-switch`, by "a session's host") and only the
+   sessions a limit stopped are sent the carry-on message; the rest move
+   at their next message. A login that can't be switched to is passed
+   over (`limit-switch-failed`). With none left, one `limit-no-login`
+   event says why for each, and the session stays stopped.
+
+There is no wait between these switches: a login a limit stopped can't be
+picked again before it resets, so there are at most as many as logins.
+The view's 10 minutes between switches hold for what it does early, on a
+reading, and not when the login in use is out by a limit. Handing on to
+another provider is the view's alone.
+
+A session that pays with credentials from its environment has no part in
+this, in a host or a view. `ownpay.rs` looks for a token or key
+(`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, the descriptors they're read from, or
+`apiKeyHelper`) and for the clouds' switches (`CLAUDE_CODE_USE_BEDROCK`,
+`_VERTEX` and the rest) in the host's environment, the session's own,
+and the `env` of your, the project's and the machine's settings.json, as
+the agent starts. Info then says `ownPay` and names no login: the
+session's limits and readings are kept for no saved login, a switch
+isn't told to it, the guard counts it on no account, and it stays stopped
+until its own limit resets.
+
+Measured with Claude Code 2.1.328 against a stand-in for the API, six
+logins, no view open: two sessions stopped together had carried on on the
+next login 3.0 s after the message that hit the limit, by one switch;
+3.3 s with a view open.
+
 ## Watching sessions from the shell (Rust-only)
 
 An agent asked to watch other sessions and tell you when each needs you

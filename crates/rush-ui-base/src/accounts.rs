@@ -169,24 +169,8 @@ impl AcctRow {
     }
 }
 
-/// One Claude Code login with its plan's usage (fleet.LoginView).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LoginView {
-    pub login: Login,
-    /// Who it is and its plan, as last read.
-    pub usage: Reading,
-    /// The plan's limits, as usage read them.
-    pub quota: Quota,
-    /// The one new sessions run as.
-    pub current: bool,
-}
-
-impl std::ops::Deref for LoginView {
-    type Target = Login;
-    fn deref(&self) -> &Login {
-        &self.login
-    }
-}
+// A login with its plan's usage, and all of them, are the fleet's.
+pub use rush_fleet::{LoginView, login_views as logins};
 
 /// Why a login's sign-in couldn't be refreshed, and when; why is "" while
 /// it's being refreshed (renewNote).
@@ -457,42 +441,6 @@ pub fn readings(path: &Path) -> BTreeMap<String, Reading> {
                 .map(|pr| pr.readings(&path.to_string_lossy()))
         })
         .unwrap_or_default()
-}
-
-/// The logins with their readings: the one in use is the one rush runs
-/// new sessions as (using, when it's one of them), else the one ~/.claude
-/// is signed in as (root).
-pub fn logins(
-    cfg: &Config,
-    using: &str,
-    root: &str,
-    fetched: &BTreeMap<String, Reading>,
-    now: Ms,
-) -> Vec<LoginView> {
-    let using = if cfg.login(using).is_some() {
-        using
-    } else {
-        ""
-    };
-    cfg.logins
-        .iter()
-        .map(|lg| {
-            let mut u = fetched.get(&lg.usage_key()).cloned().unwrap_or_default();
-            u.email = lg.email.clone();
-            u.org = lg.org.clone();
-            let u = u.since(now);
-            LoginView {
-                quota: u.quota(&lg.usage_key()),
-                current: if using.is_empty() {
-                    !lg.id.is_empty() && lg.id == root
-                } else {
-                    using == lg.id
-                },
-                login: lg.clone(),
-                usage: u,
-            }
-        })
-        .collect()
 }
 
 /// The logins agent's own state file: whom ~/.claude is signed in as.

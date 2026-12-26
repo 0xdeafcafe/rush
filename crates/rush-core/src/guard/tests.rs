@@ -825,3 +825,31 @@ fn other_accounts_lend_their_unused_share() {
     assert_eq!(ps[0].level, Level::Over);
     assert!((ps[0].fair - 1.2).abs() < 1e-9);
 }
+
+#[test]
+fn past_pace_reads_what_the_guard_keeps() {
+    let d = tempfile::tempdir().unwrap();
+    let reset = T0 + 30 * HOUR;
+    let acct = |id: &str| Acct {
+        id: id.into(),
+        ..Acct::default()
+    };
+    let mut h = History::default();
+    // fast: 5% an hour; even: 3% an hour, past its pace only if it was.
+    for (id, a) in [("fast", 30.0), ("even", 34.0)] {
+        for s in steady(2 * HOUR, a, 40.0, reset) {
+            h.note(id, s, T0);
+        }
+    }
+    h.save(&d.path().join(FILE)).unwrap();
+    let ids = ["fast", "even", "unread"];
+    let accts: Vec<_> = ids.iter().map(|id| (acct(id), None)).collect();
+    let over = || {
+        let mut v: Vec<_> = past_pace(d.path(), &accts, &on(), T0).into_iter().collect();
+        v.sort();
+        v
+    };
+    assert_eq!(over(), ["fast"]);
+    std::fs::write(d.path().join(HELD_FILE), r#"{"over":["even"]}"#).unwrap();
+    assert_eq!(over(), ["even", "fast"], "as it was until now");
+}
