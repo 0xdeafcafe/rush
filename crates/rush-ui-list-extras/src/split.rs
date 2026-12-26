@@ -509,7 +509,7 @@ fn connecting(m: &mut Model, v: &session::SessionView, w: usize, rows: usize) ->
     }
     let a = m.agents.iter().find(|a| a.key == v.key)?;
     let name = one_line(&a.display_name);
-    let pid = a.pid;
+    let pid = rush_ui_base::heads::host_pid(a);
     let c = crate::sess::conn(m, &v.key);
     if c.link.is_some() {
         return None;

@@ -54,6 +54,28 @@ pub fn there(a: &Agent) -> Option<String> {
     (!a.peer.is_empty() && dir.starts_with('/')).then(|| dir.to_string())
 }
 
+/// The folder an agent is in, as you'd say it: another machine's by its own
+/// path there, never by the stand-in's here.
+pub fn dir_of<'a>(a: &'a Agent, cwd: &'a str) -> &'a str {
+    if a.peer.is_empty() {
+        return cwd;
+    }
+    cwd.split_once("/remote-cwd/")
+        .and_then(|(_, r)| r.strip_prefix(a.peer.as_str()))
+        .filter(|d| d.starts_with('/'))
+        .unwrap_or(cwd)
+}
+
+/// The process a's conversation is asked of; 0 when none runs and it's
+/// read from its files. One on another machine has no files here: it's
+/// asked of that machine whether it runs or not.
+pub fn host_pid(a: &Agent) -> i32 {
+    match a.pid {
+        0 if !a.peer.is_empty() => -1,
+        p => p,
+    }
+}
+
 impl Model {
     pub fn heads(&self) -> Option<&Heads> {
         self.kept.peek::<Heads>().filter(|h| !h.heads.is_empty())

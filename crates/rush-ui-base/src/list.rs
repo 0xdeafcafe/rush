@@ -304,7 +304,7 @@ pub fn location_summary(a: &Agent, root: &str) -> String {
         if is_temp(&a.job.cwd) {
             return format!("tmp/{}", base(&a.job.cwd));
         }
-        return tildify(&a.job.cwd);
+        return tildify(crate::heads::dir_of(a, &a.job.cwd));
     }
     let mut s = base(if root.is_empty() { &a.repo } else { root }).to_string();
     if !a.branch.is_empty() {

@@ -452,7 +452,7 @@ impl Model {
         // nothing on disk yet; a live one is its host's before its
         // transcript, as Go's rushPane is (syncHost's openHost; a stopped
         // one is read from its files, openSavedHost).
-        let live_host = a.rush && a.pid != 0;
+        let live_host = a.rush && crate::heads::host_pid(a) != 0;
         let source = if live_host {
             Some(session::Source::Hosted)
         } else {

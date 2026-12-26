@@ -128,3 +128,29 @@ fn alone_the_rule_is_a_rule() {
     let y = m.top_h() - 1;
     assert_eq!(screen(&mut m)[y], "─".repeat(120));
 }
+
+/// A stopped agent on another machine has nothing on this disk: its
+/// conversation is asked of that machine, and its folder is the one it has
+/// there.
+#[test]
+fn a_heads_stopped_agent_is_read_there() {
+    use rush_ui_base::heads::host_pid;
+    use rush_ui_base::session::Source;
+    let mut m = two();
+    m.agents[1].rush = true;
+    m.agents[1].pid = 0;
+    m.agents[1].job.state = State::Stopped;
+    assert_ne!(host_pid(&m.agents[1]), 0);
+    let v = m.read_view(1, false).expect("a view of it");
+    assert!(matches!(v.source, Source::Hosted));
+    assert_eq!(
+        rush_ui_base::frame::location::folder(&m.agents[1], "", None, 60),
+        "1f"
+    );
+    // One here that stopped is still read from its files.
+    m.agents[0].pid = 0;
+    assert_eq!(host_pid(&m.agents[0]), 0);
+    m.agents[1].repo.clear();
+    let l = rush_ui_base::frame::location::summary(&m.agents[1], "");
+    assert_eq!(l, "/srv/backups/.claude/worktrees/1f");
+}
