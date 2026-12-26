@@ -1,10 +1,10 @@
      !
     ▄▄▄▄      rush   ● 1 needs you   ✻ 2 working                                                               default
-   ▀▀▀▀▀▀      Agents   Projects   Harnesses   Settings                                  0% cpu · – · 37.0G free · 80%
+   ▀▀▀▀▀▀      Agents   Projects   Models   Settings                                     0% cpu · – · 37.0G free · 80%
     RUSH      Agents   Wall   [ ]
    ▀▀▀▀▀▀
 ───────╭─ ⌨ Keys ──────────────────────────────────────────────────────────────────────────────────────── f1 ─╮─────────
-  AGENT│ ❯ ▏find a key by its keys or what it does                                                   140 keys │T   TIME
+  AGENT│ ❯ ▏find a key by its keys or what it does                                                   141 keys │T   TIME
 ┃ Needs│ ──────────────────────────────────────────────────────────────────────────────────────────────────── │
 ▌ └─ ? │ Here · Agents and the Prompt ──────────────────────────────────────────────────────────────────────  │9   2m ●
 ▌      │ ▍ ↑                     the agent above                                                              │
@@ -21,17 +21,17 @@
  ✦ Gett│   ctrl+r                rename the agent                                                             │
  ○ Star│   shift+tab · ⌥m        pick the next session's agent, model and effort                              │ enter
  ○ Open│   ctrl+] l · ⌥l         new sessions from a worktree agent: its worktree or main checkout            │   { }
- ○ Run │   ctrl+l                choose the folder, or move the agent                                         │     #
- ○ Jump│   ctrl+y                open the agent's pull request                                                │ctrl+n
- ○ Rena│   ctrl+t                pin the agent                                                                │ctrl+r
- ○ Pin │   ctrl+s                group agents by the next                                                     │  #pin
- ○ Put │   ctrl+p                split each section by project, or stop                                       │ #done
- ✓ See │   ctrl+x                stop the agent with all it started, and hide it                              │
-       │   ctrl+] x              hide, stop, restart, switch or delete the agent                              │
- # for │   ctrl+d · ctrl+] d     stop the agent and put it away in Earlier, or bring it back                  │
-       │   ctrl+b · ⌥g           tell the agent to keep going                                                 │
-  waiti│   ctrl+] p · ⌥p         tell the agent to land its work: commit, then merge its branch or pull requ… │
-    ask│   v                     a Claude Code agent's screen or its summary, with nothing typed              │
+ ○ Run │   ctrl+] e · ⌥e         the next machine: all of them, this one, or another you connected            │     #
+ ○ Jump│   ctrl+l                choose the folder, or move the agent                                         │ctrl+n
+ ○ Rena│   ctrl+y                open the agent's pull request                                                │ctrl+r
+ ○ Pin │   ctrl+t                pin the agent                                                                │  #pin
+ ○ Put │   ctrl+s                group agents by the next                                                     │ #done
+ ✓ See │   ctrl+p                split each section by project, or stop                                       │
+       │   ctrl+x                stop the agent with all it started, and hide it                              │
+ # for │   ctrl+] x              hide, stop, restart, switch or delete the agent                              │
+       │   ctrl+d · ctrl+] d     stop the agent and put it away in Earlier, or bring it back                  │
+  waiti│   ctrl+b · ⌥g           tell the agent to keep going                                                 │
+    ask│   ctrl+] p · ⌥p         tell the agent to land its work: commit, then merge its branch or pull requ… │
        │                                                                                                      │
        │ ↑↓ choose  ·  enter change its keys  ·  tab next section  ·  esc close                               │
 ╭─ new ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯model  ─╮

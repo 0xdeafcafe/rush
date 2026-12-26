@@ -32,7 +32,7 @@ impl PlaceId {
     ];
 
     pub fn name(self) -> &'static str {
-        ["Agents", "Projects", "Harnesses", "Settings"][self as usize]
+        ["Agents", "Projects", "Models", "Settings"][self as usize]
     }
 
     /// The place d steps on, round the bar.

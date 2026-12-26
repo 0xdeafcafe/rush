@@ -27,6 +27,7 @@ pub mod cheap;
 pub mod commands;
 pub mod common;
 pub mod configpage;
+pub mod connect;
 pub mod disk;
 pub mod efficiency;
 pub mod emeritus;
@@ -218,6 +219,8 @@ pub struct State {
     /// Plugins as last read, and whether they're being read.
     pub plugins: Option<plugins::Read>,
     pub plugins_reading: bool,
+    /// The API being added, as far as it's got.
+    pub adding: apis::Adding,
     /// The APIs and added models the registry was last told of.
     pub apis_told: (
         Vec<rush_state::config::Api>,
@@ -768,6 +771,11 @@ pub fn register(x: &mut Ext) {
     x.place(
         PlaceId::Settings,
         Box::new(SettingsPlace::new(PlaceId::Settings)),
+    );
+    x.command(
+        "connect",
+        "add another machine's rush by the link its Pair a device shows: its agents list here",
+        connect::command,
     );
     x.command(
         "network",

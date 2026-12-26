@@ -149,22 +149,22 @@ pub fn parse_new(m: &Model, arg: &str) -> Result<NewStart, String> {
     } else {
         o = next_start(m, &start_dir(m));
         let w = head(&rest).to_string();
-        if !w.is_empty()
-            && !has_model(m, &o.kind, &w)
-            && let Some(mo) = model_route(m, &w)
-        {
-            o = mo; // a model alone picks the provider that serves it
-            rest = eat(&rest);
-        } else if !has_model(m, &o.kind, &w)
-            && let Some((p, model)) = w.split_once('/')
-            && !model.is_empty()
-            && let id = m.reg.provider_by_word(p)
-            && !id.is_empty()
-        {
-            // provider/model: any model of it, listed or not (Rust-only).
-            o = route_start(m, &id, "", "")?;
-            o.model = model.to_string();
-            rest = eat(&rest);
+        if !w.is_empty() && !has_model(m, &o.kind, &w) {
+            if let Some((p, model)) = w.split_once('/')
+                && !model.is_empty()
+                && let id = m.reg.provider_by_word(p)
+                && !id.is_empty()
+            {
+                // provider/model: any model of it, listed or not. Before
+                // the models others list, which may have a / too: the
+                // provider named is the one that runs it (Rust-only).
+                o = route_start(m, &id, "", "")?;
+                o.model = model.to_string();
+                rest = eat(&rest);
+            } else if let Some(mo) = model_route(m, &w) {
+                o = mo; // a model alone picks the provider that serves it
+                rest = eat(&rest);
+            }
         }
     }
     for _ in 0..2 {
@@ -289,7 +289,7 @@ pub fn route_start(m: &Model, id: &str, h: &str, acct: &str) -> Result<StartOver
         let (k, _, mut why) = reg.compat(id, &h);
         if why.is_empty() && pays_by_key(reg, id) && !c.has_api_key(&prov_of(reg, id)) {
             why = format!(
-                "no {} API key yet: $ adds one in Settings › Providers",
+                "no {} API key yet: $ adds one in Models › Providers",
                 reg.provider_label(&prov_of(reg, id))
             );
         }

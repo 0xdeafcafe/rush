@@ -274,9 +274,9 @@ fn page_tabs_look_alike_and_click() {
     // ] goes on from there.
     press(&mut m, "]");
     assert_eq!(m.page_tabs().map(|t| t.cur), Some(3));
-    // Harnesses' pages are drawn the same.
+    // Models' pages are drawn the same.
     let f = screen(&mut m);
-    let x = at(&f, 2, " Harnesses ") + 1;
+    let x = at(&f, 2, " Models ") + 1;
     click(&mut m, x, 2);
     assert_eq!(m.place, PlaceId::Harnesses);
     let f = screen(&mut m);

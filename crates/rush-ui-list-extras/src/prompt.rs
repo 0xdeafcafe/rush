@@ -50,6 +50,8 @@ pub enum EdgeAct {
     /// A part of the chip: the Start sheet on that row, as #model and
     /// #effort open it.
     Sheet(usize),
+    /// Another machine's New session sheet: what its next agent starts as.
+    There,
     /// The own worktree chip: switches whether a session started in the
     /// project gets a worktree of its own (#worktree on|off).
     Worktree(String),
@@ -186,8 +188,15 @@ fn labels(m: &mut Model, text: &str, w: usize) -> (Line, Line, String, Parts, Pa
     if typing_hash(text) {
         return (
             line([sp("rush command · enter runs it", DIM)]),
-            // What #new starts, or why it can't (view.go:2741 newPreview).
-            rush_ui_accounts::newcmd::new_preview(m, text).unwrap_or_default(),
+            // What #new starts, or why it can't (view.go:2741 newPreview);
+            // on another machine, that it's that one's.
+            match m.picked_head() {
+                Some(n) => line([
+                    sp("on ", DIM),
+                    spb(n.to_string(), rush_ui_base::heads::head_tint(n)),
+                ]),
+                None => rush_ui_accounts::newcmd::new_preview(m, text).unwrap_or_default(),
+            },
             String::new(),
             Vec::new(),
             Vec::new(),
@@ -197,16 +206,24 @@ fn labels(m: &mut Model, text: &str, w: usize) -> (Line, Line, String, Parts, Pa
         // Typed here, run there: which machine, before which folder.
         let mut tag = spb(format!(" {n} "), TAB_ON_FG);
         tag.style.bg = rush_ui_base::heads::head_tint(&n);
-        let dir = m.head_dir(&n);
-        let l = line([
-            sp("new agent on ", DIM),
-            tag,
-            sp(" in ", DIM),
-            sp(short_dir(&dir, 48), TEXT),
-        ]);
-        let r = line([sp(format!("{n}'s own agents and keys"), DIM)]);
-        let holder = format!("describe a task for {n}");
-        return (l, r, holder, Vec::new(), Vec::new());
+        let dir = m.head_dir_shown(&n);
+        let mut l = line([sp("new agent on ", DIM), tag, sp(" in ", DIM)]);
+        let from = l.width();
+        l.spans.push(sp(short_dir(&dir, 48), TEXT));
+        let left = vec![(from, l.width(), EdgeAct::There)];
+        let words = m
+            .heads()
+            .and_then(|h| h.start_of(&n))
+            .map(|s| s.words())
+            .unwrap_or_default();
+        // Until it has said, that they're its own is what's known.
+        let r = if words.is_empty() {
+            line([sp(format!("{n}'s own agents and keys"), DIM)])
+        } else {
+            line([sp(words, TEXT), sp(" ▾", FAINT)])
+        };
+        let right = vec![(0, r.width(), EdgeAct::There)];
+        return (l, r, "describe a task".into(), left, right);
     }
     let dir = start_dir(m);
     let lead = "new agent in ";
@@ -470,6 +487,7 @@ fn edge_click(m: &mut Model, act: EdgeAct) -> Out {
             super::shelf::pick(m, o);
             Out::Draw
         }
+        EdgeAct::There => m.press("alt+m"),
         EdgeAct::Sheet(row) => rush_ui_accounts::startsheet::open_on(m, row, ""),
         EdgeAct::Worktree(project) => switch_worktree(m, &project),
         EdgeAct::Repo => match super::gitlink::offer(m) {
@@ -597,6 +615,9 @@ pub fn hint(m: &Model, w: usize) -> Option<Line> {
         }
         if needs > 0 {
             pairs.push(p("ctrl+n", &needs_label(needs)));
+        }
+        if m.heads().is_some() {
+            pairs.push(p("ctrl+] e", "machine"));
         }
         pairs.push(p("ctrl+k", "go anywhere"));
         if let Some(i) = a {

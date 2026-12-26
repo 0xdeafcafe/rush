@@ -1,4 +1,4 @@
-//! Settings › Providers › Ollama: the context a model runs with, the
+//! Models › Providers › Ollama: the context a model runs with, the
 //! local models found, and Pruning, the decision models #compact prunes
 //! with (pull, mend, remove, and which prunes). After Go's
 //! internal/ui/settings_ollama_models.go (ollamaModelSettings :18, pulls

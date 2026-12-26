@@ -95,3 +95,74 @@ fn serve_and_devices_in_colour() {
             .any(|s| s.text == "seen never" && s.style.fg == DIM)
     );
 }
+
+/// Other machines are always there to add; one that's added says whether
+/// it's connected, and x twice takes it away.
+#[test]
+fn other_machines_have_their_rows() {
+    use rush_ui_settings::connect::Machine;
+    let mut m = crate::new_model("0.1.0");
+    let others = |m: &Model| {
+        let all = sections(m);
+        let s = all.iter().find(|s| s.title == "Other machines").unwrap();
+        s.rows
+            .iter()
+            .map(|r| (r.label.clone(), r.value.clone()))
+            .collect::<Vec<_>>()
+    };
+    let add = "Connect a machine";
+    assert_eq!(others(&m).len(), 1);
+    assert_eq!(others(&m)[0].0, add);
+    m.kept::<State>().remote.cfg.peers = [("studio", true), ("nas", false)]
+        .map(|(n, up)| Machine {
+            name: n.into(),
+            url: format!("https://{n}.test"),
+            up,
+        })
+        .to_vec();
+    let rows = others(&m);
+    assert_eq!(rows[0], ("studio".into(), "● connected".into()));
+    assert_eq!(rows[1], ("nas".into(), "○ not answering".into()));
+    assert_eq!(rows[2].0, add);
+    let key = {
+        let all = sections(&m);
+        let s = all.iter().find(|s| s.title == "Other machines").unwrap();
+        s.rows[1].key.clone().unwrap()
+    };
+    key(&mut m, "x");
+    assert_eq!(others(&m)[1].1, "x again to take it away");
+}
+
+/// #connect takes the whole link, or an address and then its code; what's
+/// missing is asked for, and an address isn't lost to a wrong code.
+#[test]
+fn connecting_asks_for_what_is_missing() {
+    use rush_ui_settings::connect::{self, ConnectSheet};
+    let mut m = crate::new_model("0.1.0");
+    (m.w, m.h) = (100, 30);
+    connect::command(&mut m, "");
+    let at = |m: &mut Model| {
+        let s = m.sheet_as::<ConnectSheet>().unwrap();
+        (
+            s.at.clone(),
+            s.text.iter().collect::<String>(),
+            s.err.clone(),
+        )
+    };
+    let enter = Press::of("enter").unwrap();
+    m.sheet_key(&enter);
+    assert_eq!(at(&mut m).2, "paste the link first");
+    let f: Vec<String> = m.frame().iter().map(Line::plain).collect();
+    assert!(f.iter().any(|l| l.contains("Pair a device")), "{f:#?}");
+    connect::command(&mut m, "box.test:8443");
+    assert_eq!(
+        at(&mut m),
+        ("https://box.test:8443".into(), String::new(), String::new())
+    );
+    // Nothing typed yet: it waits for the code, sending nothing.
+    m.sheet_key(&enter);
+    assert!(!m.sheet_as::<ConnectSheet>().unwrap().busy);
+    // Backspace goes back to the address.
+    m.sheet_key(&Press::of("backspace").unwrap());
+    assert_eq!(at(&mut m).1, "https://box.test:8443");
+}

@@ -144,8 +144,8 @@ fn bar_opens_and_goes() {
     let s = screen(&mut m).join("\n");
     assert!(s.contains("✻ Go anywhere") && s.contains("❯"), "{s}");
     typed(&mut m, "harn");
-    // Harnesses has pages, each its own row, the first first (cmdbar.go:773).
-    assert_eq!(the_bar(&m).items[0].title, "Harnesses › Providers");
+    // Models has pages, each its own row (cmdbar.go:773).
+    assert_eq!(the_bar(&m).items[0].title, "Models › Harnesses");
     press(&mut m, "enter");
     assert!(!bar::is_open(&m));
     assert_eq!(m.place, PlaceId::Harnesses);
@@ -449,8 +449,8 @@ fn list_filter_searches_transcripts() {
 fn fuzzy_table() {
     for (q, s, ok) in [
         ("pc", "Agents › Projects › Cleanup", true),
-        ("setpro", "Settings › Providers", true),
-        ("zz", "Settings › Providers", false),
+        ("modpro", "Models › Providers", true),
+        ("zz", "Models › Providers", false),
         ("clean", "Agents › Projects › Cleanup", true),
     ] {
         assert_eq!(fuzzy_match(q, s).is_some(), ok, "fuzzy({q:?}, {s:?})");
@@ -849,7 +849,7 @@ fn on_reads_its_argument() {
     );
     assert_eq!(
         on_start(&peers, "nas x").unwrap_err(),
-        "no machine nas · rush remote add it first"
+        "no machine nas · #connect adds one"
     );
     assert_eq!(
         on_start(&peers, "studio /tmp").unwrap_err(),
@@ -882,8 +882,7 @@ fn on_started_reads_the_fleet_again() {
     m.kept::<super::oncmd::OnBusy>().0 = true;
     super::oncmd::on_done(
         &mut m,
-        "#on studio x",
-        "",
+        &super::oncmd::Draft::text("#on studio x"),
         "studio",
         Err("down".into()),
         true,
@@ -891,7 +890,13 @@ fn on_started_reads_the_fleet_again() {
     assert!(!again.asked(), "a failed start reads nothing again");
     let mut s = rush_remote::Session::default();
     s.info.name = "tidy".into();
-    super::oncmd::on_done(&mut m, "#on studio x", "", "studio", Ok(s), true);
+    super::oncmd::on_done(
+        &mut m,
+        &super::oncmd::Draft::text("#on studio x"),
+        "studio",
+        Ok(s),
+        true,
+    );
     assert_eq!(m.flash.as_ref().unwrap().0, "started tidy on studio");
     assert!(!m.kept::<super::oncmd::OnBusy>().0);
     assert!(again.asked(), "the fleet is read again");

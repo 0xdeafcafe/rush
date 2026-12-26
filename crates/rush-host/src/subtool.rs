@@ -340,7 +340,7 @@ impl SubAgents {
             && !st.calls(&p.r.cell, self.reg.harness_of(&p.r.k).as_str(), &model)
         {
             return Err(format!(
-                "{} may not call {model} in {}: Settings › Config keeps it to others",
+                "{} may not call {model} in {}: Models › Config keeps it to others",
                 self.reg.provider_label(&p.r.prov),
                 self.reg.harness_label(&p.r.k)
             ));

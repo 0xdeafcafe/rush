@@ -257,7 +257,7 @@ fn what_is_offered_ignores_sign_ins() {
     }
 }
 
-/// Settings › Config moves a model to another tier.
+/// Models › Config moves a model to another tier.
 #[test]
 fn a_model_moved_in_settings_sits_there() {
     let mut cfg = Settings::default();

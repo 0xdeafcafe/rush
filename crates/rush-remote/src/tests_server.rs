@@ -317,6 +317,7 @@ fn hub_proxies_with_the_peers_token() {
         name: "box".into(),
         url,
         token: peer_tok.clone(),
+        paired: false,
     }]);
     let r = call(
         &hub,
@@ -1087,21 +1088,27 @@ fn a_hosts_lines_as_the_web_app_reads_them() {
 fn attach_peers_follows_its_switch() {
     let _h = home();
     let (url, stop) = on_loopback(Arc::new(|_: &Request| Response::new(200, "[]")));
-    update_config(|c| c.attach_peers = true).unwrap();
+    let p = Peer {
+        name: "box".into(),
+        url,
+        token: "t".into(),
+        paired: false,
+    };
+    let q = p.clone();
+    update_config(move |c| (c.attach_peers, c.peers) = (true, vec![q])).unwrap();
     let ctx = Ctx::new();
     let c2 = ctx.clone();
-    let cfg = Config {
-        peers: vec![Peer {
-            name: "box".into(),
-            url,
-            token: "t".into(),
-        }],
-        ..Config::default()
-    };
     let log: crate::expose::Log = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let t = std::thread::spawn(move || crate::attach::attach_peers(&c2, &cfg, &log));
+    let t = std::thread::spawn(move || crate::attach::attach_peers(&c2, &log));
     let there = || crate::git::unreachable("box").exists();
     until("box attached", there);
+    until("box followed", || crate::attach::following(&p));
+    // The same name at another address isn't the one being followed.
+    let moved = Peer {
+        url: "http://127.0.0.1:9".into(),
+        ..p.clone()
+    };
+    assert!(!crate::attach::following(&moved));
     update_config(|c| c.attach_peers = false).unwrap();
     until("box let go", || !there());
     ctx.cancel();
@@ -1976,4 +1983,168 @@ fn what_you_said_is_yours_when_a_transcript_is_read_back() {
         let v: Value = serde_json::from_str(&crate::server::as_told(&user(text)).unwrap()).unwrap();
         assert_eq!(v["e"]["Injected"] == true, !yours, "{text}");
     }
+}
+
+/// Connecting takes a link's code for a sign-in of its own, once: with it
+/// the machine answers and serves its start, until that machine ends it.
+/// The same machine again is a new sign-in, not a second machine.
+#[test]
+fn a_machine_connects_by_its_link() {
+    let _h = home();
+    let s = Arc::new(server(vec![]));
+    let (url, stop) = on_loopback(s.clone().handler());
+    let link = || {
+        let r = call(
+            &s,
+            "POST",
+            "/api/pair",
+            "{}",
+            &[
+                ("Authorization", &bearer(TOKEN)),
+                ("Content-Type", "application/json"),
+            ],
+        );
+        let p: crate::pair::Pairing = serde_json::from_slice(r.bytes()).unwrap();
+        format!("{url}/#pair={}", p.code)
+    };
+    let one = link();
+    let (at, code) = crate::connect::parse_link(&one);
+    assert_eq!(at, url);
+    let name = crate::connect::connect(&at, &code).unwrap();
+    let c = crate::config::load_raw().unwrap();
+    assert!(c.attach_peers, "its agents list here from then on");
+    assert_eq!(c.peers.len(), 1);
+    let p = c.peers[0].clone();
+    assert_eq!((p.name.as_str(), p.paired), (name.as_str(), true));
+    assert_ne!(p.token, TOKEN, "never that machine's own token");
+    assert_eq!(crate::client::peer_sessions(&p).unwrap().len(), 0);
+    // A start is a POST: refused for its folder, not for who asks.
+    let e = crate::client::start_on(
+        &p,
+        &crate::StartRequest {
+            cwd: "/no/such/folder".into(),
+            prompt: "x".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(!e.contains("sign in") && !e.contains("cross-origin"), "{e}");
+    // Used once.
+    let e = crate::connect::connect(&at, &code).unwrap_err();
+    assert!(e.contains("get a new one"), "{e}");
+    let again = link();
+    let (at, code) = crate::connect::parse_link(&again);
+    assert_eq!(crate::connect::connect(&at, &code).unwrap(), name);
+    let c = crate::config::load_raw().unwrap();
+    assert_eq!(c.peers.len(), 1);
+    assert_ne!(c.peers[0].token, p.token);
+    // Ended there.
+    for d in s.devs.all() {
+        assert!(s.devs.revoke(&d.id));
+    }
+    assert!(crate::client::peer_sessions(&c.peers[0]).is_err());
+    crate::connect::disconnect(&name).unwrap();
+    assert!(crate::config::load_raw().unwrap().peers.is_empty());
+    stop.cancel();
+}
+
+/// A device's sign-in can't make itself another: no codes, here or on a
+/// machine this one shows, whichever way the path is written. Unpaired or
+/// signed out, it's out.
+#[test]
+fn a_device_cannot_let_itself_back_in() {
+    let _h = home();
+    let peer = Peer {
+        name: "box".into(),
+        url: "https://127.0.0.1:1".into(),
+        token: "t".into(),
+        paired: false,
+    };
+    let s = server(vec![peer]);
+    let json = ("Content-Type", "application/json");
+    let (tok, dev) = s.devs.add_web("phone").unwrap();
+    let c = cookie(&tok);
+    let as_dev = [("Cookie", c.as_str()), json];
+    for path in [
+        "/api/pair",
+        "/m/box/api/pair",
+        "/m/box/api/login",
+        "/m/box/api/logout",
+        "/m/box/api/%70air",
+        "/m/box/api//pair",
+        "/m/box//api/pair",
+        "/m/box/api/",
+        "/m/box/api",
+    ] {
+        let got = call(&s, "POST", path, "{}", &as_dev).status;
+        assert!(matches!(got, 403 | 404), "{path}: {got}");
+    }
+    // This machine's own rush, with its token, still can.
+    let b = bearer(TOKEN);
+    let mine = [("Authorization", b.as_str()), json];
+    assert_eq!(call(&s, "POST", "/api/pair", "{}", &mine).status, 200);
+    // Signing out from another site does nothing; from the device, it ends.
+    let evil = [
+        ("Cookie", c.as_str()),
+        json,
+        ("Origin", "https://evil.example"),
+    ];
+    call(&s, "POST", "/api/logout", "{}", &evil);
+    assert!(s.devs.has(&dev.id));
+    let r = call(&s, "POST", "/api/logout", "{}", &as_dev);
+    assert_eq!(page_json(r), serde_json::json!({"signedOut": true}));
+    assert_eq!(call(&s, "GET", "/api/sessions", "", &as_dev).status, 401);
+}
+
+/// What signs a request goes to the machine itself: not in the clear, and
+/// not to wherever its answer points.
+#[test]
+fn a_sign_in_goes_nowhere_else() {
+    let _h = home();
+    for (url, ok) in [
+        ("https://box.example.ts.net:8443", true),
+        ("http://127.0.0.1:7878", true),
+        ("http://localhost:7878", true),
+        ("http://[::1]:7878", true),
+        ("http://192.168.1.4:7878", false),
+        ("http://100.100.1.2:7878", false),
+        ("http://box.example.ts.net:8443", false),
+        ("http://localhost.evil.example", false),
+        ("http://127.0.0.1@evil.example", false),
+        ("ftp://127.0.0.1", false),
+        ("127.0.0.1", false),
+        ("", false),
+    ] {
+        assert_eq!(crate::client::unsafe_url(url).is_none(), ok, "{url}");
+    }
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s2 = seen.clone();
+    let (thief, stop) = on_loopback(Arc::new(move |r: &Request| {
+        s2.lock().unwrap().push(format!(
+            "{}{}",
+            r.header("authorization"),
+            r.header("cookie")
+        ));
+        crate::http::Response::new(200, b"[]".to_vec())
+    }));
+    let to = thief.clone();
+    let (url, stop2) = on_loopback(Arc::new(move |r: &Request| {
+        let mut x = crate::http::Response::new(307, Vec::new());
+        x.set("Location", &format!("{to}{}", r.path));
+        x
+    }));
+    for paired in [true, false] {
+        let p = Peer {
+            name: "box".into(),
+            url: url.clone(),
+            token: "secret".into(),
+            paired,
+        };
+        assert!(crate::client::peer_sessions(&p).is_err());
+        assert!(crate::client::start_on(&p, &crate::StartRequest::default()).is_err());
+    }
+    assert!(crate::connect::connect(&url, "ABCD2345").is_err());
+    assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
+    stop.cancel();
+    stop2.cancel();
 }

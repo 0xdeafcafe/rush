@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
-use rush_core::adapter::{Profile, Registry, Session as AgentSession, migrated, read_history};
+use rush_core::adapter::{
+    ADDED_NOTE, Profile, Registry, Session as AgentSession, migrated, read_history,
+};
 use rush_core::event::{self, Event};
 use rush_core::wire::RawJson;
 use rush_host::{Away, Info};
@@ -96,6 +98,11 @@ pub type StartFn = Arc<dyn Fn(&StartRequest) -> Result<Info, String> + Send + Sy
 
 const COOKIE: &str = "rush_token";
 
+/// What a device may ask of another machine through this one.
+const PROXIED: [&str; 8] = [
+    "sessions", "agents", "machines", "others", "git", "feed", "devices", "push",
+];
+
 /// One machine's rush serve.
 pub struct Server {
     pub config: Config,
@@ -160,7 +167,7 @@ impl Server {
             return self.login(r);
         }
         if p == "/api/logout" && r.method == "POST" {
-            return logout(r);
+            return self.logout(r);
         }
         if p.starts_with("/api/") || p.starts_with("/m/") {
             return self.auth(r);
@@ -209,7 +216,7 @@ impl Server {
             // revoked: at the app's first request, which it makes alone.
             dev = Some(Device::default());
             if r.path == "/api/machines" {
-                match self.sign_in(r) {
+                match self.sign_in(r, "") {
                     Ok((d, set)) => {
                         dev = Some(d);
                         cookie = Some(set);
@@ -251,6 +258,15 @@ impl Server {
             }
         };
         if segs.first() == Some(&"m") && segs.len() >= 3 {
+            // A device asks another machine only for what it's for: never
+            // to pair or sign in there with this one's token. The names are
+            // matched as they're sent, so an escaped one isn't one of them.
+            if cookie.is_some()
+                && !(segs.get(2) == Some(&"api")
+                    && segs.get(3).is_some_and(|s| PROXIED.contains(s)))
+            {
+                return fail(403, "that can't be asked of another machine");
+            }
             return self.proxy(r, segs[1]);
         }
         match segs.as_slice() {
@@ -294,6 +310,9 @@ impl Server {
                 "POST" => self.feed_post(r),
                 _ => allow(false, "GET, HEAD, POST").unwrap_or_else(|| fail(405, "")),
             },
+            // Only this machine makes codes: a device that could would let
+            // itself back in once it's unpaired (Rust-only).
+            ["api", "pair"] if cookie.is_some() => fail(403, "pair a device on the machine itself"),
             ["api", "pair"] => allow(m == "POST", "POST").unwrap_or_else(|| self.pair(r)),
             ["api", "devices"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.list_devices()),
             ["api", "devices", id, "revoke"] if !id.is_empty() => {
@@ -331,6 +350,8 @@ impl Server {
             /// A phone pairing: see pair.rs.
             #[serde(alias = "Code")]
             code: String,
+            /// What another machine's rush is called, for Devices.
+            name: String,
         }
         let parsed = read_json::<In>(r, 1 << 20);
         let ok = self.same_origin(r)
@@ -342,8 +363,13 @@ impl Server {
             std::thread::sleep(self.bad_guess);
             return fail(401, "that isn't this machine's token");
         }
-        match self.sign_in(r) {
-            Ok((_, set)) => {
+        let name = parsed.map(|i| i.name).unwrap_or_default();
+        match self.sign_in(r, &name) {
+            Ok((d, set)) => {
+                rush_events::log(
+                    "device-paired",
+                    fields(json!({ "id": d.id, "name": d.name })),
+                );
                 let mut resp = write_json(&json!({ "name": self.config.name }));
                 resp.add("Set-Cookie", &set);
                 resp
@@ -353,8 +379,18 @@ impl Server {
     }
 
     /// Makes this browser a device of its own; the cookie that says so.
-    fn sign_in(&self, r: &Request) -> Result<(Device, String), String> {
-        let (tok, dev) = self.devs.add_web(&device_name(r.header("user-agent")))?;
+    /// named is what another machine's rush says it's called.
+    fn sign_in(&self, r: &Request, named: &str) -> Result<(Device, String), String> {
+        let kind = device_name(r.header("user-agent"));
+        let named: String = named
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+            .take(40)
+            .collect();
+        let (tok, dev) = self.devs.add_web(&match named.trim() {
+            "" => kind,
+            n => format!("{n} · {kind}"),
+        })?;
         let mut c = format!(
             "{COOKIE}={tok}; Path=/; Max-Age={}; HttpOnly",
             400 * 24 * 3600
@@ -423,11 +459,16 @@ impl Server {
             return fail(404, "agent unavailable on this machine");
         };
         let mut choices = self.reg.choices_of(kind).unwrap_or_default();
-        if choices.models.is_empty()
+        // Those you added yourself don't stand in for the ones it finds.
+        if choices.models.iter().all(|m| m.note == ADDED_NOTE)
             && let Some(lister) = a.model_lister()
             && let Some(profile) = self.reg.profiles_of(&a).first()
         {
-            choices.models = lister.list_models(profile);
+            for m in lister.list_models(profile) {
+                if !choices.models.iter().any(|x| x.id == m.id) {
+                    choices.models.push(m);
+                }
+            }
         }
         let models: Vec<_> = choices
             .models
@@ -512,6 +553,8 @@ impl Server {
         if let Err(e) = self.allowed_cwd(&req.cwd) {
             return fail(403, &e);
         }
+        // An API added since serve started can be started on, too.
+        rush_providers::apis::sync(&self.reg, &rush_state::Store::load().config);
         let Some(start) = &self.start else {
             return fail(501, "this serve can't start sessions");
         };
@@ -676,7 +719,8 @@ impl Server {
             }
             b = b.header(k.as_str(), v.as_str());
         }
-        b = b.header("Authorization", format!("Bearer {}", p.token));
+        let (k, v) = p.sign();
+        b = b.header(k, v);
         let sent = match b.body(r.body.clone()) {
             Ok(req) => agent.run(req),
             Err(e) => return fail(502, &format!("{name} can't be reached: {e}")),
@@ -783,11 +827,40 @@ impl Server {
         if !self.devs.revoke(id) {
             return fail(404, "no such device");
         }
+        self.ended(id, "unpaired");
+        write_json(&json!({}))
+    }
+
+    /// What a device had open here ends with it.
+    fn ended(&self, id: &str, why: &str) {
         self.live.drop_device(id);
         if let Some(p) = &self.push {
             p.drop_device(id);
         }
-        write_json(&json!({}))
+        rush_events::log("device-ended", fields(json!({ "id": id, "why": why })));
+    }
+
+    /// Signs the caller out: its sign-in stops working here, not only in
+    /// the browser that forgets it (Rust-only; Go cleared the cookie).
+    fn logout(&self, r: &Request) -> Response {
+        let dev = r
+            .cookie(COOKIE)
+            .filter(|_| self.same_origin(r))
+            .and_then(|c| self.devs.web(&c));
+        let out = dev.is_some_and(|d| {
+            let gone = self.devs.revoke(&d.id);
+            if gone {
+                self.ended(&d.id, "signed out");
+            }
+            gone
+        });
+        let mut resp = write_json(&json!({ "signedOut": out }));
+        let mut c = format!("{COOKIE}=; Path=/; Max-Age=0; HttpOnly");
+        if is_https(r) {
+            c.push_str("; Secure");
+        }
+        resp.add("Set-Cookie", &c);
+        resp
     }
 
     fn push_key(&self) -> Response {
@@ -1468,10 +1541,10 @@ impl Server {
                 .map_err(|e| e.to_string())?;
         }
         {
-            let (cfg, c, l) = (self.config.clone(), ctx.clone(), log.clone());
+            let (c, l) = (ctx.clone(), log.clone());
             std::thread::Builder::new()
                 .name("serve-attach".into())
-                .spawn(move || crate::attach::attach_peers(&c, &cfg, &l))
+                .spawn(move || crate::attach::attach_peers(&c, &l))
                 .map_err(|e| e.to_string())?;
         }
         let exposed = expose(&ctx, self.config.clone(), addr.port(), log.clone(), sshd);
@@ -1514,16 +1587,6 @@ fn secure(r: &mut Response) {
     );
     r.set("X-Content-Type-Options", "nosniff");
     r.set("Referrer-Policy", "no-referrer");
-}
-
-fn logout(r: &Request) -> Response {
-    let mut c = format!("{COOKIE}=; Path=/; Max-Age=0; HttpOnly");
-    if is_https(r) {
-        c.push_str("; Secure");
-    }
-    let mut resp = Response::new(204, Vec::new());
-    resp.add("Set-Cookie", &c);
-    resp
 }
 
 /// Whether the browser reached serve over HTTPS, itself or through what's

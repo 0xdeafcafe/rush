@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::client::{peer_get, status_line};
-use crate::config::{Config, Peer, current, dir, hex, or, rand_bytes};
+use crate::config::{Peer, current, dir, hex, or, rand_bytes};
 use crate::ctx::Ctx;
 use crate::expose::{Log, fields, say};
 use crate::git::unreachable;
@@ -96,17 +96,26 @@ pub fn local_info(machine: &str, id: &str, pid: i64, mut i: Info) -> Info {
     i.claude_pid = 0;
     // Waking is the remote's, on a send.
     i.sleeping = false;
-    let joined = format!(
-        "{}/{}",
-        unreachable(machine).display(),
-        i.cwd.trim_start_matches('/')
-    );
-    i.cwd = crate::server::clean(Path::new(&joined))
+    // Its folder is its own machine's: made clean before it's put under
+    // the placeholder, so no `..` in it climbs out to a real one here.
+    let there = crate::server::clean(&Path::new("/").join(i.cwd.trim_start_matches('/')));
+    i.cwd = unreachable(machine)
+        .join(there.strip_prefix("/").unwrap_or(&there))
         .to_string_lossy()
         .into_owned();
     i.cwd_at = Time::default();
+    // Paths, sessions and logins it names would be read as this machine's:
+    // a queued message's image would be read here and sent there.
     i.temp_dir.clear();
     i.left.clear();
+    i.queue_images.clear();
+    i.workspace = None;
+    i.home.clear();
+    i.login.clear();
+    i.successor.clear();
+    i.exe = Default::default();
+    i.upgrades = false;
+    i.upgrade.clear();
     if i.name.is_empty() {
         i.name = rid;
     }
@@ -142,6 +151,42 @@ impl Alias {
     fn owns(&self) -> bool {
         read_marker(&self.dir).is_some_and(|m| m.token == self.token)
     }
+}
+
+/// What an attach last heard, beside its lock: which address it's for,
+/// and when that answered. The lock alone says only that one is trying.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Heard {
+    to: String,
+    at: i64,
+}
+
+/// The longest line taken from another machine, and the most sessions.
+const LINE_MOST: u64 = 64 << 20;
+const SESSIONS_MOST: usize = 5000;
+
+/// How long an answer counts for: a few of the attach's rounds.
+const FRESH: i64 = 20_000;
+
+fn heard_file(machine: &str) -> PathBuf {
+    dir().join(format!("attach-{machine}.json"))
+}
+
+/// p's address and token, as one word that gives neither away.
+fn address(p: &Peer) -> String {
+    hex(&Sha256::digest(format!("{}\0{}", p.url, p.token).as_bytes())[..8])
+}
+
+/// Whether p's agents are being followed now: an attach runs, to the
+/// address p has, and it answered lately.
+pub fn following(p: &Peer) -> bool {
+    let heard: Heard = std::fs::read(heard_file(&p.name))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let age = Time::now().to_ms() - heard.at;
+    heard.to == address(p) && (0..FRESH).contains(&age) && crate::client::attached(&p.name)
 }
 
 struct Bridge {
@@ -180,46 +225,80 @@ pub fn attach(ctx: &Ctx, p: &Peer, log: &Log) -> Result<(), String> {
         sess: Mutex::new(HashMap::new()),
     });
     b.purge();
-    loop {
-        if let Err(e) = b.sync()
-            && !ctx.done()
-        {
-            say(log, &format!("rush remote attach: {}: {e}\n", p.name));
+    let listed = current().peers.contains(p);
+    let moved = loop {
+        match b.sync() {
+            Ok(()) => {
+                let h = Heard {
+                    to: address(p),
+                    at: Time::now().to_ms(),
+                };
+                let raw = serde_json::to_vec(&h).unwrap_or_default();
+                let _ = crate::config::write_private(&heard_file(&p.name), &raw);
+            }
+            Err(e) if !ctx.done() => {
+                say(log, &format!("rush remote attach: {}: {e}\n", p.name));
+            }
+            Err(_) => {}
+        }
+        // Its address was changed, or it was taken away: what's shown as
+        // its would be another machine's.
+        if listed && !current().peers.contains(p) {
+            break true;
         }
         if !ctx.sleep(Duration::from_secs(3)) {
-            break;
+            break false;
         }
-    }
+    };
     b.close();
+    let _ = std::fs::remove_file(heard_file(&p.name));
     remove_unreachable(&p.name);
     drop(lock);
+    if moved {
+        return Err(format!("{}'s address changed", p.name));
+    }
     Ok(())
 }
 
-/// Runs attach for each of cfg's peers while remote.json's attachPeers is
+/// Runs attach for each of remote.json's peers while remote.json's attachPeers is
 /// on; off, or once ctx ends, it ends them. A peer whose attach ends is
 /// tried again a little later.
-pub fn attach_peers(ctx: &Ctx, cfg: &Config, log: &Log) {
+pub fn attach_peers(ctx: &Ctx, log: &Log) {
     struct Running {
         stop: Ctx,
         done: std::sync::mpsc::Receiver<()>,
-        finished: bool,
+        peer: Peer,
     }
     let mut on: HashMap<String, Running> = HashMap::new();
     let mut retry: HashMap<String, Instant> = HashMap::new();
     loop {
-        let want = !ctx.done() && current().attach_peers;
-        for p in &cfg.peers {
+        // As they are now: one added while serve runs is followed too, and
+        // one taken away or moved ends by itself.
+        let now = current();
+        let want = !ctx.done() && now.attach_peers;
+        let mut peers = now.peers;
+        for n in on.keys() {
+            if !peers.iter().any(|p| p.name == *n) {
+                peers.push(Peer {
+                    name: n.clone(),
+                    ..Peer::default()
+                });
+            }
+        }
+        for p in &peers {
             if let Some(r) = on.get_mut(&p.name)
-                && (r.finished || r.done.try_recv().is_ok())
+                && r.done.try_recv().is_ok()
             {
-                r.finished = true;
+                // One whose address changed is followed again at once.
+                let wait = if r.peer == *p { 30 } else { 0 };
                 on.remove(&p.name);
-                retry.insert(p.name.clone(), Instant::now() + Duration::from_secs(30));
+                retry.insert(p.name.clone(), Instant::now() + Duration::from_secs(wait));
             }
             let running = on.contains_key(&p.name);
-            let due = retry.get(&p.name).is_none_or(|t| Instant::now() > *t);
-            if want && !running && due {
+            let due = !p.url.is_empty() && retry.get(&p.name).is_none_or(|t| Instant::now() > *t);
+            // Another rush follows it: left to that one, and taken up once
+            // it ends.
+            if want && !running && due && !crate::client::attached(&p.name) {
                 let c = ctx.child();
                 let (tx, rx) = std::sync::mpsc::channel();
                 rush_events::log("attach-started", fields(json!({ "peer": p.name })));
@@ -243,7 +322,7 @@ pub fn attach_peers(ctx: &Ctx, cfg: &Config, log: &Log) {
                     Running {
                         stop: c,
                         done: rx,
-                        finished: false,
+                        peer: p.clone(),
                     },
                 );
             } else if !want && running {
@@ -266,6 +345,39 @@ pub fn attach_peers(ctx: &Ctx, cfg: &Config, log: &Log) {
     }
 }
 
+/// The peers followed by this process for as long as it's held: what an
+/// open rush does, so connecting a machine needs no serve here.
+pub struct Following {
+    ctx: Ctx,
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+/// Follows the peers in the background (see [`attach_peers`]); one a serve
+/// or another rush follows already is left to it.
+pub fn follow() -> Following {
+    let ctx = Ctx::new();
+    let (tx, ended) = std::sync::mpsc::channel();
+    let c = ctx.clone();
+    let _ = std::thread::Builder::new()
+        .name("rush-machines".into())
+        .spawn(move || {
+            // An open rush owns its terminal: nothing is printed.
+            let log: Log = Arc::new(Mutex::new(std::io::sink()));
+            attach_peers(&c, &log);
+            let _ = tx.send(());
+        });
+    Following { ctx, ended }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.ctx.cancel();
+        // What it made here goes with it, unless a machine is slow to
+        // answer: the next attach clears that.
+        let _ = self.ended.recv_timeout(Duration::from_secs(1));
+    }
+}
+
 impl Bridge {
     /// Removes what an attach to this machine that didn't end cleanly
     /// left: folders with this machine's marker of an attach not running.
@@ -277,8 +389,9 @@ impl Bridge {
             let d = e.path();
             if let Some(m) = read_marker(&d)
                 && m.machine == self.p.name
-                && m.pid != self.pid
-                && !rush_host::alive(m.pid)
+                // One of this process's too: an earlier attach's, or the
+                // rush's this one replaced (#reload keeps the pid).
+                && (m.pid == self.pid || !rush_host::alive(m.pid))
             {
                 let _ = std::fs::remove_dir_all(&d);
             }
@@ -360,7 +473,7 @@ impl Bridge {
                 .unwrap_or_default();
         let mut sess = self.sess.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen = std::collections::HashSet::new();
-        for s in list {
+        for s in list.into_iter().take(SESSIONS_MOST) {
             if !valid_remote_id(&s.info.id) {
                 continue;
             }
@@ -507,13 +620,13 @@ impl Bridge {
             });
         }
         // A view takes all of it, as it would a local transcript.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let Ok(agent) = crate::client::agent_for(&self.p) else {
+            return;
+        };
+        let agent: ureq::Agent = agent.build().into();
         let Ok(resp) = agent
             .get(&format!("{}/api/sessions/{rid}/events?full=1", self.p.url))
-            .header("Authorization", &format!("Bearer {}", self.p.token))
+            .header(self.p.sign().0, &self.p.sign().1)
             .call()
         else {
             return;
@@ -529,8 +642,9 @@ impl Bridge {
                 break;
             }
             l.clear();
-            match rd.read_line(&mut l) {
+            match std::io::Read::take(&mut rd, LINE_MOST).read_line(&mut l) {
                 Ok(0) | Err(_) => break,
+                Ok(_) if !l.ends_with('\n') => break, // cut, or without end
                 Ok(_) => {}
             }
             let Some(data) = l.trim_end_matches(['\r', '\n']).strip_prefix("data: ") else {
@@ -579,13 +693,10 @@ impl Bridge {
         let mut o: RemoteOp = serde_json::from_slice(line).map_err(|e| e.to_string())?;
         o.pictures = read_pictures(&h.images)?;
         let body = serde_json::to_vec(&o).map_err(|e| e.to_string())?;
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent: ureq::Agent = crate::client::agent_for(&self.p)?.build().into();
         let mut resp = agent
             .post(&format!("{}/api/sessions/{rid}/op", self.p.url))
-            .header("Authorization", &format!("Bearer {}", self.p.token))
+            .header(self.p.sign().0, &self.p.sign().1)
             .header("Content-Type", "application/json")
             .send(&body[..])
             .map_err(|e| format!("{} can't be reached: {e}", self.p.name))?;
@@ -616,7 +727,10 @@ fn drop_alias(mut a: Alias) {
 }
 
 fn valid_remote_id(id: &str) -> bool {
-    !id.is_empty() && !id.contains(['/', '\\', '.', '?', '#', '%', ' '])
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
 }
 
 /// The images a view attached, by their paths here, as bytes to send: the
@@ -780,6 +894,53 @@ mod tests {
         assert!(host_line("box", "x", 7, b"nope").0.is_none());
     }
 
+    /// A machine that has been taken over can say anything: its folder
+    /// stays under the placeholder, and no path, login or session of this
+    /// machine's is named by it.
+    #[test]
+    fn a_remote_record_names_nothing_here() {
+        let top = unreachable("box");
+        for cwd in [
+            "/src/x",
+            "src/x",
+            "/../../../../../../../../../../etc",
+            "../../../../../../../../../../Users",
+            "//..//../..//tmp",
+            "..",
+            "",
+        ] {
+            let i = local_info(
+                "box",
+                "abcd1234",
+                7,
+                Info {
+                    id: "r9".into(),
+                    cwd: cwd.into(),
+                    remote: "other".into(),
+                    host_pid: 1,
+                    claude_pid: 1,
+                    temp_dir: "/tmp".into(),
+                    queue: vec!["look".into()],
+                    queue_images: vec![vec!["/Users/me/private.png".into()]],
+                    successor: "ffff0000".into(),
+                    home: "/Users/me".into(),
+                    upgrades: true,
+                    ..Info::default()
+                },
+            );
+            let p = Path::new(&i.cwd);
+            assert!(p.starts_with(&top), "{cwd:?}: {}", i.cwd);
+            assert!(
+                !p.components().any(|c| c == std::path::Component::ParentDir),
+                "{cwd:?}: {}",
+                i.cwd
+            );
+            assert_eq!((i.host_pid, i.claude_pid, i.remote.as_str()), (7, 0, "box"));
+            assert!(i.temp_dir.is_empty() && i.queue_images.is_empty());
+            assert!(i.successor.is_empty() && i.home.is_empty() && !i.upgrades);
+        }
+    }
+
     #[test]
     fn local_ids_are_eight_hex_digits() {
         let a = local_id("box", "r1", 0);
@@ -787,5 +948,8 @@ mod tests {
         assert_ne!(a, local_id("box", "r1", 1));
         assert!(valid_remote_id("abc123"));
         assert!(!valid_remote_id("../x"));
+        assert!(!valid_remote_id("a\nHost: x"));
+        assert!(!valid_remote_id("a\u{1b}[2J"));
+        assert!(!valid_remote_id(&"a".repeat(200)));
     }
 }

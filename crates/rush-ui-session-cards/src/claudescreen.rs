@@ -69,7 +69,7 @@ pub const CLAUDE_SCREENS: &[(&str, &str)] = &[
         "memory",
         "memory, CLAUDE.md and the other files Claude reads (the memory view)",
     ),
-    ("config", "Claude Code's settings (Settings › Providers)"),
+    ("config", "Claude Code's settings (Models › Providers)"),
     (
         "statusline",
         "build status lines: this header, rush's top bar, and Claude Code's",

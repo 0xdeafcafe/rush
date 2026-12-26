@@ -15,6 +15,7 @@
 pub mod attach;
 pub mod client;
 pub mod config;
+pub mod connect;
 pub mod ctx;
 pub mod devices;
 pub mod expose;

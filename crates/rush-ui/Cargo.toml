@@ -67,7 +67,7 @@ rush-host = { path = "../rush-host" }
 rush-prdrive = { path = "../rush-prdrive" }
 # A workflow's files on disk, and the folder its run is in (workflow.go).
 rush-claude.workspace = true
-# Settings › Providers › Ollama: its models' context and the decision
+# Models › Providers › Ollama: its models' context and the decision
 # models #compact prunes with (settings_ollama_models.go).
 rush-ollama = { path = "../rush-ollama" }
 # Whether the menu bar app runs: it notifies in rush's place (model.go:2026).
@@ -78,7 +78,7 @@ rush-providers = { path = "../rush-providers" }
 rush-testenv = { path = "../rush-testenv" }
 # A host in the test's own process, for replacing one (relogin).
 rush-host = { path = "../rush-host", features = ["fake"] }
-# A fake Ollama for Settings › Providers › Ollama.
+# A fake Ollama for Models › Providers › Ollama.
 rush-ollama = { path = "../rush-ollama", features = ["fake"] }
 # Settings › Usage's figures, drawn from a report built in the test.
 rush-efficiency = { path = "../rush-efficiency" }

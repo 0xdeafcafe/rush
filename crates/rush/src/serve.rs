@@ -179,8 +179,8 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
         }
         ("add", 4) => {
             let (name, u, tok) = (&args[1], args[2].trim_end_matches('/'), &args[3]);
-            if !u.starts_with("https://") && !u.starts_with("http://") {
-                return Err("the URL starts https:// (or http:// over a tailnet)".into());
+            if let Some(why) = rush_remote::client::unsafe_url(u) {
+                return Err(why);
             }
             if name.is_empty() || name.contains(['/', ' ']) {
                 return Err("a machine's name has no spaces or slashes".into());
@@ -190,6 +190,7 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
                 name: name.clone(),
                 url: u.into(),
                 token: tok.clone(),
+                paired: false,
             });
             return save_config(&cfg);
         }

@@ -982,10 +982,11 @@ impl Model {
                 _ => None,
             })
             .map(|a| {
-                let n = if plain_one_line(&a.display_name) {
-                    a.display_name.len()
+                let said = crate::heads::row_name(a);
+                let n = if plain_one_line(said) {
+                    said.len()
                 } else {
-                    one_line_into(&mut name, &a.display_name);
+                    one_line_into(&mut name, said);
                     width(&name)
                 };
                 match self.badges(a, false).width() {
@@ -1823,7 +1824,7 @@ impl Model {
             None if live || busy => st(TEXT),
             None => st(DIM),
         };
-        let name = one_line(&a.display_name);
+        let name = one_line(crate::heads::row_name(a));
         let short = self.badges(a, false);
         let mut badges = short.clone();
         // What plugins put on its row, after its badges (view.go:2336).
@@ -1987,8 +1988,9 @@ impl Model {
             return fit(by, w);
         }
         let mut parts: Vec<Line> = Vec::new();
-        if !a.peer.is_empty() {
-            // The machine it runs on, when that isn't this one. Rust-only.
+        if !a.peer.is_empty() && self.picked_head().is_none() {
+            // The machine it runs on, when that isn't this one and the rule
+            // doesn't say so already. Rust-only.
             let mut tag = spb(format!(" {} ", a.peer), TAB_ON_FG);
             tag.style.bg = crate::heads::head_tint(&a.peer);
             parts.push(line([tag]));

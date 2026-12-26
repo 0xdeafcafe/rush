@@ -24,7 +24,10 @@ Code, OpenAI's in Codex, and either in Pi on Pi's own sign-in (with a
 warning); API-key and local providers run in any harness that speaks their
 API. `agent.Compat` says which, and why not.
 
-## Settings: Providers, Harnesses, Config
+## Models: Providers, Harnesses, Config
+
+The place itself is called **Models** (it was Harnesses, the same word as its
+second page).
 
 Agreed 2026-10-23, replacing Profiles and the Compose sheet: three things
 to set up once, and a new session that asks for its harness and a model.
@@ -55,9 +58,18 @@ the helper agents it starts.
     with Messages, in Codex with Responses, in Pi with any of them.
     The key is kept where the other keys are; the address and the styles
     are in config.json (`apis`), the served models in
-    `apis/<id>.json`. A key is never sent over plain `http://` except to
-    this machine, a private network or Tailscale, and never follows a
-    redirect.
+    `apis/<id>.json`. One that asks for no key is kept as `keyless`.
+  - An API's page starts with its models: enter on one makes it what new
+    sessions start with. Taking the API away deletes its key and its files.
+  - A key is one server's (scheme, host and port): give the API another
+    address and it asks for that one's key. A key is never sent over plain
+    `http://` except to this machine, a private network or Tailscale, where
+    every address the name has must be one of those; an address with a user
+    name in it is refused; and a key never follows a redirect.
+  - A server that answers a made-up path the same way as a real one says
+    nothing of what it speaks, so that style isn't taken as found.
+  - In Pi, the key goes in the environment (`RUSH_API_KEY`), and the
+    `models.json` rush writes names only the variable.
   - **+ Add a model** on any provider takes a model id that isn't in its
     list (`moreModels`), so one that came out today can be used today.
 - **Harnesses**: *Every harness* first: effort, permissions ("the

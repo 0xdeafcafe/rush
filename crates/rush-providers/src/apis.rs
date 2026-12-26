@@ -1,4 +1,4 @@
-//! The APIs you added in Settings › Providers: an address and a key, and
+//! The APIs you added in Models › Providers: an address and a key, and
 //! rush works out the rest. [`look`] asks the address how it answers
 //! (Anthropic's Messages, OpenAI's Responses, OpenAI's Chat Completions)
 //! and which models it serves; [`sync`] makes it a provider like rush's
@@ -37,6 +37,12 @@ pub struct Found {
     pub models: Vec<Served>,
 }
 
+/// The harnesses an API you added may run in.
+const HARNESSES: [&str; 3] = [CLAUDE, CODEX, PI];
+
+/// What [`look`] says of a key that's no good.
+pub const DENIED: &str = "it refused the key";
+
 /// The longest one question to an API may take.
 const WAIT: Duration = Duration::from_secs(12);
 /// The most of an answer read: OpenRouter's list is near a megabyte.
@@ -70,10 +76,19 @@ pub fn taken(reg: &Registry, cfg: &Config, name: &str) -> Option<String> {
     if cfg.apis.iter().any(|a| a.id == id) {
         return Some(format!("you've added {name} already"));
     }
-    let known = reg.all().iter().any(|a| {
-        let k = a.kind();
-        k.as_str() == id || reg.provider_of(k.as_str()) == id || reg.harness_word(k.as_str()) == id
-    }) || !reg.provider_by_word(&id).is_empty()
+    // Its agents' names too: "Anthropic Plan" would be anthropic-plan-pi,
+    // which is rush's own.
+    let clash = HARNESSES
+        .iter()
+        .any(|h| reg.get(&format!("{id}-{h}")).is_some());
+    let known = clash
+        || reg.all().iter().any(|a| {
+            let k = a.kind();
+            k.as_str() == id
+                || reg.provider_of(k.as_str()) == id
+                || reg.harness_word(k.as_str()) == id
+        })
+        || !reg.provider_by_word(&id).is_empty()
         || id.ends_with("-key");
     known.then(|| format!("rush has a provider called {name} already: give this one another name"))
 }
@@ -97,38 +112,84 @@ fn trimmed(url: &str) -> String {
     u
 }
 
-/// Why rush won't send a key to url, when it won't: one that isn't an
-/// address, or a plain-http one that leaves this machine and its networks.
-pub fn refused(url: &str) -> Option<String> {
+/// The scheme, host and port of url: what a key is given to. None when
+/// it's no address, or one with a name or password in it, which can make
+/// another host look like this one.
+pub fn origin(url: &str) -> Option<(bool, String, u16)> {
     let u = trimmed(url);
-    if let Some(rest) = u.strip_prefix("https://") {
-        return rest
-            .split('/')
-            .next()
-            .is_none_or(str::is_empty)
-            .then(|| "that isn't an address".into());
+    let u: ureq::http::Uri = u.parse().ok()?;
+    let tls = match u.scheme_str()? {
+        "https" => true,
+        "http" => false,
+        _ => return None,
+    };
+    let at = u.authority()?;
+    if at.as_str().contains('@') || at.host().is_empty() {
+        return None;
     }
-    let Some(rest) = u.strip_prefix("http://") else {
-        return Some("give its whole address, starting with https://".into());
-    };
-    let host = rest.split('/').next().unwrap_or_default();
-    let host = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => host.split(':').next().unwrap_or_default(),
-    };
-    let near = match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => {
+    let host = at.host().trim_matches(['[', ']']).to_lowercase();
+    let port = at.port_u16().unwrap_or(if tls { 443 } else { 80 });
+    Some((tls, host, port))
+}
+
+/// Whether ip is this machine, on your own network, or on Tailscale.
+fn near(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
             let o = ip.octets();
             // 100.64/10 is Tailscale's.
-            ip.is_loopback() || ip.is_private() || o[0] == 100 && (64..128).contains(&o[1])
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || o[0] == 100 && (64..128).contains(&o[1])
         }
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
-        Err(_) => {
-            !host.is_empty()
-                && (!host.contains('.') || host.ends_with(".local") || host.ends_with(".ts.net"))
+        std::net::IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
         }
+    }
+}
+
+const CLEAR: &str = "http:// would send your key in the clear: use https://";
+
+/// Why rush won't send a key to url, when it won't: one that isn't an
+/// address, or a plain-http one that leaves this machine and its networks.
+/// It asks no one: a name is looked up by [`refused_there`].
+pub fn refused(url: &str) -> Option<String> {
+    let t = url.trim();
+    if !t.starts_with("https://") && !t.starts_with("http://") {
+        return Some("give its whole address, starting with https://".into());
+    }
+    let Some((tls, host, _)) = origin(url) else {
+        return Some("that isn't an address a key can go to".into());
     };
-    (!near).then(|| "http:// would send your key in the clear: use https://".into())
+    if tls {
+        return None;
+    }
+    let ok = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => near(ip),
+        Err(_) => !host.contains('.') || host.ends_with(".local") || host.ends_with(".ts.net"),
+    };
+    (!ok).then(|| CLEAR.into())
+}
+
+/// [`refused`], with a plain-http name looked up: every address it has
+/// must be near. It uses the network.
+fn refused_there(url: &str) -> Option<String> {
+    let why = refused(url);
+    if why.is_some() {
+        return why;
+    }
+    let (tls, host, port) = origin(url)?;
+    if tls {
+        return None;
+    }
+    use std::net::ToSocketAddrs;
+    match (host.as_str(), port).to_socket_addrs() {
+        Ok(mut all) => (!all.all(|a| near(a.ip()))).then(|| CLEAR.into()),
+        Err(e) => Some(format!("couldn't find {host}: {e}")),
+    }
 }
 
 fn agent() -> ureq::Agent {
@@ -190,6 +251,15 @@ fn answers(status: u16, body: Option<&Value>) -> bool {
         404 => said.contains("model") && !said.contains("url") && !said.contains("route"),
         // A few answer 200 with the error inside.
         200 => v.get("error").is_some_and(|e| !e.is_null()),
+        _ => false,
+    }
+}
+
+/// Whether an answer is what the server says to any address at all, asked
+/// of one that no API has: then it says nothing of the API.
+fn same_as_none(a: &Answer, none: &Answer) -> bool {
+    match (a, none) {
+        (Ok((s, v)), Ok((t, u))) => answers(*t, u.as_ref()) && s == t && v == u,
         _ => false,
     }
 }
@@ -263,7 +333,7 @@ fn versioned(u: &str) -> bool {
 /// Asks the API at url what it is, with key. It uses the network: never on
 /// the UI thread.
 pub fn look(name: &str, url: &str, key: &str) -> Result<Found, String> {
-    if let Some(why) = refused(url) {
+    if let Some(why) = refused_there(url) {
         return Err(why);
     }
     let given = trimmed(url);
@@ -282,6 +352,7 @@ pub fn look(name: &str, url: &str, key: &str) -> Result<Found, String> {
         id: id_of(name),
         name: name.trim().to_string(),
         url: given.clone(),
+        keyless: key.is_empty(),
         ..Api::default()
     };
     // Every question at once: the slowest is all you wait for.
@@ -322,11 +393,18 @@ pub fn look(name: &str, url: &str, key: &str) -> Result<Found, String> {
                 )
             })
             .collect();
+        let none = {
+            let u = format!("{}/rush-asks-nothing-here", bases[0]);
+            sc.spawn(move || empty(a, &u, key))
+        };
         let gone = || Err("the question to it broke off".to_string());
+        let none = none.join().unwrap_or_else(|_| gone());
+        let real =
+            |r: Answer| !same_as_none(&r, &none) && r.is_ok_and(|(s, v)| answers(s, v.as_ref()));
         for (h, r) in messages {
             let r = r.join().unwrap_or_else(|_| gone());
             note(&r);
-            if api.messages.is_empty() && r.is_ok_and(|(s, v)| answers(s, v.as_ref())) {
+            if api.messages.is_empty() && real(r) {
                 api.messages.clone_from(h);
             }
         }
@@ -344,18 +422,18 @@ pub fn look(name: &str, url: &str, key: &str) -> Result<Found, String> {
             for (at, r) in [(&mut api.responses, r), (&mut api.chat, c)] {
                 let r = r.join().unwrap_or_else(|_| gone());
                 note(&r);
-                if at.is_empty() && r.is_ok_and(|(s, v)| answers(s, v.as_ref())) {
+                if at.is_empty() && real(r) {
                     at.clone_from(b);
                 }
             }
         }
     });
     if locked && models.is_empty() {
-        return Err("it refused the key".into());
+        return Err(DENIED.into());
     }
     if api.messages.is_empty() && api.responses.is_empty() && api.chat.is_empty() {
         return Err(if denied {
-            "it refused the key".into()
+            DENIED.into()
         } else if reached {
             "it answers, but as no API rush knows (Anthropic's or OpenAI's): check the address"
                 .into()
@@ -382,6 +460,24 @@ pub fn served(id: &str) -> Vec<Served> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
+}
+
+/// Clears what rush wrote for API id: what it served, and each harness's
+/// settings for it, where an older rush put its key. Its conversations
+/// stay.
+pub fn forget(id: &str) -> std::io::Result<()> {
+    let dir = rush_state::dir();
+    let mut files = vec![served_file(id)];
+    for h in HARNESSES {
+        files.push(dir.join(format!("{id}-{h}")).join("models.json"));
+    }
+    for f in files {
+        match std::fs::remove_file(&f) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The harnesses a runs in, as pairs: one for each program that speaks a
@@ -427,6 +523,12 @@ pub(crate) fn defs(a: &Api, served: &[Served]) -> Vec<Pair0> {
     out
 }
 
+/// Whether a is one of an API's you added: rush's own pairs are named by
+/// their provider's adapter, these by themselves.
+fn is_added(a: &rush_core::adapter::AdapterRef) -> bool {
+    a.rider().is_some() && a.made().is_some()
+}
+
 /// Makes reg's providers the APIs cfg has, no more and no fewer, and tells
 /// it the models you added to any provider. Cheap when nothing changed.
 pub fn sync(reg: &Registry, cfg: &Config) {
@@ -457,6 +559,9 @@ pub fn sync(reg: &Registry, cfg: &Config) {
     for w in want {
         if on.get(&w.kind) == Some(&w) && reg.get(&w.kind).is_some() {
             continue;
+        }
+        if !on.contains_key(&w.kind) && reg.get(&w.kind).is_some_and(|a| !is_added(&a)) {
+            continue; // rush's own by that name: never put in its place
         }
         changed = true;
         on.insert(w.kind.clone(), w.clone());
@@ -603,9 +708,55 @@ mod tests {
             ("api.example.com", false),
             ("https://", false),
             ("ftp://x", false),
+            // Another host, dressed as this one.
+            ("http://127.0.0.1:x@api.example.com/v1", false),
+            ("http://foo:bar@api.example.com", false),
+            ("https://key@api.example.com", false),
         ] {
             assert_eq!(refused(url).is_none(), ok, "{url}");
         }
+    }
+
+    // A key is one server's: the same one by another path, never another
+    // host, port or scheme.
+    #[test]
+    fn a_key_belongs_to_one_server() {
+        let at = origin("https://api.example.com/v1");
+        for (url, same) in [
+            ("https://API.example.com/v2/", true),
+            ("https://api.example.com:443", true),
+            ("https://api.example.com.evil.test/v1", false),
+            ("https://api.example.com:8443/v1", false),
+            ("http://api.example.com/v1", false),
+        ] {
+            assert_eq!(origin(url) == at, same, "{url}");
+        }
+    }
+
+    // A server that refuses every request alike says nothing of what it
+    // answers.
+    #[test]
+    fn one_that_says_the_same_to_all_is_no_api() {
+        let url = api(
+            false,
+            &[
+                ("POST /v1/messages", 400, r#"{"error":"bad request"}"#),
+                (
+                    "POST /v1/rush-asks-nothing-here",
+                    400,
+                    r#"{"error":"bad request"}"#,
+                ),
+                ("POST /v1/responses", 400, r#"{"error":"bad request"}"#),
+                (
+                    "POST /v1/chat/completions",
+                    400,
+                    r#"{"error":"model is required"}"#,
+                ),
+            ],
+        );
+        let f = look("X", &url, "").unwrap();
+        assert!(f.api.messages.is_empty() && f.api.responses.is_empty());
+        assert!(!f.api.chat.is_empty());
     }
 
     #[test]
@@ -623,9 +774,12 @@ mod tests {
         }
         let mut cfg = Config::default();
         assert!(taken(&reg, &cfg, "GLM").is_some());
+        // anthropic-plan-pi is rush's own.
+        assert!(taken(&reg, &cfg, "Anthropic Plan").is_some());
         assert!(taken(&reg, &cfg, "!").is_some());
         assert!(taken(&reg, &cfg, "OpenRouter").is_none());
         cfg.put_api(Api {
+            keyless: Default::default(),
             id: "openrouter".into(),
             ..Api::default()
         });
@@ -684,6 +838,7 @@ mod tests {
             messages: "https://x.test".into(),
             responses: "https://x.test/v1".into(),
             chat: "https://x.test/v1".into(),
+            keyless: false,
         });
         let served = [Served {
             id: "big-1".into(),

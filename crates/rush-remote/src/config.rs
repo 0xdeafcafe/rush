@@ -85,6 +85,21 @@ pub struct Peer {
     pub name: String,
     pub url: String,
     pub token: String,
+    /// token is a sign-in of this rush's own, from a pairing code, which
+    /// that machine can end by itself; else it's the machine's.
+    #[serde(skip_serializing_if = "is_false")]
+    pub paired: bool,
+}
+
+impl Peer {
+    /// The header that signs a request to it.
+    pub fn sign(&self) -> (&'static str, String) {
+        if self.paired {
+            ("Cookie", format!("rush_token={}", self.token))
+        } else {
+            ("Authorization", format!("Bearer {}", self.token))
+        }
+    }
 }
 
 /// How serve is reached (Config.reach).
@@ -322,6 +337,7 @@ mod tests {
                 name: "mini".into(),
                 url: "http://x".into(),
                 token: "t".into(),
+                paired: false,
             }],
             web: true,
             ..Config::default()

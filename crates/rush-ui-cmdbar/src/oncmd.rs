@@ -7,8 +7,10 @@
 //! :30, onCommand :60, onBack :115).
 
 use crate::frame::Out;
+use crate::frame::editor::Editor;
+use crate::frame::keys::KeepBox;
 use crate::model::Model;
-use rush_ui_base::heads::{Head, Heads, Pick};
+use rush_ui_base::heads::{Head, HeadStart, Heads, Pick};
 
 /// What #on sends: the folder (the machine's own, ~ by default), the
 /// agent, and the task.
@@ -17,6 +19,8 @@ pub struct StartRequest {
     pub cwd: String,
     pub agent: String,
     pub prompt: String,
+    pub model: String,
+    pub effort: String,
 }
 
 /// Reads #on's argument against the machines kept (onStart): the machine
@@ -28,7 +32,7 @@ pub fn on_start(peers: &[&str], arg: &str) -> Result<(String, StartRequest), Str
         return Err("#on MACHINE [folder] [agent=KIND] task".into());
     }
     let Some(p) = peers.iter().find(|p| p.eq_ignore_ascii_case(name)) else {
-        return Err(format!("no machine {name} · rush remote add it first"));
+        return Err(format!("no machine {name} · #connect adds one"));
     };
     let mut req = StartRequest {
         cwd: "~".into(),
@@ -70,15 +74,16 @@ pub fn on_back(m: &mut Model, draft: &str) -> bool {
 #[derive(Default)]
 pub struct OnBusy(pub bool);
 
+const WAITING: &str =
+    "a start on another machine is still waiting: wait for it before sending another";
+
 /// #on typed: read against the machines kept, then sent off the UI
 /// thread (onCommand).
 pub fn on_command(m: &mut Model, arg: &str) -> Out {
     let draft = format!("#on {arg}").trim().to_string();
     if m.kept::<OnBusy>().0 {
         on_back(m, &draft);
-        m.flash_err(
-            "a start on another machine is still waiting: wait for it before sending another",
-        );
+        m.flash_err(WAITING);
         return Out::Draw;
     }
     let cfg = match rush_remote::load_config() {
@@ -118,6 +123,7 @@ pub fn on_command(m: &mut Model, arg: &str) -> Out {
             return Out::Draw;
         }
     };
+    let draft = Draft::text(&draft);
     start(m, &cfg, &name, req, draft)
 }
 
@@ -133,7 +139,7 @@ fn heads_of(cfg: &rush_remote::Config) -> (String, Vec<Head>) {
         .iter()
         .map(|p| Head {
             name: p.name.clone(),
-            up: rush_remote::client::attached(&p.name),
+            up: rush_remote::attach::following(p),
         })
         .collect();
     (here, heads)
@@ -157,9 +163,40 @@ fn note_heads(m: &mut Model, (here, heads): (String, Vec<Head>)) -> bool {
 #[derive(Default)]
 struct ReadAt(rush_core::time::Ms);
 
+/// Opens the agent just started on another machine, once it's a row and
+/// unless you've gone on to something else.
+fn open_awaited(m: &mut Model) {
+    let Some(id) = m.kept::<Awaited>().0.clone() else {
+        return;
+    };
+    let Some(key) = m
+        .agents
+        .iter()
+        .find(|a| !a.peer.is_empty() && a.job.id == id)
+        .map(|a| a.key.clone())
+    else {
+        return;
+    };
+    m.kept::<Awaited>().0 = None;
+    if m.session.is_none() && m.input.is_empty() && !m.on_place() && m.sheet.is_none() {
+        super::bar::go_agent(m, &key);
+    }
+}
+
 /// The machines added, read again with the fleet: off the UI thread, and
 /// at most every few seconds.
 pub fn follow_heads(m: &mut Model) {
+    open_awaited(m);
+    // The one picked is asked what it has, once, so the box can say what
+    // it starts.
+    if let Some(n) = m.picked_head().map(str::to_string)
+        && m.sender().is_some()
+    {
+        let s = m.kept::<Heads>().start(&n);
+        if s.agents.is_empty() && !s.asking && s.err.is_empty() {
+            super::headsheet::read(m, &n, "");
+        }
+    }
     if m.ext.calls.hosted_id()(m).is_some() || m.now - m.kept::<ReadAt>().0 < 3_000 {
         return;
     }
@@ -176,27 +213,147 @@ pub fn follow_heads(m: &mut Model) {
     );
 }
 
-/// A task sent from the box with a head picked starts there, in the
-/// project last worked in on it.
+/// What's sent, to put back whole if it isn't taken.
+#[derive(Clone, Default)]
+pub struct Draft(Editor);
+
+impl Draft {
+    pub fn text(s: &str) -> Draft {
+        let mut e = Editor::default();
+        e.insert_str(s);
+        Draft(e)
+    }
+
+    fn string(&self) -> String {
+        self.0.string()
+    }
+
+    /// Back in the Agents box if nothing has been typed there since;
+    /// whether it went.
+    fn back(&self, m: &mut Model) -> bool {
+        if !m.input.is_empty() {
+            return false;
+        }
+        m.input = self.0.clone();
+        true
+    }
+}
+
+/// A task sent from the box with a head picked starts there, as its New
+/// session sheet has it. What can't be sent stays in the box.
 pub fn submit(m: &mut Model, text: &str) -> Out {
     let Some(name) = m.picked_head().map(str::to_string) else {
         return Out::Pass;
     };
-    let draft = m.input.string();
+    let s = m.heads().and_then(|h| h.start_of(&name)).cloned();
+    if !there(m, &name, &s.unwrap_or_default(), text) {
+        m.kept::<KeepBox>().0 = true;
+    }
+    Out::Draw
+}
+
+/// Sends text to machine name to start as s; whether it went.
+fn there(m: &mut Model, name: &str, s: &HeadStart, text: &str) -> bool {
+    if m.kept::<OnBusy>().0 {
+        m.flash_err(WAITING);
+        return false;
+    }
     let cfg = match rush_remote::load_config() {
         Ok(c) => c,
         Err(e) => {
             m.fail(&e);
-            return Out::Draw;
+            return false;
         }
     };
+    if !m.imgs.path.is_empty() {
+        m.flash_err(IMAGES);
+        return false;
+    }
     let req = StartRequest {
-        cwd: m.head_dir(&name),
-        agent: String::new(),
+        cwd: m.head_dir(name),
+        agent: s.agent.clone(),
         prompt: text.to_string(),
+        model: s.model.clone(),
+        effort: s.effort.clone(),
     };
-    start(m, &cfg, &name, req, draft)
+    let draft = Draft(m.input.clone());
+    start(m, &cfg, name, req, draft);
+    true
 }
+
+/// With another machine picked, the commands that say what an agent
+/// starts as are about that machine's, never this one's.
+pub fn there_first(m: &mut Model, name: &str, arg: &str) -> Out {
+    if m.session.is_some() || !matches!(name, "new" | "with" | "use" | "model" | "effort") {
+        return Out::Pass;
+    }
+    let Some(n) = m.picked_head().map(str::to_string) else {
+        return Out::Pass;
+    };
+    let s = m
+        .heads()
+        .and_then(|h| h.start_of(&n))
+        .cloned()
+        .unwrap_or_default();
+    if !arg.is_empty() && s.agents.is_empty() {
+        super::headsheet::read(m, &n, "");
+        m.flash_err(&format!(
+            "{n} hasn't said what it has yet: try again in a moment"
+        ));
+        return Out::Draw;
+    }
+    let (as_, task) = super::headsheet::parse_new(&s, arg);
+    let same = (&as_.agent, &as_.model, &as_.effort) == (&s.agent, &s.model, &s.effort);
+    if !task.is_empty() && name == "new" {
+        // Once, as #new is: what's picked for the next one stays.
+        if there(m, &n, &as_, &task) {
+            m.input.clear_sent();
+        }
+        return Out::Draw;
+    }
+    if !task.is_empty() {
+        let w = task.split_whitespace().next().unwrap_or("");
+        m.flash_err(&format!("{n} has no harness, model or effort called {w}"));
+        return Out::Draw;
+    }
+    m.input.clear_sent();
+    let kind = as_.kind().to_string();
+    *m.kept::<Heads>().start(&n) = as_;
+    if same {
+        return super::headsheet::open(m, &n);
+    }
+    super::headsheet::read(m, &n, &kind);
+    let w = m
+        .heads()
+        .and_then(|h| h.start_of(&n))
+        .map(HeadStart::words)
+        .unwrap_or_default();
+    m.flash(&format!("the next session on {n} starts as {w}"));
+    Out::Draw
+}
+
+/// ⌥e takes the next machine; with one picked, what opens the New session
+/// sheet opens that machine's.
+pub fn keys(m: &mut Model, k: &crate::frame::Press) -> Out {
+    let free = m.sheet.is_none() && m.confirm.is_none() && m.session.is_none() && !m.on_place();
+    if !free || m.heads().is_none() {
+        return Out::Pass;
+    }
+    match k.s.as_str() {
+        "alt+e" => {
+            let p = m.kept::<Heads>().next();
+            m.pick_head(p);
+            Out::Draw
+        }
+        "alt+m" | "shift+tab" => match m.picked_head().map(str::to_string) {
+            Some(n) => super::headsheet::open(m, &n),
+            None => Out::Pass,
+        },
+        _ => Out::Pass,
+    }
+}
+
+const IMAGES: &str = "images aren't sent to another machine yet: remove them or start here";
 
 /// Starts req on the machine called name (onCommand).
 fn start(
@@ -204,49 +361,49 @@ fn start(
     cfg: &rush_remote::Config,
     name: &str,
     req: StartRequest,
-    draft: String,
+    draft: Draft,
 ) -> Out {
     let Some(p) = cfg.peer(name) else {
-        on_back(m, &draft);
-        m.fail(&format!("no machine {name} · rush remote add it first"));
+        draft.back(m);
+        m.fail(&format!("no machine {name} · #connect adds one"));
         return Out::Draw;
     };
     if !m.imgs.path.is_empty() {
-        on_back(m, &draft);
-        m.flash_err("images aren't sent to another machine yet: remove them or start here");
+        draft.back(m);
+        m.flash_err(IMAGES);
         return Out::Draw;
     }
-    let note = if crate::accounts::peek(m).start_over.is_some() {
-        " · your start options aren't used there"
-    } else {
-        ""
-    };
     m.kept::<OnBusy>().0 = true;
     m.flash(&format!("starting on {}…", p.name));
     let req = rush_remote::StartRequest {
         cwd: req.cwd,
         agent: req.agent,
         prompt: req.prompt,
+        model: req.model,
+        effort: req.effort,
         ..Default::default()
     };
     m.later(
         move || {
             let r = rush_remote::client::start_on(&p, &req);
-            let attached = r.is_ok() && rush_remote::client::attached(&p.name);
+            let attached = r.is_ok() && rush_remote::attach::following(&p);
             (p.name, r, attached)
         },
-        move |m, (machine, r, attached)| on_done(m, &draft, note, &machine, r, attached),
+        move |m, (machine, r, attached)| on_done(m, &draft, &machine, r, attached),
     );
     Out::Draw
 }
+
+/// An agent started on another machine, opened once the list has it.
+#[derive(Default)]
+struct Awaited(Option<String>);
 
 /// A start on another machine answered (onCommand's callback): said, and
 /// the fleet read again for the new session; failed, the command back in
 /// the box if nothing's been typed since.
 pub fn on_done(
     m: &mut Model,
-    draft: &str,
-    note: &str,
+    draft: &Draft,
     machine: &str,
     r: Result<rush_remote::Session, String>,
     attached: bool,
@@ -254,21 +411,22 @@ pub fn on_done(
     m.kept::<OnBusy>().0 = false;
     match r {
         Err(e) => {
-            let back = on_back(m, draft);
+            let back = draft.back(m);
             if e.contains(rush_remote::client::MAYBE_STARTED) {
                 m.fail(&format!("{e} · check the list before sending it again"));
             } else if back {
                 m.fail(&format!("{e} · your command is back in the box"));
             } else {
-                m.fail(&format!("{e} · your command: {draft}"));
+                m.fail(&format!("{e} · your command: {}", draft.string()));
             }
         }
         Ok(s) => {
-            let mut text = format!("started {} on {machine}{note}", s.info.name);
+            let mut text = format!("started {} on {machine}", s.info.name);
             if !attached {
-                text.push_str(&format!(" · rush remote attach {machine} shows it here"));
+                text.push_str(&format!(" · it lists here once {machine} answers"));
             }
             m.flash(&text);
+            m.kept::<Awaited>().0 = Some(rush_remote::attach::local_id(machine, &s.info.id, 0));
             m.kept::<crate::worker::FleetIn>().refresh();
         }
     }

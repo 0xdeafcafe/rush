@@ -59,6 +59,9 @@ pub struct Api {
     /// OpenAI's Chat Completions, "/chat/completions" left off.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub chat: String,
+    /// It asks for no key, as one on your own network may not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keyless: bool,
 }
 
 /// rush's settings: config.json.
@@ -187,7 +190,7 @@ pub struct Config {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub api_keys: Vec<String>,
-    /// The APIs you added in Settings › Providers, each a provider like
+    /// The APIs you added in Models › Providers, each a provider like
     /// rush's own (Rust-only).
     #[serde(
         rename = "apis",
@@ -253,7 +256,7 @@ pub struct Config {
     )]
     pub using: BTreeMap<String, String>,
     /// The profiles you made, and the folders that picked one, from before
-    /// Settings › Config replaced them: read once, to move the default one
+    /// Models › Config replaced them: read once, to move the default one
     /// in (move_profiles_in), then kept only for older rushes.
     #[serde(
         rename = "profiles",
@@ -281,7 +284,7 @@ pub struct Config {
         skip_serializing_if = "is_false"
     )]
     pub profiles_moved_in: bool,
-    /// The harnesses switched off in Settings › Config: rush starts no
+    /// The harnesses switched off in Models › Config: rush starts no
     /// session in them.
     #[serde(
         rename = "harnessesOff",
@@ -363,7 +366,7 @@ pub struct Config {
     )]
     pub harnesses: BTreeMap<String, Vec<String>>,
     /// Models moved to another tier than their name puts them in, by model
-    /// id: "glm-5.3": "top". Settings › Config's t moves one (Rust-only;
+    /// id: "glm-5.3": "top". Models › Config's t moves one (Rust-only;
     /// docs/native-agents.md).
     #[serde(
         rename = "modelTiers",
@@ -1729,6 +1732,9 @@ impl Config {
         self.api_keys.retain(|x| x != p);
         if has {
             self.api_keys.push(p.into());
+            for a in self.apis.iter_mut().filter(|a| a.id == p) {
+                a.keyless = false;
+            }
         }
     }
 

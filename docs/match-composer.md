@@ -1,6 +1,6 @@
 # The match composer
 
-Replaced 2026-10-23 by the two-row New session sheet and Settings › Config:
+Replaced 2026-10-23 by the two-row New session sheet and Models › Config:
 see `providers-harnesses.md`. Kept for the record.
 
 Status: proposed 2026-10-02. Built so far: the shelf on the Prompt's top
@@ -22,9 +22,9 @@ The unit is the pairing, `provider/harness` (a route), but no screen treats
 it as one. Each page is about one kind of thing and lists its relationships
 to the others:
 
-- Settings › Providers lists each provider, then its harnesses
+- Models › Providers lists each provider, then its harnesses
   (`settings_providers.go`).
-- Settings › Harnesses lists each harness, then the providers it runs on
+- Models › Harnesses lists each harness, then the providers it runs on
   (`settings_harnesses.go`).
 - Settings › Profiles lists providers again, with a `RunsIn` per provider
   (`settings_profiles.go`).
@@ -152,7 +152,7 @@ stay readable and stop being written. Builtin profiles are one tile each.
 - The start sheet's Profile row and three columns (`startsheet.go` body).
   `openSetupSheet` stays for "switch to" inside a session.
 - Settings › Profiles, and its `RunsIn` per provider.
-- "Harnesses" on Settings › Providers and "Runs on" on Settings ›
+- "Harnesses" on Models › Providers and "Runs on" on Settings ›
   Harnesses. Those pages become inventories: accounts, keys, limits, models;
   install, sign-in, harness settings.
 - The footer's next-agent block and recents, the border chip, the cmdbar's

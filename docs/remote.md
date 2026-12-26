@@ -260,14 +260,58 @@ server in front of those hosts. This is the simpler plan that replaced
   its own marker, taking another id when a derived one is already someone's.
   Attach runs in a terminal until ended (one per machine), then removes its
   folders.
-- **Which machine you're on.** With a machine attached, the rule under the
-  header is a switch: all machines, this one, or one other (click it, or
-  `#on MACHINE`). With another picked, the list is that machine's agents
-  only, the rule says `ON STUDIO not on this machine`, the rule, the box and
-  its rows are in that machine's colour, and what you type in the box starts
-  an agent there, with its agents and keys. When the link is lost it says
-  "not connected". A stopped agent of another machine is read from that
+- **Connecting a machine** (Rust-only, `rush-remote/src/connect.rs`). On the
+  other machine: Settings › Remote › *Pair a device*, and `ctrl+y` copies its
+  link. Here: `#connect LINK`, or Settings › Remote › Other machines ›
+  *Connect a machine* (`HOST:PORT CODE` does too). The link's one-time code is
+  traded at that machine's `/api/login` for a sign-in of this rush's own,
+  kept in remote.json with `"paired": true` and sent as the cookie a device
+  sends, so it works with any serve that pairs phones. That machine lists it
+  under Devices and can end it; its own token never leaves it. The code goes
+  to no address the link redirects to, and never over plain `http://` except
+  to this machine, a private network or Tailscale. Connecting a machine again
+  is a new sign-in, not a second one. `x` twice on its row takes it away.
+  An open rush follows the connected machines itself, so this one needs no
+  serve; where a serve or another rush follows one already, it's left to that.
+  `rush remote add NAME URL TOKEN`, with the machine's token, still works.
+- **What a connection can and can't do** (Rust-only). A sign-in to a machine
+  lets its holder run agents there, so commands too. So:
+  - *On the way.* It's sent over https, checked against the public
+    authorities, or to this machine itself; plain `http://` is refused, even
+    on a tailnet (`client::unsafe_url`). It follows no redirect, and a plain
+    one uses no proxy.
+  - *One way.* Connecting gives this rush a way in there. It gives that
+    machine no way in here.
+  - *A stolen sign-in.* It can't make a pairing code, here or through a hub
+    (`/m/<name>/`, which passes on only named routes), so unpairing it ends
+    it. Taking a machine away, or connecting again, signs the old one out
+    there (`/api/logout` revokes); one unused for 90 days runs out. Pairings
+    and their ends are in events.jsonl.
+  - *A machine that's been taken over.* What it sends is shown, never acted
+    on here. Its folders are made clean and put under the placeholder nothing
+    can enter; the images, logins, sessions and folders its records name are
+    dropped (`local_info`); its ids are letters, digits, `-`, `_` and `:`; its
+    commands' ▶ and `!` in its conversations don't run here; lines and lists
+    have a limit; and control characters never reach the terminal.
+  - *What's left.* The sign-in is in remote.json, readable by you alone: any
+    program running as you can read it, as it can your SSH keys. And a
+    machine you connect to sees what you send it.
+- **Which machine you're on.** With a machine connected, the rule under the
+  header of the Agents screen is a switch: all machines, this one, or one
+  other (click it, `ctrl+] e` or `alt+e` for the next, or `#on MACHINE`). With another
+  picked, the list is that machine's agents only, the rule says `ON STUDIO
+  not on this machine`, and the rule, the box and its rows are in that
+  machine's colour. It says "connected" only while that machine answers at
+  the address remote.json has (within the last 20s), else "○ studio offline".
+  Settings, Projects and Models are always this machine's, and say so while
+  another is picked. A stopped agent of another machine is read from that
   machine, and shows its folder there.
+- **What starts there.** With another machine picked, the box, `#new`,
+  `#with`, `#model`, `#effort` and the New session sheet (shift+tab, alt+m)
+  are about that machine: its harnesses, models and efforts, read from
+  `/api/agents` and each one's `choices`, and its folder, the selected
+  agent's project there. The box's edge says which it would start. Once
+  started, the agent opens when it's listed.
 - **Starting an agent there from the TUI.** In the Prompt, `#on MACHINE
   [folder] [agent=KIND] task…` sends one `POST /api/sessions` to that peer
   (the same as `rush session --on MACHINE start`). The folder is typed as the
@@ -277,8 +321,8 @@ server in front of those hosts. This is the simpler plan that replaced
   that machine, which uses its own defaults. This machine's start options
   (`#new`/`#with`/`#preset`, the start sheet) and pasted images are not sent;
   images are refused. Local starts are unchanged. The session shows in the view
-  once `rush remote attach MACHINE` is running (within about 3s); if it isn't,
-  `#on` says to run it. Nothing is retried, and while one `#on` waits another
+  once that machine is followed (within about 3s); if it isn't answering,
+  `#on` says so. Nothing is retried, and while one `#on` waits another
   isn't sent (the box gets its text back). On any failure the whole command
   goes back in the Prompt, unless something was typed there meanwhile, which
   is never overwritten (the flash then carries the command). A refusal shows
@@ -298,8 +342,9 @@ server in front of those hosts. This is the simpler plan that replaced
 
   And in remote.json:
   - `web`: the web app; off, serve answers only rush's own clients.
-  - `attachPeers`: keeps `rush remote attach` running for each peer, from
-    serve (shown in Settings only once a peer is added).
+  - `attachPeers`: follows each peer, as `rush remote attach` does, from serve
+    and from an open rush, one of them at a time. Connecting a machine turns
+    it on (shown in Settings only once there is one).
 
   A remote.json from before, with `reach` or `ssh`, has them moved into the
   plugins the first time it's read, and remote mode found running turns the

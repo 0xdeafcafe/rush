@@ -54,6 +54,9 @@ struct Reg {
     native: Option<AdapterRef>,
 }
 
+/// The note on a model you added that its provider doesn't list.
+pub const ADDED_NOTE: &str = "added by you";
+
 #[derive(Default)]
 struct Found {
     at: Option<Instant>,
@@ -231,7 +234,7 @@ impl Registry {
                     .cloned()
                     .unwrap_or_else(|| Choice {
                         id,
-                        note: "added by you".into(),
+                        note: ADDED_NOTE.into(),
                         ..Choice::default()
                     }),
             );

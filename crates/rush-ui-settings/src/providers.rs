@@ -1,4 +1,4 @@
-//! Settings › Providers: a list and, beside it, everything about the line
+//! Models › Providers: a list and, beside it, everything about the line
 //! picked: each installed provider, the ones set up first, Anthropic's
 //! and OpenAI's subscriptions apart from their API keys. A provider shows
 //! its accounts or key and its limits, and under it what rush can do
@@ -92,6 +92,13 @@ pub fn items(m: &Model) -> Vec<String> {
             }
         }
     }
+    // One you added is yours to see and take away, whether or not a
+    // harness that runs it is here.
+    for a in &config(m).apis {
+        if !ready.contains(&a.id) && !rest.contains(&a.id) {
+            rest.push(a.id.clone());
+        }
+    }
     ready.extend(rest);
     ready
 }
@@ -142,7 +149,7 @@ pub fn to_adding(m: &mut Model) {
     d.cursor = n;
 }
 
-/// Shows agent k's provider on Settings › Providers, open: its API key's
+/// Shows agent k's provider on Models › Providers, open: its API key's
 /// when only that runs it (openAgentSettings).
 pub fn open_agent_settings(m: &mut Model, k: &str) {
     set_settings_page(m, PAGE_PROVIDERS);
@@ -160,7 +167,11 @@ pub fn prov_kind(m: &Model, id: &str) -> String {
 pub fn key(m: &mut Model, s: &str) -> Out {
     if dialog(m).inside {
         // ← went back already (Page::back).
-        let secs = provider_form(m, &picked(m));
+        let it = picked(m);
+        if s == "$" && pays_by_key(&it) {
+            return acct::ask_api_key(m, &reg().billed(&it).0);
+        }
+        let secs = provider_form(m, &it);
         return form::form_key(m, &secs, s);
     }
     let items = items(m);
@@ -310,7 +321,7 @@ pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
     };
     let mut detail = |dw: usize| {
         if it == apis::ADD {
-            let rows = apis::about_adding(dw);
+            let rows = apis::about_adding(m, dw);
             let n = rows.len();
             return (rows, 0, vec![None; n]);
         }
@@ -324,7 +335,9 @@ pub fn body(m: &Model, geo: &mut Geometry, w: usize, _h: usize) -> Vec<Line> {
         if inside {
             rows.extend(form::about(&row_at(&secs, cur), dw));
         }
-        rows.extend(can_do(m, &it, dw));
+        if apis::api_of(m, &it).is_none() {
+            rows.extend(can_do(m, &it, dw));
+        }
         indices.resize(rows.len(), None);
         (rows, at, indices)
     };
@@ -355,6 +368,29 @@ pub fn head(m: &Model, id: &str, w: usize) -> Vec<Line> {
         name.spans.push(sp("  ★ the default", ORANGE));
     }
     let mut out = vec![name];
+    if let Some(a) = apis::api_of(m, id) {
+        let mut l = label("key");
+        if a.keyless {
+            l.spans.push(sp("none needed", DIM));
+            l.spans.push(sp(" · $ sets one", FAINT));
+        } else {
+            l.spans.push(sp("✓ kept", GREEN));
+            l.spans.push(sp(" · $ changes it", FAINT));
+        }
+        out.push(l);
+        let (here, not) = apis::runs_in(id);
+        let mut l = label("runs in");
+        if here.is_empty() {
+            l.spans.push(sp(
+                format!("nothing here: install {}", not.join(" or ")),
+                YELLOW,
+            ));
+        } else {
+            l.spans.push(sp(here.join(" · "), TEXT));
+        }
+        out.push(l);
+        return out;
+    }
     let hint = r.hint(&k);
     if !hint.is_empty() && !r.runs(&k) {
         let mut l = label("can't run");
@@ -498,14 +534,17 @@ pub fn provider_form(m: &Model, id: &str) -> Vec<Section> {
         ));
         secs.push(super::ollama::decision_section(m, &l));
     }
-    secs.extend(apis::section(m, id));
+    if let Some(own) = apis::section(m, id) {
+        // Its models first: they're what it was added for.
+        return vec![apis::served_section(m, id), own, config_link(id)];
+    }
     secs.push(apis::models_section(m, id));
     secs.push(config_link(id));
     secs.push(harness_link(&k));
     secs
 }
 
-/// A row that opens Settings › Config on provider id's column: which
+/// A row that opens Models › Config on provider id's column: which
 /// harnesses it runs in, and the models it calls there (configLink).
 fn config_link(id: &str) -> Section {
     let label = "Where it runs, and its models";
@@ -515,7 +554,7 @@ fn config_link(id: &str) -> Section {
             label: label.into(),
             line: Some(Rc::new(move |_| link(label, "Config"))),
             what: format!(
-                "Which harnesses {} runs in, the one new sessions start in (★), and the models it may call in each: Settings › Config.",
+                "Which harnesses {} runs in, the one new sessions start in (★), and the models it may call in each: Models › Config.",
                 prov_label(id)
             ),
             keys: vec!["enter".into(), "open".into()],

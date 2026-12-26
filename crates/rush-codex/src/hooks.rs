@@ -2,7 +2,7 @@
 //! user's hooks from hooks.json in its home, each only once config.toml
 //! trusts it (hooks.state."<key>".trusted_hash, the hash hooks/list
 //! reports for it); one passed for a session with -c is skipped. So,
-//! with your OK (Settings › Harnesses › Codex), rush writes its hook into
+//! with your OK (Models › Harnesses › Codex), rush writes its hook into
 //! that hooks.json once and trusts it through Codex's own app-server,
 //! and every Codex session after, rush's or not, runs it. Off takes it
 //! out of both, your other hooks kept as they were. Rush-only: Go had no

@@ -203,6 +203,9 @@ fn err(s: impl Into<String>) -> rush_core::adapter::Error {
     s.into().into()
 }
 
+/// The variable Pi reads rush's own providers' keys from.
+const PI_KEY: &str = "RUSH_API_KEY";
+
 impl Pair {
     pub(crate) fn new(
         def: Pair0,
@@ -267,7 +270,8 @@ impl Pair {
 
     /// Readies Pi's folder for the pair: the key in the variable Pi reads
     /// for a provider it knows, else a models.json naming rush's own
-    /// provider, with the key in it (only you can read it).
+    /// provider and the variable its key is in. The key itself is never
+    /// written down (Go wrote it in models.json).
     pub fn pi_setup(&self, dir: &Path, key: &str) -> std::io::Result<Vec<String>> {
         if self.pi_api.is_empty() {
             return Ok(vec![format!("{}={key}", self.reg.key_env(&self.provider))]);
@@ -289,7 +293,8 @@ impl Pair {
             })
             .collect();
         let mut p = json!({
-            "baseUrl": self.url, "api": self.pi_api, "apiKey": key, "models": models,
+            "baseUrl": self.url, "api": self.pi_api, "apiKey": format!("${PI_KEY}"),
+            "models": models,
         });
         if self.added && self.pi_api == "openai-completions" {
             // What only OpenAI's own takes: another server may refuse it.
@@ -301,7 +306,7 @@ impl Pair {
         }
         let cfg = json!({"providers": {&self.pi_provider: p}});
         write_private(dir, "models.json", &cfg)?;
-        Ok(Vec::new())
+        Ok(vec![format!("{PI_KEY}={key}")])
     }
 }
 
@@ -502,12 +507,12 @@ impl Adapter for Pair {
         out.insert(Feature::Quota, no("paid per token with the API key"));
         out.insert(
             Feature::Switch,
-            no("one API key, kept in Settings › Providers"),
+            no("one API key, kept in Models › Providers"),
         );
         out.insert(Feature::SignIn, no("an API key, not a sign-in"));
         out.insert(Feature::Effort, no("as the provider serves it"));
         if self.coding_plan {
-            let key = "one Coding Plan key, kept in Settings › Providers";
+            let key = "one Coding Plan key, kept in Models › Providers";
             out.insert(Feature::Quota, Support::YES.with("the GLM Coding Plan's"));
             out.insert(Feature::Pricing, no("the plan's, not per token"));
             out.insert(Feature::Switch, no(key));
@@ -603,13 +608,13 @@ impl Chooser for Pair {
 }
 
 impl QuotaSource for Pair {
-    /// The Coding Plan's limits, read with the key Settings › Providers
+    /// The Coding Plan's limits, read with the key Models › Providers
     /// keeps. It reads the keychain: never on the UI thread.
     fn quota(&self, _: &Profile, _: &Account) -> Result<Quota> {
         let key = rush_state::vault::api_key(&self.provider);
         if key.is_empty() {
             return Err(err(format!(
-                "{} has no {}: add one in Settings › Providers",
+                "{} has no {}: add one in Models › Providers",
                 self.reg.provider_label(&self.provider),
                 self.reg.key_name(&self.provider)
             )));
@@ -671,7 +676,7 @@ impl Driver for Pair {
         };
         if key.is_empty() {
             return Err(err(format!(
-                "{} has no {}: add one in Settings › Providers",
+                "{} has no {}: add one in Models › Providers",
                 self.reg.provider_label(&self.provider),
                 self.reg.key_name(&self.provider)
             )));
@@ -693,7 +698,7 @@ impl Driver for Pair {
                     .map(|m| m.id)
                     .ok_or_else(|| {
                         err(format!(
-                            "{} listed no models: add one in Settings › Providers",
+                            "{} listed no models: add one in Models › Providers",
                             self.maker
                         ))
                     })?;
@@ -725,8 +730,8 @@ impl Driver for Pair {
             return h.driver().expect("checked").start(o, sink);
         }
         let mut pair = std::borrow::Cow::Borrowed(self);
-        if self.added && !o.model.is_empty() && !self.models.contains(&o.model) {
-            // One typed, that the API didn't list: Pi takes only what its
+        if !self.pi_api.is_empty() && !o.model.is_empty() && !self.models.contains(&o.model) {
+            // One you added, that isn't in its list: Pi takes only what its
             // models.json names.
             pair.to_mut().def.models.push(o.model.clone());
         }
@@ -942,7 +947,7 @@ mod tests {
     }
 
     // Pi reads a provider it knows from the key's variable, and one it
-    // doesn't from a models.json only you can read.
+    // doesn't from a models.json that names the variable: never the key.
     #[test]
     fn pi_setup() {
         let reg = Registry::new();
@@ -955,17 +960,20 @@ mod tests {
         let env = pair(&reg, "deepseek-pi")
             .pi_setup(dir.path(), "sk-d")
             .unwrap();
-        assert!(env.is_empty());
+        assert_eq!(env, ["RUSH_API_KEY=sk-d"]);
         let f = dir.path().join("models.json");
         let b = std::fs::read_to_string(&f).unwrap();
         assert!(
-            b.contains("\"rush-deepseek\"") && b.contains("sk-d") && b.contains("deepseek-chat"),
+            b.contains("\"rush-deepseek\"")
+                && b.contains("$RUSH_API_KEY")
+                && !b.contains("sk-d")
+                && b.contains("deepseek-chat"),
             "models.json: {b}"
         );
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "the key's file is {mode:o}");
+            assert_eq!(mode, 0o600, "it's {mode:o}");
         }
     }
 

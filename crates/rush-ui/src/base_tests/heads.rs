@@ -88,7 +88,7 @@ fn a_head_picked_is_said_everywhere() {
         "ON STUDIO",
         "not on this machine",
         "new agent on  studio  in /srv/backups",
-        "describe a task for studio",
+        "studio's own agents and keys",
     ] {
         assert!(has(&f, said), "{said}:\n{}", f.join("\n"));
     }
@@ -113,11 +113,9 @@ fn one_not_connected_says_so() {
     m.kept::<Heads>().heads[0].up = false;
     m.pick_head(Pick::Head("studio".into()));
     let f = screen(&mut m);
-    assert!(
-        has(&f, "ON STUDIO") && has(&f, "not connected"),
-        "{}",
-        f.join("\n")
-    );
+    for said in ["ON STUDIO", "not connected", "○ studio offline"] {
+        assert!(has(&f, said), "{said}:\n{}", f.join("\n"));
+    }
 }
 
 /// With no other machine there's no switch, and nothing looks different.
@@ -153,4 +151,173 @@ fn a_heads_stopped_agent_is_read_there() {
     m.agents[1].repo.clear();
     let l = rush_ui_base::frame::location::summary(&m.agents[1], "");
     assert_eq!(l, "/srv/backups/.claude/worktrees/1f");
+}
+
+/// Each row says its machine once: a tag among all of them, nothing where
+/// the rule says it already, and never "@studio" after its name too.
+#[test]
+fn a_row_says_its_machine_once() {
+    let mut m = two();
+    m.agents[1].display_name = "nightly backup check @studio".into();
+    m.rebuild();
+    let y = m.top_h();
+    let rows = |m: &mut Model| screen(m)[y..].join("\n");
+    let f = rows(&mut m);
+    assert!(
+        f.contains("nightly backup check") && !f.contains("@studio"),
+        "{f}"
+    );
+    assert!(f.contains(" studio "), "the tag:\n{f}");
+    m.pick_head(Pick::Head("studio".into()));
+    let f = rows(&mut m);
+    let list = &f[..f.find('╭').expect("the box")];
+    assert!(!list.contains("studio"), "said by the rule:\n{list}");
+}
+
+/// Harnesses, models and keys on screen are always this machine's: no
+/// switch there, and with another picked, whose they are is said.
+#[test]
+fn settings_are_this_machines() {
+    use crate::frame::places::PlaceId;
+    let mut m = two();
+    let y = m.top_h() - 1;
+    m.set_place(PlaceId::Harnesses);
+    assert!(!screen(&mut m)[y].contains("studio"));
+    m.pick_head(Pick::Head("studio".into()));
+    let l = screen(&mut m)[y].clone();
+    assert!(
+        l.contains("this is macbook's") && !l.contains("ON STUDIO"),
+        "{l}"
+    );
+}
+
+/// ⌥e goes round the machines, and with no room for the switch its one
+/// word does the same.
+#[test]
+fn every_machine_is_a_key_or_a_click_away() {
+    let mut m = two();
+    let next = |m: &mut Model| {
+        m.press("alt+e");
+        m.kept::<Heads>().pick.clone()
+    };
+    let studio = Pick::Head("studio".into());
+    assert_eq!(next(&mut m), Pick::Here);
+    assert_eq!(next(&mut m), studio);
+    assert_eq!(next(&mut m), Pick::All);
+    m.w = 24;
+    let l = screen(&mut m)[m.top_h() - 1].clone();
+    assert!(l.contains("All ▾"), "{l}");
+    assert_eq!(click(&mut m, "All"), Out::Draw);
+    assert_eq!(m.kept::<Heads>().pick, Pick::Here);
+}
+
+fn with_studio() -> Model {
+    use rush_ui_base::heads::{ThereAgent, ThereChoices, ThereDefaults, ThereModel};
+    let mut m = two();
+    m.pick_head(Pick::Head("studio".into()));
+    let s = m.kept::<Heads>().start("studio");
+    s.agents = vec![
+        ThereAgent {
+            kind: "claude".into(),
+            name: "Claude Code".into(),
+            default: true,
+        },
+        ThereAgent {
+            kind: "codex".into(),
+            name: "Codex".into(),
+            default: false,
+        },
+    ];
+    s.choices.insert(
+        "claude".into(),
+        ThereChoices {
+            models: vec![
+                ThereModel {
+                    id: "opus".into(),
+                    name: "Opus".into(),
+                    ..ThereModel::default()
+                },
+                ThereModel {
+                    id: "haiku".into(),
+                    name: "Haiku".into(),
+                    ..ThereModel::default()
+                },
+            ],
+            efforts: vec!["low".into(), "high".into()],
+            defaults: ThereDefaults {
+                model: "opus".into(),
+                effort: String::new(),
+            },
+        },
+    );
+    m
+}
+
+/// With another machine picked, what picks a model is about that one's:
+/// the box says it, and its sheet has its folders, harnesses and models.
+#[test]
+fn the_next_agent_there_is_picked_from_what_it_has() {
+    let mut m = with_studio();
+    let f = screen(&mut m);
+    assert!(has(&f, "Claude Code · Opus ▾"), "{}", f.join("\n"));
+    m.press("shift+tab");
+    let f = screen(&mut m);
+    for said in [
+        "New session on studio",
+        "/srv/backups",
+        "Claude Code",
+        "Opus",
+    ] {
+        assert!(has(&f, said), "{said}:\n{}", f.join("\n"));
+    }
+    m.press("right"); // the model after
+    m.press("esc");
+    let f = screen(&mut m);
+    assert!(has(&f, "Claude Code · Haiku ▾"), "{}", f.join("\n"));
+    m.command("#with codex/gpt-9 ");
+    let s = m.kept::<Heads>().start("studio").clone();
+    assert_eq!((&s.agent[..], &s.model[..]), ("codex", "gpt-9"));
+}
+
+#[test]
+fn new_there_is_read_against_what_it_has() {
+    use rush_ui_cmdbar::headsheet::parse_new;
+    let mut m = with_studio();
+    let s = m.kept::<Heads>().start("studio").clone();
+    for (arg, agent, model, effort, task) in [
+        ("fix the tests", "", "", "", "fix the tests"),
+        ("codex fix it", "codex", "", "", "fix it"),
+        (
+            "claude-code haiku high fix it",
+            "claude",
+            "haiku",
+            "high",
+            "fix it",
+        ),
+        ("claude/new-one fix it", "claude", "new-one", "", "fix it"),
+        ("haiku", "", "haiku", "", ""),
+    ] {
+        let (h, t) = parse_new(&s, arg);
+        assert_eq!(
+            (&h.agent[..], &h.model[..], &h.effort[..], &t[..]),
+            (agent, model, effort, task),
+            "{arg}"
+        );
+    }
+}
+
+/// The folder a task is for doesn't move while it's being typed.
+#[test]
+fn the_folder_stays_while_typing() {
+    let mut m = with_studio();
+    screen(&mut m);
+    m.press("f");
+    let mut b = agent("c", "another", "studio", "/x/remote-cwd/studio/srv/web");
+    b.job.updated_at = NOW;
+    m.agents.push(b);
+    m.roots.push(String::new());
+    m.rebuild();
+    m.sel.clear();
+    screen(&mut m);
+    assert_eq!(m.head_dir("studio"), "/srv/backups");
 }

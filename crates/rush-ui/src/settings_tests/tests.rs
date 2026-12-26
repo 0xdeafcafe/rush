@@ -899,7 +899,7 @@ fn config_with_nothing_installed() {
     set_settings_page(&mut m, PAGE_CONFIG);
     let b = body(&m, 130);
     assert!(
-        b.contains("No provider is installed yet: Settings › Providers says how to add one."),
+        b.contains("No provider is installed yet: Models › Providers says how to add one."),
         "{b}"
     );
     assert_eq!(press(&mut m, "space"), Out::Idle);

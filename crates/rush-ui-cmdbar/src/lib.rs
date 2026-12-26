@@ -13,6 +13,7 @@ pub mod files;
 pub mod fleetslash;
 pub mod fuzzy;
 pub mod hashcmds;
+pub mod headsheet;
 pub mod keybind;
 pub mod keyboard;
 pub mod keyhelp;
@@ -67,6 +68,8 @@ pub fn register(x: &mut Ext) {
     x.on_fleet.push(index);
     x.on_fleet.push(oncmd::follow_heads);
     x.submit.insert(0, oncmd::submit);
+    x.commands_first.push(oncmd::there_first);
+    x.keys.push(oncmd::keys);
     stops::register(x);
     hashcmds::register(x);
     x.command(

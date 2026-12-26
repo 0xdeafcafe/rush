@@ -2769,7 +2769,7 @@ There is no `rush spend` command in the port, so none shows it.
 
 Set. `Feature::SubagentCache` ("subagentcache") is the capability: the
 harness lets rush say how long its subagents' cache lives; only Claude
-Code declares it. Settings › Harnesses › Claude Code › Subagents' cache
+Code declares it. Models › Harnesses › Claude Code › Subagents' cache
 (also on Settings › Usage › Prompt cache as "Claude Code subagents' cache", one stored value) is automatic (sets nothing, the default), 5 minutes or 1 hour, kept in
 `config.subagentCache` by harness kind. The host reads it as a session
 starts (its first start, a wake, or a move onto a new build), into
@@ -2938,7 +2938,7 @@ main conversation. Native Claude workers and hosted children receive
 the model's cache note too. These are planning hints. Actual cache writes
 and the keep-warm rules below still determine when rush intervenes.
 
-**Tiers.** `others::place` puts a model in a tier (top, workhorse, quick) with traits (long-context, vision, cheap) based on the words in its id. `Config.modelTiers` overrides that, and it's set in Settings › Config with `t`.
+**Tiers.** `others::place` puts a model in a tier (top, workhorse, quick) with traits (long-context, vision, cheap) based on the words in its id. `Config.modelTiers` overrides that, and it's set in Models › Config with `t`.
 
 **Picking a model for a tier.** A tier name, optionally followed by traits, is accepted wherever a model name is. `native::tier_pick` picks a ready model with quota, choosing the least-held provider, so parallel calls spread out. A process-wide hold list counts the calls that are running. The run's Meta gets `spawnLabel` = "top · astra", which the card, the Subagents panel and the board show.
 
@@ -3595,6 +3595,17 @@ is made. Everything below is in `rush_ui::frame`.
   text), `ctrl+\` always, esc back to Agents (Go's `setView`,
   `placeStep`, `landOnNeeds`), clicks on the tabs. `m.set_place(id)`,
   `m.step_page(d)`, `m.set_page(i)` do it from code.
+- **Machines (Rust-only).** `rush-ui-base/src/heads.rs` holds which
+  machine the Agents screen is for (`Heads.pick`: all, this one, or one
+  connected), and `m.on_head()` says which one is acted on. An open
+  conversation decides it by its own agent, whatever is picked. What would
+  start there (`HeadStart`: folder, harness, model, effort) is kept per
+  machine, read by `rush-ui-cmdbar/src/headsheet.rs` from that machine's
+  serve; `Ext::commands_first` lets it take #new, #with, #model and #effort
+  before this machine's own. `rush-remote/src/connect.rs` adds a machine;
+  `attach::follow` keeps the connected ones listed while rush is open, one
+  thread for all and one for each, and leaves one another process follows.
+  The third place's id is still `PlaceId::Harnesses`; it's called Models.
 - **Keys.** `Press { code, mods, s }` (`s` is Go's key name, cmd as
   `super`; `Press::of("ctrl+k")`, `k.text()` the char typed). Handlers
   return `Out`: `Pass` (not mine: the next in line has it), `Idle`,
@@ -5302,7 +5313,7 @@ The cached parts, and what's done to keep them stable:
   longer left out while signed out; the session runs them on its own
   sign-in.
 - Still able to change between starts, by what you do: which agents and
-  models Settings › Config allows, programs installed or removed, a
+  models Models › Config allows, programs installed or removed, a
   model list a harness keeps (Codex's cache, `ollama list`, an
   Antigravity snapshot older than a day), turning views or the feed on
   or off, a session moved to another worktree. JSON maps are written in

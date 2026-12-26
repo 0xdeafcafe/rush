@@ -136,7 +136,7 @@ pub static SEGS: &[Seg] = &[
         id: "cpu",
         name: "CPU",
         about: "what agents and their processes use",
-        draw: |x| one(dim(format!("{:.0}% cpu", machine(x.m).total_cpu))),
+        draw: |x| one(dim(cpu_words(x.m))),
     },
     Seg {
         id: "net",
@@ -809,7 +809,7 @@ pub fn header_gauges(m: &Model) -> Option<Gauges> {
     if net.width() > 0 && net.plain() != "net steady" {
         machine_row.push(net);
     }
-    machine_row.push(one(dim(format!("{:.0}% cpu", machine(m).total_cpu))));
+    machine_row.push(one(dim(cpu_words(m))));
     machine_row.push(one(dim(mem(machine(m).total_mem))));
     let (b, d) = rush_sys::sysinfo::now();
     if d.total > 0 {
@@ -886,4 +886,12 @@ pub fn top_rights(m: &Model, rooms: &[usize], drops: &mut Drops) -> Vec<Line> {
         row += 1;
     }
     out
+}
+/// This machine's cpu, said whose it is while another one is on screen.
+fn cpu_words(m: &Model) -> String {
+    let c = format!("{:.0}% cpu", machine(m).total_cpu);
+    match (m.on_head(), m.heads()) {
+        (Some(_), Some(h)) => format!("{}: {c}", h.here),
+        _ => c,
+    }
 }

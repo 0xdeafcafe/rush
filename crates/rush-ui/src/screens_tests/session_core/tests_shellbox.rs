@@ -1142,3 +1142,20 @@ fn sudo_without_a_terminal_says_which_row_once() {
     let f = super::tests::flash(&m);
     assert!(!f.contains("Commands you run"), "said once: {f}");
 }
+
+/// A command another machine's agent wrote is never run on this one: not
+/// by its button, its key, or `!` in that conversation.
+#[test]
+fn another_machines_commands_never_run_here() {
+    let fake = Arc::new(Fake::default());
+    let mut m = replied(&fake);
+    for a in &mut m.agents {
+        a.peer = "studio".into();
+    }
+    shellbox::click(&mut m, KEY, &format!("rush:shell/run/{BOX}"));
+    let said = m.flash.as_ref().unwrap().0.clone();
+    assert!(said.contains("that's for studio"), "{said}");
+    shellbox::start(&mut m, KEY, "t1:bang:1", "rm -rf x", Some((1, 0)));
+    assert!(shellbox::run_of(&mut m, KEY, BOX).is_none());
+    assert!(shellbox::run_of(&mut m, KEY, "t1:bang:1").is_none());
+}

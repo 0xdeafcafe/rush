@@ -1,4 +1,4 @@
-//! Settings › Providers: an API of your own added, its models and one
+//! Models › Providers: an API of your own added, its models and one
 //! typed picked like any other's, and taken away. The network's part is
 //! rush-providers' own test's; the keychain is never touched.
 
@@ -64,6 +64,7 @@ fn adding_asks_three_things() {
     assert_eq!(dialog(&m).asking, "What do you call it?");
     typed(&mut m, "...");
     assert_eq!(dialog(&m).asking, "What do you call it?", "no name in that");
+    super::dialog_mut(&mut m).input.clear();
     typed(&mut m, "Example");
     assert_eq!(dialog(&m).asking, "Example's address");
     let d: String = dialog(&m).input.iter().collect();
@@ -78,6 +79,11 @@ fn adding_asks_three_things() {
     typed_only(&mut m, "sk-abc");
     let f = screen(&mut m);
     assert!(!f.contains("sk-abc"), "a key is never shown:\n{f}");
+    // What's been given so far, beside the list.
+    assert!(
+        f.contains("https://api.example.test") && f.contains("▍ key"),
+        "{f}"
+    );
 }
 
 fn typed_only(m: &mut Model, s: &str) {
@@ -94,7 +100,7 @@ fn the_command_asks_for_the_rest() {
     assert_eq!(dialog(&m).asking, "Example's key (enter for none)");
     let f = screen(&mut m);
     assert!(f.contains("Example's key"), "asked where it's seen:\n{f}");
-    assert!(f.contains("it costs nothing"), "beside what it is:\n{f}");
+    assert!(f.contains("Add an API"), "beside what it is:\n{f}");
 }
 
 /// Once it answers it's a provider: its own page, its models, one you add
@@ -124,7 +130,11 @@ fn added_it_is_a_provider_like_any_other() {
     assert_eq!(ids(), ["big-1"]);
     let secs = providers::provider_form(&m, "example-api");
     let titles: Vec<_> = secs.iter().map(|s| s.title.clone()).collect();
-    assert!(titles.iter().any(|t| t == "This API"), "{titles:?}");
+    assert!(titles.iter().any(|t| t == "Models"), "{titles:?}");
+    assert!(
+        secs[0].rows.iter().any(|r| r.label == "big-1"),
+        "its models first"
+    );
     let add = secs
         .iter()
         .flat_map(|s| &s.rows)

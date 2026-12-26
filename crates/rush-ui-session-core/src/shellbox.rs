@@ -567,6 +567,17 @@ pub fn start(m: &mut Model, key: &str, r: &str, script: &str, bang: Option<(u32,
     if script.is_empty() {
         return Out::Idle;
     }
+    // Another machine's agent wrote it, for there: rush runs commands on
+    // this machine only, and never one from elsewhere (Rust-only).
+    if let Some(there) = agent(m, key)
+        .map(|a| a.peer.clone())
+        .filter(|p| !p.is_empty())
+    {
+        m.flash_err(&format!(
+            "that's for {there}: rush runs commands on this machine only · ask its agent to run it"
+        ));
+        return Out::Draw;
+    }
     load(m, key);
     if kept(m, key).procs.contains_key(r) {
         m.flash_err("that's still running · ✕ or x stops it");
