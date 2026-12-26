@@ -173,7 +173,7 @@ impl Server {
         }
         let mut resp = crate::web::serve(r);
         // FileServer drops it from an error.
-        if resp.status < 400 {
+        if resp.status < 400 && resp.get("Cache-Control").is_empty() {
             resp.set("Cache-Control", "no-cache");
         }
         resp
@@ -644,6 +644,8 @@ impl Server {
             .timeout_resolve(Some(Duration::from_secs(5)))
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
+            // Passed on as it comes: this end compresses it for the browser.
+            .accept_encoding(ureq::config::AutoHeaderValue::None)
             .build()
             .into();
         let mut b = ureq::http::Request::builder()
@@ -656,6 +658,7 @@ impl Server {
                     | "origin"
                     | "authorization"
                     | "host"
+                    | "accept-encoding"
                     | "connection"
                     | "content-length"
                     | "transfer-encoding"
@@ -836,6 +839,7 @@ impl Server {
         let full = r.query_get("full").as_deref() == Some("1");
         let resume = r.query_get("resume").as_deref() == Some("1");
         let tail = resume && !full && r.query_get("tail").as_deref() == Some("1");
+        let slim = wants_slim(r);
         // Where it left off: the header is EventSource's own, sent when it
         // reconnects by itself; ?after= is the app opening another.
         let mut after = if resume {
@@ -867,7 +871,7 @@ impl Server {
                     if rows::up(&info) {
                         if let Ok(c) = rush_host::Client::dial(&id) {
                             refused = 0;
-                            let mut replay = Replay::begin(w, resume, &after, tail);
+                            let mut replay = Replay::begin(w, resume, &after, tail, slim);
                             if !info.replay_from.is_zero() {
                                 history_events(
                                     &reg,
@@ -897,7 +901,7 @@ impl Server {
                         }
                     } else if shown.is_none_or(|s| s != info.updated_at) {
                         // Polls the info file each second while the host is down.
-                        let mut replay = Replay::begin(w, resume, &after, tail);
+                        let mut replay = Replay::begin(w, resume, &after, tail, slim);
                         let data = serde_json::to_value(&info).unwrap_or(Value::Null);
                         if !resume {
                             send(w, "info", &data);
@@ -949,21 +953,24 @@ impl Server {
             if end.len() != 32 || !end.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return fail(400, "bad cursor");
             }
-            if let Some(page) = self.replay_page(&info, end, limit) {
+            if let Some(page) = self.replay_page(&info, end, limit, wants_slim(r)) {
                 return page;
             }
             // The ring rolled over or the host went to sleep. Fall back
             // to the transcript, where the browser deduplicates the seam.
-            return self.transcript_page(&info, None, limit);
+            return self.transcript_page(&info, None, limit, wants_slim(r));
         }
-        self.transcript_page(&info, cur.as_deref(), limit)
+        self.transcript_page(&info, cur.as_deref(), limit, wants_slim(r))
     }
 
     // Replay cursors name the last omitted record. Read up to it on the
     // machine, without copying the entire ring to the phone or storing it
     // between requests. Appends after that point cannot shift a page.
-    fn replay_page(&self, info: &Info, end: &str, limit: usize) -> Option<Response> {
-        let mut page = BrowserPage::default();
+    fn replay_page(&self, info: &Info, end: &str, limit: usize, slim: bool) -> Option<Response> {
+        let mut page = BrowserPage {
+            slim,
+            ..BrowserPage::default()
+        };
         let mut hash = Sha256::new();
         let mut found = false;
         let live = rows::up(info);
@@ -996,12 +1003,23 @@ impl Server {
         found.then(|| page.json())
     }
 
-    fn transcript_page(&self, info: &Info, cur: Option<&str>, limit: usize) -> Response {
+    fn transcript_page(
+        &self,
+        info: &Info,
+        cur: Option<&str>,
+        limit: usize,
+        slim: bool,
+    ) -> Response {
         let empty = || write_json(&json!({ "events": [], "more": false }));
         let Some((a, s)) = history_parts(&self.reg, info) else {
             return empty();
         };
-        if let Some(w) = a.history_window()
+        let window = a.history_window().map(|w| {
+            let mut s = s.clone();
+            s.transcript = w.window_path(&s);
+            (w, s)
+        });
+        if let Some((w, s)) = window
             && !s.transcript.is_empty()
         {
             // The byte cursor: <end>-<at>, the transcript's length where
@@ -1009,10 +1027,17 @@ impl Server {
             let size = std::fs::metadata(&s.transcript)
                 .map(|m| m.len())
                 .unwrap_or(0);
+            // A plain number is how many of the newest events are out
+            // already: what a stream that ended in a cut gave.
+            let mut drop = 0usize;
             let (end, at) = match cur {
                 None => (size, size),
-                Some(c) => match parse_cursor(c) {
-                    Some(x) if x.1 <= x.0 => x,
+                Some(c) => match (parse_cursor(c), c.trim().parse::<usize>()) {
+                    (Some(x), _) if x.1 <= x.0 => x,
+                    (None, Ok(n)) => {
+                        drop = n;
+                        (size, size)
+                    }
                     _ => return fail(400, "bad cursor"),
                 },
             };
@@ -1021,18 +1046,28 @@ impl Server {
             }
             let at = at.min(size);
             let mut window: u64 = 4 << 20;
-            let (groups, from) = loop {
+            let (mut groups, from) = loop {
                 let from = at.saturating_sub(window);
                 let g = match w.history_window(&s, from, at) {
                     Ok(g) => g,
                     Err(_) => return empty(),
                 };
                 let n: usize = g.iter().map(|(_, evs)| evs.len()).sum();
-                if n > limit || from == 0 {
+                if n > limit.saturating_add(drop) || from == 0 {
                     break (g, from);
                 }
-                window = window.saturating_mul(16);
+                window = window.saturating_mul(4);
             };
+            while drop > 0
+                && let Some((_, evs)) = groups.last_mut()
+            {
+                let n = drop.min(evs.len());
+                evs.truncate(evs.len() - n);
+                drop -= n;
+                if evs.is_empty() {
+                    groups.pop();
+                }
+            }
             let n: usize = groups.iter().map(|(_, evs)| evs.len()).sum();
             let mut cut = n.saturating_sub(limit);
             // The line the page's first event starts at. When it's the
@@ -1051,7 +1086,7 @@ impl Server {
                 cut = 0;
             }
             let more = !(from == 0 && cut == 0);
-            page_json(&groups, cut, &format!("{end}-{at0}"), more)
+            page_json(&groups, cut, &format!("{end}-{at0}"), more, slim)
         } else if let Some(hr) = a.history_reader() {
             // The count cursor: <drop>, how many of the newest events the
             // pages so far have covered. Numbered from the end, so a read
@@ -1083,7 +1118,7 @@ impl Server {
             }
             let page = keep.len().saturating_sub(drop);
             let groups = vec![(0u64, keep.into_iter().take(page).collect::<Vec<Event>>())];
-            page_json(&groups, 0, &format!("{}", drop + page), below)
+            page_json(&groups, 0, &format!("{}", drop + page), below, slim)
         } else {
             empty()
         }
@@ -1318,19 +1353,21 @@ impl Server {
             }
             true
         });
-        let mut b = String::from("{\"events\":[");
+        let slim = wants_slim(r);
+        let mut b = b"{\"events\":[".to_vec();
         let mut first = true;
         for ev in &keep {
             if let Ok(e) = event::marshal(ev) {
                 if !first {
-                    b.push(',');
+                    b.push(b',');
                 }
                 first = false;
-                b.push_str(&e);
+                let e = e.into_bytes();
+                b.extend_from_slice(&if slim { crate::slim::slim(e) } else { e });
             }
         }
-        b.push_str("]}");
-        let mut x = Response::new(200, b.into_bytes());
+        b.extend_from_slice(b"]}");
+        let mut x = Response::new(200, b);
         x.set("Content-Type", "application/json");
         x.set("Cache-Control", "no-store");
         x
@@ -1867,6 +1904,13 @@ struct BrowserPage {
     times: VecDeque<i64>,
     gone: i64,
     now: i64,
+    /// Its records are kept as slim has them.
+    slim: bool,
+}
+
+/// Whether r asks for events without what the app doesn't draw.
+fn wants_slim(r: &Request) -> bool {
+    r.query_get("slim").as_deref() == Some("1")
 }
 
 impl BrowserPage {
@@ -1890,6 +1934,11 @@ impl BrowserPage {
             return false;
         };
         let found = id == end;
+        let data = if self.slim {
+            crate::slim::slim(data)
+        } else {
+            data
+        };
         self.push_record(id, data, limit);
         found
     }
@@ -2082,10 +2131,11 @@ struct Replay {
     hash: Sha256,
     page: Option<BrowserPage>,
     failed: bool,
+    slim: bool,
 }
 
 impl Replay {
-    fn begin(w: &mut dyn Write, enabled: bool, after: &str, tail: bool) -> Self {
+    fn begin(w: &mut dyn Write, enabled: bool, after: &str, tail: bool, slim: bool) -> Self {
         let failed = after.is_empty()
             && !sse(
                 w,
@@ -2103,6 +2153,7 @@ impl Replay {
             hash: Sha256::new(),
             page: (tail && after.is_empty()).then(BrowserPage::default),
             failed,
+            slim: enabled && slim,
         }
     }
 
@@ -2119,6 +2170,15 @@ impl Replay {
         if let Some(id) = id {
             self.last = id;
         }
+        // Past the checkpoint, which is of the event as the host has it.
+        // What's skipped to get to where a browser left off isn't worth it.
+        let slimmed;
+        let data = if self.slim && self.after.is_empty() {
+            slimmed = crate::slim::slim(data.to_vec());
+            &slimmed
+        } else {
+            data
+        };
         if let Some(page) = self.page.as_mut() {
             if checkpoint {
                 page.push_record(self.last.clone(), data.to_vec(), BROWSER_RECORDS);
@@ -2310,8 +2370,14 @@ pub(crate) fn as_told(ev: &Event) -> Result<String, event::CodecError> {
 /// The answer of a page: its events as the wire's own {"t":…,"e":…}, the
 /// first cut of them skipped, with the next cursor and whether there's
 /// more before it.
-fn page_json(groups: &[(u64, Vec<Event>)], cut: usize, cursor: &str, more: bool) -> Response {
-    let mut b = String::from("{\"events\":[");
+fn page_json(
+    groups: &[(u64, Vec<Event>)],
+    cut: usize,
+    cursor: &str,
+    more: bool,
+    slim: bool,
+) -> Response {
+    let mut b = b"{\"events\":[".to_vec();
     let mut skipped = 0usize;
     let mut first = true;
     for (_, evs) in groups {
@@ -2322,15 +2388,16 @@ fn page_json(groups: &[(u64, Vec<Event>)], cut: usize, cursor: &str, more: bool)
             }
             if let Ok(e) = as_told(ev) {
                 if !first {
-                    b.push(',');
+                    b.push(b',');
                 }
                 first = false;
-                b.push_str(&e);
+                let e = e.into_bytes();
+                b.extend_from_slice(&if slim { crate::slim::slim(e) } else { e });
             }
         }
     }
-    b.push_str(&format!("],\"more\":{more},\"cursor\":{cursor:?}}}"));
-    let mut r = Response::new(200, b.into_bytes());
+    b.extend_from_slice(format!("],\"more\":{more},\"cursor\":{cursor:?}}}").as_bytes());
+    let mut r = Response::new(200, b);
     r.set("Content-Type", "application/json");
     r.set("Cache-Control", "no-store");
     r

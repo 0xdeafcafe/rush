@@ -211,6 +211,11 @@ pub trait HistoryTailBeforeReader {
 /// so what's appended later doesn't move a page. A line that decodes to
 /// nothing is left out. Rust-only.
 pub trait HistoryWindow {
+    /// The file s's windows are read from, "" when it isn't found: for an
+    /// agent that finds a session's file by the session alone.
+    fn window_path(&self, s: &Session) -> String {
+        s.transcript.clone()
+    }
     fn history_window(&self, s: &Session, from: u64, end: u64) -> Result<Vec<(u64, Vec<Event>)>>;
 }
 

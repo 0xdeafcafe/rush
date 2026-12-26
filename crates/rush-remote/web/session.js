@@ -5,6 +5,8 @@
 
 const tabNames = new Set(['c', 'changes', 'more', 'agents', 'shells', 'overview']);
 let curTab = null;
+// the sessions you had open last, as they were left
+const open_ = new Map();
 
 // ── calls ──
 // a call's kind as rush numbers it (core's KINDS), the glyph each draws,
@@ -105,12 +107,42 @@ const callOut = (c, o) => {
   if (o.Exit != null && o.Exit !== 0) b.insertAdjacentHTML('beforeend', `<p class=exit>exit ${+o.Exit}</p>`);
 };
 
+// ── who said it ──
+// An agent is told everything as a message of yours: what you typed, what
+// other agents hand it, several queued at once, and its own notes. said is
+// text as what it is: {text} yours, {from, name, text, failed} an agent's
+// result, {note, text} neither's.
+const QUEUED = /^(\d+) messages, queued while you worked\. Each is its own message; take them in order\.\n\n/;
+const RESULT = /^([^\n]{1,60}?) \(agent ([\w-]{4,40})\)(?: "?([^\n]*?)"?)? finished(, failing: |:\n\n)/;
+const NOTES = [[/^<task-notification>/, 'a background task finished'], [/^<agent-message/, 'a subagent reported back'], [/^<cross-session-message/, 'a message from another session'], [/^<rush-pr-news/, 'news of a pull request'], [/^<(system-reminder|local-command|command-name|bash-std)/, 'a note to the agent']];
+const said = text => {
+  const t = String(text || '').trim();
+  let m = t.match(QUEUED);
+  if (m) {
+    const parts = [];
+    let rest = t.slice(m[0].length);
+    for (let i = 1; i <= +m[1]; i++) {
+      const head = `[Message ${i} of ${m[1]}]\n`, next = i < +m[1] ? rest.indexOf(`\n\n[Message ${i + 1} of ${m[1]}]\n`) : rest.length;
+      if (!rest.startsWith(head) || next < 0) return [{text: t}];
+      parts.push(rest.slice(head.length, next)); rest = rest.slice(next + 2);
+    }
+    return parts.flatMap(said);
+  }
+  if ((m = t.match(RESULT))) return [{from: m[2], name: m[3] || m[1], text: t.slice(m[0].length), failed: m[4][0] === ','}];
+  if (t.slice(0, 700).includes('This session is being continued from a previous conversation')) return [{note: 'carried on from a summary of what came before', text: t}];
+  m = NOTES.find(([re]) => re.test(t));
+  return [m ? {note: m[1], text: t.replace(/<[^>\n]*>/g, '').trim()} : {text: t}];
+};
+// what two tellings of one message have in common
+const gist = t => String(t || '').trim().replace(RESULT, '').slice(0, 400);
+const isLong = t => t.length > 700 || lineCount(t) > 10;
+
 // ── a conversation's log ──
 // Its nodes are in order, each with the event it's from (_i, and _j the
 // last for a run of several). Routine calls in a row are one line to open,
 // and so are results other agents hand back; a call that fails comes out of
 // its run to be seen.
-function conversation(log) {
+function conversation(log, nameOf = () => '') {
   const calls = new Map(), outs = new Map();
   const put = (n, i, box) => { n._i = n._j = i; (box || log).append(n); return n; };
   const inside = r => $('.run-body', r);
@@ -181,17 +213,31 @@ function conversation(log) {
       if (r) shownKinds.has(c.Kind) || n._bad ? out(n) : words(r);
       if (shownKinds.has(c.Kind)) n._run = '';
     },
+    // a line to open, what it says drawn when it is
+    fold(cls, mark, what, text) {
+      const n = el(`<details class="step ${cls}"><summary><span class=mk>${mark}</span><span class=what>${what}</span></summary><div class="step-body say"></div></details>`);
+      n.addEventListener('toggle', () => { const b = $('.step-body', n); if (n.open && !b.childElementCount) b.innerHTML = md(text || '') || '<p class=text-dim>nothing said</p>'; });
+      return n;
+    },
     // talk between agents: who it's from or to, and how it starts
     exchange(x, i, box) {
       const got = x.Direction !== 'sent', p = (got ? x.Sender : x.Receiver) || {}, name = p.Name || agentName(p.Kind) || 'an agent';
-      const noun = {request: 'task', result: 'result'}[x.Phase] || 'message';
-      const n = el(`<details class="step exch"><summary><span class=text-blue>${got ? '←' : '→'}</span><span class=what><b>${esc(name)}</b> <span class=text-dim>${noun}</span> ${esc((x.Text || '').trim().split('\n')[0].slice(0, 200))}</span></summary><div class="step-body say"></div></details>`);
+      const noun = x.failed ? '<span class=text-red>failed</span>' : `<span class=text-dim>${{request: 'task', result: 'result'}[x.Phase] || 'message'}</span>`;
+      const n = api.fold('exch', got ? '←' : '→', `<b>${esc(name)}</b> ${noun} ${esc((x.Text || '').trim().split('\n')[0].replace(/[*`#]+/g, '').slice(0, 200))}`, x.Text);
       n._from = p.SessionID || name; n._name = name;
-      n.addEventListener('toggle', () => { const b = $('.step-body', n); if (n.open && !b.childElementCount) b.innerHTML = md(x.Text || '') || '<p class=text-dim>nothing said</p>'; });
       return got && x.Phase === 'result' ? putRun(n, i, box, 'news') : put(n, i, box);
     },
     say(text, i, box) { return put(el(`<div class=say>${md(text)}</div>`), i, box); },
-    you(text, i, box, images) { return put(el(`<div class=you><span class=who>you</span><div>${esc(text)}${images ? ` <span class=text-dim>+ ${plural(images, 'image')}</span>` : ''}</div></div>`), i, box); },
+    // your words, and what else came as a message of yours, as what it is
+    you(text, i, box, images) {
+      for (const x of said(text)) {
+        if (x.from) { api.exchange({Phase: 'result', Text: x.text, failed: x.failed, Sender: {SessionID: x.from, Name: nameOf(x.from) || x.name}}, i, box); continue; }
+        if (x.note) { put(api.fold('note', '·', x.note, x.text), i, box); continue; }
+        const long = isLong(x.text), n = el(`<div class=you><div class="t${long ? ' cut' : ''}">${md(x.text)}</div>${images ? `<small>${plural(images, 'image')}</small>` : ''}${long ? '<button class="key key-plain">show all</button>' : ''}</div>`);
+        if (long) $('button', n).onclick = e => { const cut = $('.t', n).classList.toggle('cut'); e.target.textContent = cut ? 'show all' : 'show less'; };
+        put(n, i, box);
+      }
+    },
     err(text, i, box) { return put(el(`<div class=err-line>✗ ${esc(text)}</div>`), i, box); },
     // box's nodes above the log's, a run at the seam made one
     above(box) {
@@ -206,14 +252,17 @@ function conversation(log) {
   api.event = (e, i, box, {live} = {}) => {
     const v = e.e || {};
     switch (e.t) {
-      case 'sent': api.you(v.Text, i, box, v.Images?.length); break;
+      case 'sent': {
+        const x = v.Exchange || e.from;
+        x ? api.exchange({...x, Text: x.Text || v.Text}, i, box) : api.you(v.Text, i, box, v.Images?.length); break;
+      }
       case 'message':
         if (v.Parent) break;
         for (const p of v.Parts || []) {
           if (v.Role === 'assistant') {
             if (p.Kind === 0 && p.Text.trim()) { if (!live?.(p.Text, i)) api.say(p.Text, i, box); } else if (p.Kind === 2 && p.Call) api.call(p.Call, i, box);
           } else {
-            if (p.Kind === 0 && p.Text && !v.Injected) api.you(p.Text, i, box);
+            if (p.Kind === 0 && p.Text && !v.Injected) e.from ? api.exchange({...e.from, Text: e.from.Text || p.Text}, i, box) : api.you(p.Text, i, box);
             if (p.Kind === 3 && p.Output) api.output(p.Output);
           }
         }
@@ -254,26 +303,47 @@ function sessionScreen(m, id, init) {
   const working = () => atWork(info.state) && info.alive !== false;
   const op = o => tell(m, at + '/op', o).then(() => true, e => { failed(e); return false; });
 
-  $('#main').innerHTML = `<nav class=tabs id=tabs aria-label="This session">${[['c', 'Chat', ''], ['changes', 'Changes', ''], ['more', 'More', 'narrow'], ['agents', 'Agents', 'wide'], ['shells', 'Shells', 'wide'], ['overview', 'Overview', 'wide']].map(([t, w, c]) => `<a class="tab ${c}" data-t=${t} href="${hash(t)}">${w}<small></small></a>`).join('')}</nav>
-    <button id=earlier class="key key-plain hidden">show earlier</button>
+  $('#main').innerHTML = `<button id=earlier class="key key-plain hidden">show earlier</button>
     <div id=log role=log aria-label=Conversation></div><div id=wait class="p-3" role=status aria-label=Loading><div class="skeleton h-4 w-2/3 my-2"></div><div class="skeleton h-4 w-1/3 my-2"></div></div>
     <div id=outbox></div><section id=tabpane class="px-3 pt-2 hidden"></section>
-    <div id=dock class=dock><button id=jump class="key jump hidden" aria-label="To the newest">↓</button>
+    <div id=dock class=dock><button id=jump class="key jump hidden" aria-label="To the newest">${icon('down')}</button>
       <div id=now class=now aria-label=Now></div><div id=asks class=asks></div>
       <div class=composer id=composer><div id=pics class=chips></div>
-        <div class=box-row><button class="key key-plain" id=pic aria-label="Add an image">＋</button><input id=file type=file accept="image/*" multiple class=hidden>
+        <div class=box-row><button class="key key-plain" id=pic aria-label="Add an image">${icon('plus')}</button><input id=file type=file accept="image/*" multiple class=hidden>
           <textarea id=txt rows=1 aria-label=Message enterkeyhint=send></textarea>
-          <button class="key key-plain touch" id=nl aria-label="New line">↵</button><button class="key key-on" id=send>send</button></div>
-        <div class="hints hidden" id=busy><button class="key key-plain" id=steer>send into this turn</button><button class="key key-plain key-bad" id=halt>■ stop</button></div></div></div>`;
+          <button class="key key-plain touch hidden" id=nl aria-label="New line">${icon('line')}</button><button class="key key-on" id=send></button></div>
+        <div class="hints hidden" id=busy><button class="key key-plain" id=steer>send into this turn</button><button class="key key-plain key-bad" id=halt>stop</button></div></div></div>`;
   const log = $('#log'), pane = $('#tabpane'), box = $('#txt'), dock = $('#dock');
-  const conv = conversation(log), tasks = new Map(), asks = new Map();
+  const conv = conversation(log, x => rowOf(m, x)?.name), tasks = new Map(), asks = new Map();
 
+  // a wide screen has the session's pages in its header; a phone has what's
+  // changed there, and the rest a press away
+  const nav = el(`<nav class=tabs id=tabs aria-label="This session">${[['c', 'Chat'], ['changes', 'Changes'], ['agents', 'Agents'], ['shells', 'Shells'], ['overview', 'Overview']].map(([t, w]) => `<a class=tab data-t=${t} href="${hash(t)}">${w}<small></small></a>`).join('')}</nav>`);
+  const diffs = action('diffs', '', () => go(hash('changes')), 'What it changed');
+  const info_ = action('info', icon('more'), () => wideTabs() ? details() : go(hash('more')), 'More');
+  const acts = () => { $('#actions').replaceChildren(...(wideTabs() ? [nav, info_] : tab === 'c' ? [diffs, info_] : [])); };
+  const names = {changes: 'Changes', more: '', agents: 'Agents', shells: 'Shells', overview: 'Overview'};
+  let placed = !!info.cwd;
   const head = () => {
+    if (!placed && info.cwd) { placed = true; if (tab === 'changes') drawChanges(); changedSoon(); }
     const st = info.needs ? 'blocked' : info.alive === false ? (info.sleeping ? 'asleep' : 'stopped') : info.state || 'idle';
-    bar({title: esc(info.name || id), sub: `${state(st, info.needs)}<span class="truncate text-dim">${esc([machines.length > 1 && m.name, home(info.cwd).split('/').pop()].filter(Boolean).join(' · '))}</span>`,
-      back: true, actions: [action('info', '⋯', () => details(), 'Details and settings')]});
-    box.placeholder = working() ? 'queue a message' : st === 'asleep' || st === 'stopped' ? 'message to wake it' : 'message';
-    $('#busy').classList.toggle('hidden', !working());
+    const page = !wideTabs() && names[tab], where = [project(info.cwd), machines.length > 1 && m.name].filter(Boolean).join(' · ');
+    // nothing is said of one till something's known; idle goes without saying
+    const known = info.cwd || info.state, name = info.name || (known ? id : 'Opening…');
+    bar({title: esc(page || name), sub: page ? `<span class=truncate>${esc(name)}</span>` : !known ? '' : `${st === 'idle' ? '' : state(st, info.needs)}<span class=truncate>${esc(where)}</span>`, back: true, actions: null});
+    box.placeholder = working() ? 'Queue a message' : st === 'asleep' || st === 'stopped' ? 'Message to wake it' : 'Message';
+    sends();
+  };
+  // One button: send when there's something to, stop when it's at work and
+  // there isn't. One that's just turned to stop takes no press, as it was
+  // meant for send.
+  let stopAt = 0;
+  const sends = () => {
+    const has = !!(box.value.trim() || pics.length), stop = working() && !has, b = $('#send'), is = stop ? 'stop' : 'send';
+    if (b.dataset.is !== is) { b.dataset.is = is; b.innerHTML = icon(is); b.ariaLabel = stop ? 'Stop' : 'Send'; if (stop) stopAt = Date.now(); }
+    b.disabled = !stop && !has;
+    $('#busy').classList.toggle('hidden', !working() || !has);
+    $('#nl').classList.toggle('hidden', !box.value);
   };
   onLists(sc, () => {
     const x = rowOf(m, id);
@@ -286,9 +356,9 @@ function sessionScreen(m, id, init) {
   let pics = [], reading = 0;
   const grow = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 180) + 'px'; };
   box.value = kept.get(draftAt, '');
-  box.oninput = () => { kept.set(draftAt, box.value); grow(); };
+  box.oninput = () => { kept.set(draftAt, box.value); grow(); sends(); };
   box.onkeydown = e => enterSends(e, () => say(false));
-  const drawPics = () => { $('#pics').innerHTML = pics.map((p, i) => `<span class=chip><img src="data:${p.type};base64,${p.data}" alt="attached image"><button data-i=${i} aria-label="Remove image">×</button></span>`).join('') + (reading ? '<span class="chip text-dim">reading…</span>' : ''); };
+  const drawPics = () => { $('#pics').innerHTML = pics.map((p, i) => `<span class=chip><img src="data:${p.type};base64,${p.data}" alt="attached image"><button data-i=${i} aria-label="Remove image">×</button></span>`).join('') + (reading ? '<span class="chip text-dim">reading…</span>' : ''); sends(); };
   $('#pics').onclick = e => { const i = e.target.dataset.i; if (i !== undefined) { pics.splice(+i, 1); drawPics(); } };
   const addFiles = async files => {
     for (const f of files) {
@@ -311,10 +381,11 @@ function sessionScreen(m, id, init) {
   let sending = [];
   const outbox = $('#outbox');
   const drawOut = () => {
-    const queue = (info.queue || []).map((t, i) => ({k: `q${i}:${t}`, t, q: i, s: 'queued · sends when this turn ends'}));
+    const queue = (info.queue || []).map((t, i) => ({k: `q${i}:${t}`, t, q: i, s: 'queued for when this turn ends'}));
     keyed(outbox, [...queue, ...sending.map(x => ({k: 's' + x.n, t: x.text || plural(x.pics.length, 'image'), x, s: x.s}))], x => x.k,
-      () => el('<div class="you waits"><span class=who>you</span><div><div class=t></div><small></small> <span class=acts></span></div></div>'), (e, x) => {
-        e._x = x; set(e, '.t', x.t); set(e, 'small', x.s);
+      () => el('<div class="you waits"><div class="t cut"></div><small></small><span class=acts></span></div>'), (e, x) => {
+        const w = said(x.t)[0];
+        e._x = x; set(e, '.t', w.from ? `← ${rowOf(m, w.from)?.name || w.name}: ${w.text}` : w.note || w.text); set(e, 'small', x.s);
         set(e, '.acts', x.x ? (x.x.lost ? '<button class="key key-plain" data-o=back>put it back in the box</button><button class="key key-plain" data-o=drop>dismiss</button>' : '') : '<button class="key key-plain" data-o=now>send now</button><button class="key key-plain" data-o=unq>take back</button>', true);
       });
     down();
@@ -358,7 +429,7 @@ function sessionScreen(m, id, init) {
     }
     if (sc.live) drawOut();
   };
-  $('#send').onclick = () => say(false);
+  $('#send').onclick = () => { if ($('#send').dataset.is !== 'stop') return say(false); if (Date.now() - stopAt > 700) op({op: 'interrupt'}); };
   $('#steer').onclick = () => say(true);
   $('#halt').onclick = () => op({op: 'interrupt'});
 
@@ -403,7 +474,8 @@ function sessionScreen(m, id, init) {
   const pending = new Set();
   const gap = () => document.documentElement.scrollHeight - innerHeight - scrollY;
   const paint = () => {
-    frame = 0;
+    if (!sc.live) return;
+    cancelAnimationFrame(frame); frame = 0;
     for (const n of pending) if (n.isConnected) mdInto(n, n._s);
     pending.clear();
     if (tab === 'shells') drawShells();
@@ -421,7 +493,7 @@ function sessionScreen(m, id, init) {
     if (tab !== 'c' || replaying) return;
     if (up && gap() > 4) stick = false; else if (gap() < 40) stick = true;
     $('#jump').classList.toggle('hidden', stick);
-    if (up && y < 80) earlier();
+    if (up && y < 1500) earlier();
   }, {passive: true});
   const grown = new ResizeObserver(() => { if (tab === 'c') down(); }); grown.observe(log); sc.on(() => grown.disconnect());
   $('#jump').onclick = () => { stick = true; down(); };
@@ -445,18 +517,22 @@ function sessionScreen(m, id, init) {
     if (lo > 0) { const from = Math.max(0, lo - PAGE), f = older(from, lo); lo = from; hold(() => conv.above(f)); down(); } else if (more) page();
   };
   $('#earlier').onclick = () => { stick = false; earlier(); };
+  const yours = e => e && (e.t === 'sent' ? e.e?.Text : e.t === 'message' && e.e?.Role === 'user' ? e.e.Parts?.find(p => p.Kind === 0)?.Text : '')?.trim();
   const page = async () => {
     busy = true;
     const gen = generation, exact = cursor?.startsWith('replay-');
     $('#earlier').textContent = 'loading…';
     try {
-      const v = await askJson(m, `${at}/events/before?${cursor ? `cursor=${enc(cursor)}&` : ''}limit=${PAGE}`);
+      const v = await askJson(m, `${at}/events/before?${cursor ? `cursor=${enc(cursor)}&` : ''}limit=120&slim=1`);
       if (!sc.live || gen !== generation) return;
       if (v.reset) return stream(); // it was rewritten: the stream says so
       more = !!v.more; cursor = v.cursor || null;
       // nothing the stream drew: a message by its id, a call by its card
-      const got = (v.events || []).filter(e => drawn.has(e.t) && !(e.t === 'message' && (seenIds.has(e.e?.ID) || e.e?.Parts?.some(p => p.Call && conv.calls.has(p.Call.ID)))));
+      let got = (v.events || []).filter(e => drawn.has(e.t) && !(e.t === 'message' && (seenIds.has(e.e?.ID) || e.e?.Parts?.some(p => p.Call && conv.calls.has(p.Call.ID)))));
       if (!exact && got.length && evts.length && JSON.stringify(got.at(-1).e?.Parts) === JSON.stringify(evts[0].e?.Parts) && got.at(-1).t === evts[0].t) got.pop();
+      // an agent that writes a prompt down twice said it once
+      got = got.filter((e, i) => !(yours(e) && yours(e) === yours(got[i - 1])));
+      if (yours(got.at(-1)) && yours(got.at(-1)) === yours(evts[0])) got.pop();
       got.forEach(e => { if (e.e?.ID && e.t === 'message') seenIds.add(e.e.ID); });
       conv.shift(got.length);
       evts = got.concat(evts);
@@ -481,6 +557,25 @@ function sessionScreen(m, id, init) {
 
   // ── events ──
   let planNow = null;
+  // One message can be told as sent, as the agent has it, and as between
+  // agents: it's drawn once, and as whoever's it is.
+  let told = new Map();
+  const again = e => {
+    const v = e.e || {}, x = e.t === 'exchange' ? v.Direction !== 'sent' && v : e.t === 'sent' && v.Exchange;
+    const t = x ? x.Text || v.Text : e.t === 'sent' ? v.Text : e.t === 'message' && v.Role === 'user' && !v.Injected ? v.Parts?.find(p => p.Kind === 0)?.Text : '';
+    const k = gist(t);
+    if (!k) return false;
+    const had = told.get(k) || {n: {}}, most = Math.max(0, ...Object.entries(had.n).filter(([y]) => y !== e.t).map(([, n]) => n));
+    told.set(k, had); had.n[e.t] = (had.n[e.t] || 0) + 1;
+    if (had.n[e.t] > most) { had.e = e; if (x) had.x = x; else if (had.x) e.from = had.x; return false; }
+    // drawn as yours, and now said to be an agent's
+    if (x && !had.x && had.e) {
+      had.x = had.e.from = x;
+      const i = evts.indexOf(had.e), n = i >= 0 && $$('.you', log).filter(n => n._i === i);
+      if (n?.length) { const f = document.createElement('div'); conv.event(had.e, i, f); n[0].replaceWith(...f.childNodes); n.slice(1).forEach(y => y.remove()); }
+    }
+    return true;
+  };
   const drawPlan = (v, i, into) => {
     const ts = v?.Todos || [], now = ts.find(t => t.Status === 'in_progress'), n = el(todoBox(now ? now.Label : 'plan', ts));
     if (plan?.isConnected && !into) { n._i = plan._i; n._j = plan._j; plan.replaceWith(n); plan = n; } else plan = conv.put(n, i, into);
@@ -511,6 +606,7 @@ function sessionScreen(m, id, init) {
         if (e.t === 'message' && v.ID) seenIds.add(v.ID);
         if (e.t === 'sent') { live = null; arrived(v.Text); }
         if (e.t === 'message' && v.Role !== 'assistant') (v.Parts || []).forEach(p => { if (p.Kind === 0 && !v.Injected) arrived(p.Text); if (p.Kind === 3 && !replaying) changedSoon(); });
+        if (again(e)) { e.twice = true; break; }
         conv.event(e, i, null, {live: takeLive});
         if (e.t === 'turn_end') { live = null; if (!replaying) changedSoon(); }
         down();
@@ -556,7 +652,7 @@ function sessionScreen(m, id, init) {
       a.onclick = ev => { if (ev.target.closest('[data-k]')) send(); };
       a.onkeydown = ev => { if (ev.target.matches('[data-own]')) enterSends(ev, send); };
     }
-    asks.set(v.ID, a); $('#asks').append(a);
+    a._told = [t, v]; asks.set(v.ID, a); $('#asks').append(a);
     if (!replaying) navigator.vibrate?.(60);
   };
   // the decisions its last turn ended with, its own picks ticked. Answers go
@@ -579,31 +675,29 @@ function sessionScreen(m, id, init) {
   };
 
   // ── now ──
-  // What it's at, in a line over the box, or down the side of a wide
-  // screen: only what rush itself knows, and nothing when there's nothing.
+  // A line over the box: what can't be seen elsewhere on the screen, and
+  // nothing when there's nothing.
   let changed = null, changedTimer = 0, nowTimer = 0;
-  const agentsNow = () => { const l = [...tasks.values()].filter(t => t.Kind === 1); return [l.filter(t => !t.done).length, l.filter(t => t.result === 'failed').length]; };
+  const agentsNow = () => [...tasks.values()].filter(t => !t.done && t.Kind === 1).length;
   const shellsNow = () => [...tasks.values()].filter(t => !t.done && t.Kind !== 1).length;
   const drawNow = () => {
-    const items = [], add = (k, mark, cls, name, what, href) => items.push({k, mark, cls, name, what, href});
-    const away = allRows().filter(r => r.group === 'blocked' && r.key !== m.name + '/' + id);
-    if (asks.size) add('ask', '●', 'text-yellow', 'Needs you', [...asks.values()][0]._what, '');
-    if (working()) { const c = conv.running(); add('work', '✻', 'text-orange', 'Working', c ? callWhat(c._call) || c._call.Name : live ? 'writing' : 'thinking', ''); }
-    if (planNow?.length && (working() || planNow.some(t => t.Status !== 'completed'))) add('plan', '☐', '', 'Plan', `${planNow.filter(t => t.Status === 'completed').length}/${planNow.length} ${planNow.find(t => t.Status === 'in_progress')?.Label || ''}`, 'plan');
-    const [on, bad] = agentsNow(), sh = shellsNow();
-    if (on || bad) add('agents', '⇉', 'text-queue', 'Agents', [on && `${on} running`, bad && `${bad} failed`].filter(Boolean).join(', '), hash('agents'));
-    if (sh) add('shells', '$', '', 'Background', `${sh} running`, hash('shells'));
-    if (changed?.files) add('changes', '✎', '', 'Changed', `${plural(changed.files, 'file')} <span class=add-n>+${changed.a}</span> <span class=del-n>−${changed.d}</span>`, hash('changes'));
-    if (away.length) add('away', '●', 'text-yellow', 'Elsewhere', away.length === 1 ? `${away[0].name || away[0].id} needs you` : `${away.length} others need you`, away.length === 1 ? linkOf(away[0]) : '#/');
+    const items = [], add = (k, mark, cls, what, href) => items.push({k, mark, cls, what, href}), chat = tab === 'c', wide = wideTabs();
+    const away = allRows().filter(r => r.group === 'blocked' && r.key !== m.name + '/' + id), on = agentsNow(), sh = shellsNow();
+    // the list beside it says who else needs you
+    if (away.length && !document.body.classList.contains('with-side')) add('away', '●', 'text-yellow', away.length === 1 ? `${away[0].name || away[0].id} needs you` : `${away.length} others need you`, away.length === 1 ? linkOf(away[0]) : '#/');
+    if (working()) { const c = conv.running(); if (!chat || (!c && !live)) add('work', '✻', 'text-orange busy', c ? callWhat(c._call) || c._call.Name : live ? 'writing' : 'thinking', ''); }
+    if (planNow?.length && (working() || planNow.some(t => t.Status !== 'completed'))) add('plan', '☐', '', `${planNow.filter(t => t.Status === 'completed').length}/${planNow.length} ${planNow.find(t => t.Status === 'in_progress')?.Label || ''}`, 'plan');
+    if (on && !wide) add('agents', '⇉', '', plural(on, 'agent'), hash('agents'));
+    if (sh && !wide) add('shells', '$', '', `${sh} in the background`, hash('shells'));
     $('#now').classList.toggle('hidden', !items.length);
-    document.body.classList.toggle('with-now', items.length > 0);
-    keyed($('#now'), items, x => x.k, () => el('<a><span class=m></span><b></b><span class=w></span></a>'), (e, x) => {
+    keyed($('#now'), items, x => x.k, () => el('<a><span class=m></span><span class=w></span></a>'), (e, x) => {
       if (x.href) e.setAttribute('href', x.href === 'plan' ? hash('c') : x.href); else e.removeAttribute('href');
-      $('.m', e).className = 'm ' + x.cls; set(e, '.m', x.mark); set(e, 'b', x.name);
-      set(e, '.w', x.k === 'changes' ? x.what : esc(x.what), true);
+      $('.m', e).className = 'm ' + x.cls; set(e, '.m', x.mark); set(e, '.w', x.what);
     });
-    const count = (t, n) => set($(`[data-t=${t}]`, $('#tabs')), 'small', n ? ' ' + n : '');
-    count('changes', changed?.files); count('agents', on); count('shells', sh); count('more', on + sh);
+    const count = (t, n) => set($(`[data-t=${t}]`, nav), 'small', n ? ' ' + n : '');
+    count('changes', changed?.files); count('agents', on); count('shells', sh);
+    diffs.classList.toggle('hidden', !changed?.files);
+    if (changed?.files) set(diffs, '', counts(changed.a, changed.d) || plural(changed.files, 'file'), true);
   };
   $('#now').onclick = e => { if (e.target.closest('[data-key=plan]') && plan?.isConnected && tab === 'c') { e.preventDefault(); stick = false; plan.scrollIntoView({block: 'center'}); } };
   const nowSoon = () => { if (!nowTimer) nowTimer = setTimeout(() => { nowTimer = 0; if (sc.live) drawNow(); }, 150); };
@@ -618,7 +712,8 @@ function sessionScreen(m, id, init) {
     } catch { changed = null; }
     if (sc.live) drawNow();
   }, 2000); };
-  sc.on(() => { clearTimeout(nowTimer); clearTimeout(changedTimer); document.body.classList.remove('with-now'); });
+  sc.on(() => { clearTimeout(nowTimer); clearTimeout(changedTimer); });
+  hear(sc, phoneQ, 'change', () => { acts(); head(); drawNow(); });
 
   // ── changes: git's diff of its folder against HEAD ──
   const git = async args => {
@@ -630,6 +725,7 @@ function sessionScreen(m, id, init) {
   const drawChanges = async () => {
     const gen = ++changesGen, ours = () => sc.live && tab === 'changes' && gen === changesGen;
     if (!pane.childElementCount) pane.innerHTML = '<div class="skeleton h-40"></div>';
+    if (!info.cwd) return; // drawn once it's known where it works
     try {
       const [df, u] = await Promise.all([git(['diff', 'HEAD', '--no-color', '--no-ext-diff']), git(['ls-files', '--others', '--exclude-standard'])]);
       if (!ours()) return;
@@ -676,7 +772,7 @@ function sessionScreen(m, id, init) {
     }
     return l.sort((a, b) => b.on - a.on || b.when - a.when);
   };
-  const agentWords = {working: '<span class=text-orange>✻ working</span>', starting: '<span class=text-orange>✻ starting</span>', failed: '<span class=text-red>✗ failed</span>', blocked: '<span class=text-yellow>● needs you</span>', done: '✓ done', stopped: '· stopped'};
+  const agentWords = {working: '✻ working', starting: '✻ starting', failed: '<span class=text-red>✗ failed</span>', blocked: '<span class=text-yellow>● needs you</span>', done: '✓ done', stopped: '· stopped'};
   const drawAgents = () => {
     agentsChanged = false;
     const l = agentRows(), over = l.filter(r => !r.on), items = l.filter(r => r.on).map(r => ({k: r.id, r}));
@@ -695,7 +791,7 @@ function sessionScreen(m, id, init) {
     if (s.hosted) return go(`#/s/${enc(m.name)}/${enc(s.hosted)}`);
     const d = sheet(s.description || s.id, '<div class=sublog><div class="skeleton h-40"></div></div>', 'subagent'), b = $('.sublog', d);
     try {
-      const v = await askJson(m, `${at}/subagents/${enc(s.id)}/events?limit=400`);
+      const v = await askJson(m, `${at}/subagents/${enc(s.id)}/events?limit=400&slim=1`);
       if (!d.isConnected) return;
       b.replaceChildren();
       const c = conversation(b);
@@ -715,7 +811,7 @@ function sessionScreen(m, id, init) {
     keyed(pane, items, x => x.k, x => el(`<div class=row><div class=row-top><b></b>${x.t ? `<button class="key key-plain key-bad" data-stop="${esc(x.t.ID)}">stop</button>` : '<button class="key key-plain" data-out>output</button>'}</div><div class=row-sub><span class=why></span></div></div>`), (e, x) => {
       e._c = x.c;
       set(e, 'b', x.t ? x.t.Label || x.t.ID : callWhat(x.c._call));
-      set(e, '.why', x.t ? `<span class=text-orange>✻ running</span> ${esc(x.t.status || '')}` : x.c._bad ? '<span class=text-red>✗ failed</span>' : '✓ started', true);
+      set(e, '.why', x.t ? `✻ running ${esc(x.t.status || '')}` : x.c._bad ? '<span class=text-red>✗ failed</span>' : '✓ started', true);
     });
   };
   const drawOverview = async () => {
@@ -731,8 +827,8 @@ function sessionScreen(m, id, init) {
       ${v.tools?.length ? `<h3 class=pane-title>tools</h3><table class=ttable>${v.tools.map(t => `<tr><td>${esc(t.name)}</td><td>${t.calls || 0}</td><td class=text-red>${t.failed ? `✗ ${t.failed}` : ''}</td></tr>`).join('')}</table>` : ''}`;
   };
   const drawMore = () => {
-    const [on, bad] = agentsNow(), sh = shellsNow();
-    pane.innerHTML = [['agents', '⇉ Agents', [on && `${on} running`, bad && `${bad} failed`].filter(Boolean).join(', ') || 'what it handed to others'], ['shells', '$ Shells', sh ? `${sh} running` : 'what runs in the background'], ['overview', '◫ Overview', 'time, cost and context']].map(([t, w, n]) => `<a class="row menu-row" href="${hash(t)}"><b>${w}</b><small>${n}</small></a>`).join('') + '<button class="row menu-row" data-det><b>⋯ Settings</b><small>model, effort, permissions, away</small></button>';
+    const on = agentsNow(), sh = shellsNow();
+    pane.innerHTML = [['changes', 'Changes', changed?.files ? `${plural(changed.files, 'file')} not committed` : 'what it did to the files'], ['agents', 'Agents', on ? `${on} running` : 'what it handed to others'], ['shells', 'Shells', sh ? `${sh} running` : 'what runs in the background'], ['overview', 'Overview', 'time, cost and context']].map(([t, w, n]) => `<a class="row menu-row" href="${hash(t)}"><b>${w}</b><small>${n}</small></a>`).join('') + '<button class="row menu-row" data-det><b>Settings</b><small>model, effort, permissions, away</small></button>';
   };
   pane.onclick = e => {
     if (e.target.closest('[data-over]')) { oldOpen = !oldOpen; return drawAgents(); }
@@ -749,8 +845,7 @@ function sessionScreen(m, id, init) {
     if (t === tab) return;
     if (tab) places[tab] = scrollY;
     clearInterval(tabTimer); tab = t;
-    const inMore = !wideTabs() && ['agents', 'shells', 'overview'].includes(t);
-    $$('.tab', $('#tabs')).forEach(b => { const on = b.dataset.t === (inMore ? 'more' : t); b.classList.toggle('tab-on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
+    $$('.tab', nav).forEach(b => { const on = b.dataset.t === t; b.classList.toggle('tab-on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
     const c = t === 'c';
     for (const s of ['#log', '#outbox', '#composer']) $(s).classList.toggle('hidden', !c);
     $('#wait').classList.toggle('hidden', !c || !replaying);
@@ -766,11 +861,11 @@ function sessionScreen(m, id, init) {
     if (t === 'overview') drawOverview();
     if (t === 'more') drawMore();
     if (c && stick) down(); else scrollTo(0, places[t] || 0);
-    lastY = scrollY; paint();
+    lastY = scrollY; paint(); acts(); head(); drawNow();
     if (c) toBox();
   };
   sc.on(() => clearInterval(tabTimer));
-  $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b?.dataset.t === tab) { e.preventDefault(); if (tab === 'c') { stick = true; down(); } } };
+  nav.onclick = e => { const b = e.target.closest('[data-t]'); if (b?.dataset.t === tab) { e.preventDefault(); if (tab === 'c') { stick = true; down(); } } };
 
   // ── details: how it is, and what can be changed about it ──
   let open = null, was = '';
@@ -817,7 +912,7 @@ function sessionScreen(m, id, init) {
   const stream = () => {
     es?.close(); clearTimeout(timer); es = null;
     if (document.hidden) return;
-    const source = es = new EventSource(`${baseOf(m)}/api${at}/events?resume=1&tail=1${last ? `&after=${enc(last)}` : ''}`);
+    const source = es = new EventSource(`${baseOf(m)}/api${at}/events?resume=1&tail=1&slim=1&zip=1${last ? `&after=${enc(last)}` : ''}`);
     source.onmessage = x => {
       if (!sc.live || source !== es) return;
       heard = Date.now(); tries = 0;
@@ -826,7 +921,7 @@ function sessionScreen(m, id, init) {
       if (e.t === 'restart') { last = ''; return stream(); }
       if (e.t === 'reset') {
         generation++; busy = false; pending.clear(); conv.clear(); tasks.clear(); asks.forEach(a => { a._old = a._id === undefined; });
-        live = plan = planNow = null; evts = []; lo = 0; cursor = null; more = false; seenIds.clear(); $('#earlier').textContent = 'show earlier';
+        live = plan = planNow = null; evts = []; lo = 0; cursor = null; more = false; seenIds.clear(); told = new Map(); $('#earlier').textContent = 'show earlier';
         replaying = !!e.e?.replay; log.hidden = replaying; stick = true;
         if (!replaying) shown();
         return;
@@ -841,7 +936,7 @@ function sessionScreen(m, id, init) {
         return;
       }
       apply(e, evts.length);
-      if (drawn.has(e.t)) { evts.push(e); trim(); }
+      if (drawn.has(e.t) && !e.twice) { evts.push(e); trim(); }
     };
     source.onerror = async () => {
       if (source !== es || !sc.live || source.readyState !== 2) return;
@@ -863,7 +958,23 @@ function sessionScreen(m, id, init) {
 
   curTab = {m, id, set: setTab, get live() { return sc.live; }};
   sc.on(() => { if (curTab?.id === id && curTab.m === m) curTab = null; });
-  head(); grow(); setTab(init); drawNow(); stream();
+  // one you had open is shown as it was, and carries on from there
+  const key = m.name + '/' + id, was_ = open_.get(key);
+  if (was_) {
+    ({evts, lo, cursor, more, told, planNow, last} = was_);
+    was_.seen.forEach(x => seenIds.add(x)); was_.tasks.forEach((v, k) => tasks.set(k, v));
+    info = {...was_.info, ...info};
+    log.append(older(lo, evts.length));
+    shown();
+    was_.asked.forEach(([t, v]) => ask(t, v));
+  }
+  sc.on(() => {
+    open_.delete(key);
+    if (replaying || !last) return;
+    open_.set(key, {evts, lo: Math.max(lo, evts.length - 150), cursor, more, told, planNow, last, info, seen: seenIds, tasks, asked: [...asks.values()].filter(a => a._told).map(a => a._told)});
+    if (open_.size > 8) open_.delete(open_.keys().next().value);
+  });
+  grow(); setTab(init); stream();
   toBox();
 }
 const wideTabs = () => !phoneQ.matches;

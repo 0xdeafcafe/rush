@@ -49,8 +49,15 @@ pub(crate) fn app_line() -> Vec<u8> {
 /// index.html, saying which app it's of.
 fn index() -> Vec<u8> {
     let s = String::from_utf8_lossy(FILES[0].1);
-    s.replacen("data-app=dev", &format!("data-app={}", app_id()), 1)
-        .into_bytes()
+    let id = app_id();
+    let mut s = s.replacen("data-app=dev", &format!("data-app={id}"), 1);
+    // Each named for this build, a browser can keep them.
+    for (name, _) in FILES {
+        if name.ends_with(".js") || name.ends_with(".css") {
+            s = s.replace(&format!("=/{name}>"), &format!("=/{name}?v={id}>"));
+        }
+    }
+    s.into_bytes()
 }
 
 /// A file's type, as Go's mime package names it.
@@ -92,6 +99,9 @@ pub fn serve(r: &Request) -> Response {
             let mut x = Response::new(200, b);
             x.set("Content-Type", content_type(n));
             x.set("Accept-Ranges", "bytes");
+            if r.query_get("v").as_deref() == Some(app_id()) {
+                x.set("Cache-Control", "private, max-age=31536000, immutable");
+            }
             x
         }
         None => {

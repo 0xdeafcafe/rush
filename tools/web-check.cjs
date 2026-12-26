@@ -79,8 +79,8 @@ const checks = {
     await page.waitForFunction(() => document.querySelectorAll('#list .row').length > 5);
     // both machines in one list; a run that waits on you is with what needs you
     assert.deepEqual(await names(page), ['Check imports', 'Nightly build', 'Index the library', 'Trace callers', 'Server tidy', 'Review layout']);
-    assert.match(await page.innerText('#sub'), /2 need you/);
-    assert.match(await page.innerText('#list .row >> nth=0'), /in Index the library/);
+    assert.match(await page.innerText('#sidesub'), /2 need you/);
+    assert.match(await page.innerText('#list .row >> nth=0'), /for Index the library/);
     await x.shot('home-wide');
     assert.equal(await page.evaluate(async () => { const o = new MutationObserver(() => {}); o.observe(document.querySelector('#list'), {subtree: true, attributes: true, childList: true}); rowsOf(false).emit({}); await frames(); return o.takeRecords().length; }), 0);
     // a finished run goes, and nothing else changes
@@ -91,16 +91,96 @@ const checks = {
     // narrowed to a machine, the count is what's shown
     await page.click('[data-mach=lab]');
     assert.deepEqual(await names(page), ['Nightly build', 'Server tidy']);
-    assert.match(await page.innerText('#sub'), /1 needs you/);
+    assert.match(await page.innerText('#sidesub'), /1 needs you/);
     await page.click('[data-mach=""]');
     await page.keyboard.press('/');
     await page.keyboard.type('imports');
     assert.deepEqual(await names(page), ['Check imports']);
+    // beside the list, what starts another: in the project last worked in
+    assert.equal(await page.inputValue('#cwd'), '~/src/reader');
     await page.keyboard.press('Escape');
     // a machine that goes quiet says so and keeps its rows
     await page.evaluate(async () => { const s = rowsOf(true); window.holdLab = true; s.onerror(); await frames(); });
     assert.match(await page.innerText('#trouble'), /lab/);
     assert((await names(page)).includes('Nightly build'));
+    return x;
+  },
+  // many that are over are by project, a worktree's its repository's; an
+  // idle run isn't listed under what's at work
+  async projects(b) {
+    const x = await open(b, PHONE), {page} = x;
+    await page.waitForSelector('#list .row');
+    const past = [...Array.from({length: 9}, (_, i) => row('p' + i, {name: 'Page ' + i, alive: false, updatedAt: ago(9000 + i), cwd: '/Users/x/src/reader/.claude/worktrees/ab12cd' + i})), ...Array.from({length: 6}, (_, i) => row('w' + i, {name: 'Wire ' + i, alive: false, updatedAt: ago(9100 + i), cwd: '/Users/x/src/wires'}))];
+    await page.evaluate(async l => { rowsOf(false).emit({changed: l}); await frames(); }, [...past, row('done', {name: 'Resting helper', parent: 'first', updatedAt: ago(0)})]);
+    assert(!(await names(page)).includes('Resting helper'));
+    assert.match(await page.innerText('#list .row:has(b:text-is("Index the library")) .why'), /^reader/);
+    await page.tap('[data-group=past]');
+    assert.deepEqual(await page.locator('.rule-in').allInnerTexts().then(l => l.map(t => t.replace(/\s+/g, ' '))), ['reader 10', 'wires 6']);
+    assert(!(await names(page)).includes('Wire 0'));
+    await page.tap('.rule-in:has-text("wires")');
+    assert.deepEqual((await names(page)).filter(n => /Wire|Page/.test(n)), ['Wire 0', 'Wire 1', 'Wire 2', 'Wire 3', 'Wire 4', 'Wire 5']);
+    await x.fits();
+    return x;
+  },
+  // what an agent is told is drawn as whoever's it is, once
+  async said(b) {
+    const x = await open(b, PHONE, FIRST), {page} = x;
+    const mine = (Text, ID) => ({t: 'message', e: {ID, Role: 'user', Parts: [{Kind: 0, Text}]}});
+    const task = {ID: 'x1', Direction: 'received', Phase: 'message', Text: 'Port the **menus**', Sender: {SessionID: 'lead', Name: 'The lead'}};
+    await x.start({t: 'sent', e: {Text: 'go'}}, mine('go', 'u1'), {t: 'sent', e: {Text: 'go'}}, mine('go', 'u2'),
+      mine('2 messages, queued while you worked. Each is its own message; take them in order.\n\n[Message 1 of 2]\nfix it\n\n[Message 2 of 2]\nClaude Code (agent 48dd3f28) finished:\n\nAll **done**', 'u3'),
+      says('Right. [The notes](/Users/me/a_b/notes.md) and [docs](https://example.com/x)'), mine('Codex (agent child) finished:\n\nImports are fine', 'u4'), says('Good.'),
+      mine('Port the **menus**', 'u5'), {t: 'exchange', e: task}, {t: 'sent', e: {Text: task.Text, Exchange: task}}, says('On it.'),
+      mine('This session is being continued from a previous conversation that ran out of context.\n' + 'word '.repeat(4000), 'u6'),
+      mine(Array.from({length: 40}, (_, i) => 'line ' + i).join('\n'), 'u7'));
+    assert.deepEqual(await page.locator('#log .you .t').allInnerTexts().then(l => l.map(t => t.split('\n')[0])), ['go', 'go', 'fix it', 'line 0']);
+    assert.deepEqual(await page.locator('#log .exch .what').allInnerTexts(), ['Claude Code result All done', 'Check imports result Imports are fine', 'The lead message Port the menus']);
+    assert.deepEqual(await page.locator('#log span.path').evaluateAll(l => l.map(e => [e.textContent, e.title])), [['The notes', '/Users/me/a_b/notes.md']], 'a file link is its words');
+    assert.equal(await page.locator('#log .note').count(), 1);
+    const long = page.locator('#log .you').last();
+    assert((await long.boundingBox()).height < 260, 'a long one is cut');
+    await long.locator('button').tap();
+    assert((await long.boundingBox()).height > 600);
+    await page.tap('#log .exch >> nth=0'); await page.waitForSelector('#log .exch .step-body p'); assert.equal(await page.innerHTML('#log .exch .step-body >> nth=0'), '<p>All <b>done</b></p>');
+    await x.shot('said-phone'); await x.fits();
+    return x;
+  },
+  // one you had open is there at once, and asks only for what's new
+  async back(b) {
+    const x = await open(b, PHONE, FIRST), {page} = x;
+    await x.start();
+    await page.evaluate(async es => { const s = streams.findLast(s => !s.closed && s.url.includes('/events')); es.forEach((e, i) => s.emit(e, 'at' + i)); await frames(); }, [says('Here before.'), says('And this.')]);
+    await page.tap('#back'); await page.waitForSelector('#list .row');
+    await page.tap('#list .row:has(b:text-is("Index the library"))'); await page.waitForSelector('#log .say');
+    assert.deepEqual(await page.locator('#log .say').allInnerTexts(), ['Here before.', 'And this.']);
+    assert.match(await page.evaluate(() => streams.at(-1).url), /after=at1/);
+    await x.talk({t: 'resume'}, says('New since.'), {t: 'ready'});
+    assert.deepEqual(await page.locator('#log .say').allInnerTexts(), ['Here before.', 'And this.', 'New since.']);
+    return x;
+  },
+  // opened at its changes, before anything is known of it
+  async changes(b) {
+    const x = await open(b, PHONE, '#/s/desk/unlisted/changes', {'/git': (r, send, req) => req.postDataJSON().cwd ? send({out: ''}) : send({error: "that git command isn't available remotely"}, 400)}), {page} = x;
+    await page.waitForSelector('#tabpane .skeleton');
+    assert.equal(x.posts.length, 0);
+    await x.start();
+    await page.waitForFunction(() => /nothing changed/.test(document.querySelector('#tabpane').textContent));
+    return x;
+  },
+  // one button: it stops what's at work, till there's something to send
+  async stops(b) {
+    const x = await open(b, PHONE, FIRST), {page} = x;
+    await x.start(says('Working on it.'));
+    const is = () => page.getAttribute('#send', 'aria-label');
+    assert.equal(await is(), 'Stop');
+    await page.tap('#txt'); await page.keyboard.type('more'); assert.equal(await is(), 'Send');
+    assert(await page.isVisible('#steer'));
+    await page.tap('#send'); assert.equal(await is(), 'Stop');
+    await page.tap('#send');
+    assert.equal(x.posts.filter(p => p.op === 'interrupt').length, 0, 'a second tap meant for send stops nothing');
+    await page.waitForTimeout(800); await page.tap('#send');
+    await page.waitForFunction(() => true); assert.equal(x.posts.filter(p => p.op === 'interrupt').length, 1);
+    await x.talk(info({state: 'idle'})); assert.equal(await is(), 'Send'); assert(await page.isDisabled('#send'));
     return x;
   },
   // serve moved onto a newer rush: the page loads the new app, but never
@@ -210,33 +290,34 @@ const checks = {
     assert.equal(await page.innerText('#log > [data-kind=edit] .more'), '+2 −1');
     await page.locator('#log > [data-err] > summary').click();
     assert.match(await page.innerText('#log > [data-err] .out'), /the end$/);
-    assert.deepEqual(await page.locator('.tab:visible').allInnerTexts().then(l => l.map(t => t.trim().split(/\s/)[0])), ['Chat', 'Changes', 'More']);
+    assert.equal(await page.locator('.tab:visible').count(), 0, 'a phone has its room for the chat');
     assert.notEqual(await x.focused(), 'txt', 'no keyboard till you tap');
-    await page.waitForFunction(() => /2 files/.test(document.querySelector('#now').textContent));
+    await page.waitForFunction(() => /\+3 −1/.test(document.querySelector('#diffs').textContent));
     assert.match(await page.innerText('#now'), /1\/2 Update reader/);
     await x.fits(); await x.shot('chat-phone');
-    for (const t of ['#dock .key:visible', '.tab:visible']) for (const k of await page.locator(t).all()) assert((await k.boundingBox()).height >= 43.5, 'big enough to tap');
+    for (const t of ['#dock .key:visible', '#actions .key:visible']) for (const k of await page.locator(t).all()) assert((await k.boundingBox()).height >= 43.5, 'big enough to tap');
     // the phone's own return key
     await page.tap('#txt'); await page.keyboard.type('go on'); await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelector('#txt').value === '');
     assert.equal(x.posts.filter(p => p.op === 'send').at(-1).text, 'go on');
     await page.keyboard.type('a'); await page.tap('#nl'); await page.keyboard.type('b');
     assert.equal(await page.inputValue('#txt'), 'a\nb');
-    await page.tap('[data-t=changes]'); await page.waitForSelector('#tabpane .dl.add');
+    await page.tap('#diffs'); await page.waitForSelector('#tabpane .dl.add');
     assert.match(await page.innerText('#tabpane'), /page\.rs[\s\S]*\+3 −1[\s\S]*notes\.md/);
     await x.shot('changes-phone'); await x.fits();
-    await page.tap('[data-t=more]'); await page.waitForSelector('#tabpane .menu-row'); await x.shot('more-phone');
-    await page.tap('#tabpane .menu-row >> nth=0'); await page.waitForSelector('[data-over]');
+    await page.tap('#back'); await page.tap('#info'); await page.waitForSelector('#tabpane .menu-row'); await x.shot('more-phone');
+    await page.tap('#tabpane .menu-row >> nth=1'); await page.waitForSelector('[data-over]');
     assert.deepEqual(await names(page, '#tabpane .row b'), ['Trace callers'], 'the finished are folded');
+    await page.tap('#back'); await page.waitForSelector('#tabpane .menu-row'); await page.tap('#back'); await page.waitForSelector('#composer:visible');
     return x;
   },
   async asks(b) {
     const x = await open(b, PHONE, FIRST), {page} = x;
     const blocked = info({state: 'blocked', needs: 'approval'});
     await x.talk({t: 'reset', e: {replay: true}}, says('I can push it now.'), {t: 'approval', e: {ID: 'ap', Call: {ID: 'c1', Kind: 1, Name: 'Bash', Input: {Command: 'git push origin main'}}}}, {t: 'ready'}, blocked);
-    await page.tap('[data-t=changes]');
-    assert(await page.isVisible('.ask'), 'on every tab');
-    await page.tap('[data-t=c]'); await x.shot('approval-phone');
+    await page.tap('#info');
+    assert(await page.isVisible('.ask'), 'on every page');
+    await page.tap('#back'); await x.shot('approval-phone');
     await page.tap('[data-k=al]'); await page.waitForSelector('#cancel');
     assert.equal(await x.focused(), 'cancel');
     await page.tap('#cancel');
@@ -274,7 +355,7 @@ const checks = {
     // what it was reading shrank: it may be at the end already
     if (await page.isVisible('#jump')) await page.click('#jump'); await page.evaluate(() => frames()); assert(await end() < 2);
     await x.talk({t: 'message', e: {ID: 'fin', Role: 'assistant', Parts: [{Kind: 0, Text: 'whole again.'}]}}, call('w', 1, {Command: 'cargo test --all'}), {t: 'task_started', e: {ID: 't1', Kind: 1, Label: 'helper'}});
-    await page.waitForFunction(() => /1 running/.test(document.querySelector('#now').textContent));
+    await page.waitForFunction(() => /Agents 1/.test(document.querySelector('#tabs').textContent));
     await x.shot('chat-wide'); await x.fits();
     return x;
   },
@@ -323,7 +404,7 @@ const checks = {
       return [...document.querySelectorAll('body *')].filter(e => e.offsetParent && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())).map(e => { const a = lum(rgb(getComputedStyle(e).color).slice(0, 3)), b = lum(on(e)); return [e.className || e.tagName, e.textContent.slice(0, 20), +((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toFixed(2)]; }).filter(x => x[2] < 4.5);
     });
     assert.deepEqual(low, []);
-    await page.tap('#info'); await page.waitForSelector('[data-set=mode]'); await page.waitForTimeout(350); await x.shot('settings-light');
+    await page.tap('#info'); await page.tap('[data-det]'); await page.waitForSelector('[data-set=mode]'); await page.waitForTimeout(350); await x.shot('settings-light');
     return x;
   },
   async signin(b) {

@@ -791,8 +791,24 @@ fn the_web_app_follows_its_switch() {
     let r = call(&s, "GET", "/", "", &[]);
     assert_eq!(r.get("Content-Type"), "text/html; charset=utf-8");
     assert_eq!(r.get("Cache-Control"), "no-cache");
-    assert!(String::from_utf8_lossy(r.bytes()).contains("<html"));
+    let page = String::from_utf8_lossy(r.bytes()).into_owned();
+    assert!(page.contains("<html"));
     assert_eq!(call(&s, "GET", "/nope.js", "", &[]).status, 404);
+    // What the page loads is named for this build, to be kept; asked for by
+    // another name, or another build's, it's asked for again next time.
+    let id = crate::web::app_id();
+    for f in ["app.css", "core.js", "lists.js", "session.js", "app.js"] {
+        assert!(page.contains(&format!("=/{f}?v={id}>")), "{f}");
+        for (path, kept) in [
+            (format!("/{f}?v={id}"), true),
+            (format!("/{f}?v=old"), false),
+            (format!("/{f}"), false),
+        ] {
+            let r = call(&s, "GET", &path, "", &[]);
+            assert_eq!(r.status, 200, "{path}");
+            assert_eq!(r.get("Cache-Control").contains("immutable"), kept, "{path}");
+        }
+    }
 }
 
 /// Each sign-in is a device of its own; revoking one locks only it out. A
@@ -1481,6 +1497,12 @@ fn history_pages_back_before_a_cursor() {
     };
     let pro = rush_host::dir("e5e5e5e5").join("pro");
     let mut body = std::fs::read_to_string(pro.join("s1.log")).unwrap();
+    // A stream's cut says how many of the newest are out: the page is what
+    // came before those, and its cursor a place in the file.
+    let after = page_json(get("?limit=30&cursor=12"));
+    let newest = texts(&page_json(get("?limit=42")));
+    assert_eq!(texts(&after), newest[..30]);
+    assert!(after["cursor"].as_str().unwrap().contains('-'));
     let before = page_json(get(&format!("?limit=30&cursor={first}")));
     body.push_str("line 090\nline 091\n");
     std::fs::write(pro.join("s1.log"), &body).unwrap();

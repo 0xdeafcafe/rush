@@ -27,6 +27,7 @@ pub mod push;
 pub mod rows;
 pub mod server;
 pub mod service;
+mod slim;
 pub mod sshd;
 pub mod sshkey;
 pub mod sshwire;

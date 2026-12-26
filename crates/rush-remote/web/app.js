@@ -12,18 +12,23 @@ function route() {
     // another tab of the one that's open: its stream runs on
     if (curTab?.live && curTab.m.name === name && curTab.id === id) return curTab.set(tab);
     sessionScreen(at, id, tab);
-    return sideFor(at, id);
+    return sideShow(name + '/' + id);
   }
-  sideOff();
+  sideShow();
   scrollTo(0, 0);
   if ((m = h.match(/^#\/new(?:\/([^/]+))?$/))) return newScreen(m[1] && part(m[1]));
   if (h === '#/devices') return devicesScreen();
   if (h === '#/feed' || h === '#/fleet') return feedScreen();
-  homeScreen();
+  // the list is at the side of a wide screen: what's beside it starts one
+  wideQ.matches ? newScreen() : homeScreen();
 }
 addEventListener('hashchange', route);
-$('#back').onclick = () => go(curTab?.live && !wideTabs() && ['agents', 'shells', 'overview'].includes(location.hash.split('/')[4]) ? location.hash.replace(/\/\w+$/, '/more') : '#/');
-wideQ.addEventListener('change', () => { if (curTab?.live) sideFor(curTab.m, curTab.id); });
+// up one: from a phone's page of a session to its chat, by way of More
+$('#back').onclick = () => {
+  const [, , mach, id, tab] = location.hash.split('/');
+  go(!curTab?.live || wideTabs() || !tab ? '#/' : `#/s/${mach}/${id}${['agents', 'shells', 'overview'].includes(tab) ? '/more' : ''}`);
+};
+wideQ.addEventListener('change', () => { if (curTab?.live) sideShow(curTab.m.name + '/' + curTab.id); else route(); });
 
 function goneScreen(name) {
   sideOff(); newScope(); bar({title: esc(name), back: true});
@@ -36,7 +41,7 @@ function offline() {
 }
 function signIn() {
   if ($('#signin')) return;
-  listenNone(); sideOff(); newScope(); machines = []; me = ''; offers.clear(); bar({});
+  listenNone(); kept.forget('rows.'); open_.clear(); sideOff(); newScope(); machines = []; me = ''; offers.clear(); bar({});
   $('#main').innerHTML = `<div class="px-3 pt-10 pb-10 max-w-md mx-auto space-y-5">
     <section class=card><h2>pair this device</h2><p class=text-sub>In rush on your computer: <b>Settings › Remote › Pair a device</b>, then scan its code with this phone's camera.</p></section>
     <form id=signin class="card space-y-2"><h2>or sign in with a token</h2>

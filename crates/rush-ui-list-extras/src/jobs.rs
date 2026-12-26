@@ -370,9 +370,13 @@ pub fn job_icon(kind: &str) -> (&'static str, Color) {
 }
 
 /// A task by its description, else its command; a subagent's type first
-/// (jobLabel).
+/// (jobLabel). The call's own description comes before the name the
+/// harness gave the task, which can be the whole command.
 pub fn job_label(s: &Session, j: &Job) -> String {
-    let mut l = j.label.clone();
+    let mut l = s.job_description(j).to_owned();
+    if l.is_empty() {
+        l = j.label.clone();
+    }
     if l.is_empty() {
         l = s.job_command(j);
     }

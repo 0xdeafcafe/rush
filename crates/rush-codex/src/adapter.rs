@@ -404,6 +404,10 @@ impl HistoryTailBeforeReader for Codex {
 }
 
 impl HistoryWindow for Codex {
+    fn window_path(&self, s: &Session) -> String {
+        history::rollout_path(s)
+            .map_or_else(|_| String::new(), |p| p.to_string_lossy().into_owned())
+    }
     fn history_window(
         &self,
         s: &Session,
