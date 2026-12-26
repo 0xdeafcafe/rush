@@ -5825,6 +5825,11 @@ under `<home>/logins` elsewhere. Every provider goes through it
   put API keys in again there. There is no import from the normal home on purpose: a
   sign-in copied to two stores is renewed by both, and the first renewal
   ends the other copy, which is what this keeps from happening.
+- `rush serve` runs unattended, and security(1) opens a
+  window and waits when the login keychain is locked or there is none
+  (a HOME without one, over SSH). So serve asks `Keys::opens_silently`
+  first, which asks the Security framework and never opens one, and keeps
+  its token in `remote-token` until the keychain opens without.
 - In a test (`rush_core::sandbox` active) `vault::keychain` is a map in
   the process, so tests exercise the keychain path without the real
   keychain.

@@ -17,6 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -120,6 +121,14 @@ impl Keys {
     /// files.
     pub fn service(&self) -> Option<&str> {
         self.service.as_deref()
+    }
+
+    /// Whether it can be read and written now without a window opening:
+    /// files always, the keychain while there is one and it's unlocked.
+    /// What runs unattended asks this first: security(1)
+    /// waits on a window for a keychain that's locked or missing.
+    pub fn opens_silently(&self) -> bool {
+        self.service.is_none() || keychain::unlocked()
     }
 
     fn file(&self, id: &str) -> PathBuf {
@@ -287,6 +296,58 @@ pub mod keychain {
     fn fake() -> Option<std::sync::MutexGuard<'static, Items>> {
         static FAKE: Mutex<Items> = Mutex::new(Items::new());
         rush_core::sandbox::active().then(|| FAKE.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Whether a test has the fake keychain locked.
+    static FAKE_LOCKED: AtomicBool = AtomicBool::new(false);
+
+    /// Locks or unlocks a test's keychain; the real one is never touched.
+    pub fn lock_fake(locked: bool) {
+        FAKE_LOCKED.store(locked, Ordering::Relaxed);
+    }
+
+    /// Whether there's a default keychain and it's unlocked. It opens no
+    /// window, unlike anything security(1) does with one that isn't.
+    pub fn unlocked() -> bool {
+        if rush_core::sandbox::active() {
+            return !FAKE_LOCKED.load(Ordering::Relaxed);
+        }
+        default_unlocked()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn default_unlocked() -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn default_unlocked() -> bool {
+        use std::ffi::c_void;
+
+        #[link(name = "Security", kind = "framework")]
+        unsafe extern "C" {
+            fn SecKeychainCopyDefault(keychain: *mut *const c_void) -> i32;
+            fn SecKeychainGetStatus(keychain: *const c_void, status: *mut u32) -> i32;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFRelease(r: *const c_void);
+        }
+        /// kSecUnlockStateStatus.
+        const UNLOCKED: u32 = 1;
+
+        let mut k = std::ptr::null();
+        let mut status = 0;
+        // SAFETY: both write only to the locals passed; a keychain copied
+        // is ours to release, once.
+        unsafe {
+            if SecKeychainCopyDefault(&mut k) != 0 || k.is_null() {
+                return false;
+            }
+            let got = SecKeychainGetStatus(k, &mut status);
+            CFRelease(k);
+            got == 0 && status & UNLOCKED != 0
+        }
     }
 
     /// The fake's item for service and account; an empty account is any.

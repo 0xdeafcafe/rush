@@ -1342,6 +1342,42 @@ fn this_machines_token_is_kept_in_the_keychain() {
     assert_eq!(crate::config::token().unwrap(), new);
 }
 
+/// A keychain that's locked or missing is never asked: security(1) opens a
+/// window for one and waits. The file has the token until it's unlocked.
+#[test]
+fn a_locked_keychain_leaves_the_token_in_the_file() {
+    let _h = home();
+    let _open = Unlock;
+    let file = crate::config::dir().join("remote-token");
+    let was = "fedcba9876543210fedcba9876543210";
+    crate::config::write_private(&file, was.as_bytes()).unwrap();
+    rush_state::vault::keychain::lock_fake(true);
+    assert_eq!(crate::config::token().unwrap(), was);
+    assert!(file.exists());
+    let new = crate::config::renew_token().unwrap();
+    assert!(new != was && new.len() >= 32);
+    assert!(file.exists(), "a new one is in the file too");
+    assert_eq!(crate::config::token().unwrap(), new);
+    rush_state::vault::keychain::lock_fake(false);
+    assert_eq!(crate::config::token().unwrap(), new);
+    if rush_state::vault().service().is_none() {
+        return;
+    }
+    assert!(!file.exists(), "unlocked, it's in the keychain");
+    // Locked again, another token would sign out every hub.
+    rush_state::vault::keychain::lock_fake(true);
+    assert!(crate::config::token().unwrap_err().contains("unlock it"));
+}
+
+/// Unlocks the test keychain when a test ends, however it does.
+struct Unlock;
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        rush_state::vault::keychain::lock_fake(false);
+    }
+}
+
 /// Waits for ok, at most 15s: what it waits on is a thread of its own.
 fn until(what: &str, ok: impl Fn() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(15);

@@ -186,7 +186,9 @@ impl Peer {
 /// Moves the sign-ins a remote.json from before still has written in it to
 /// the keychain. Those it won't take stay as they are.
 pub fn keep_tokens() {
-    if rush_state::vault().service().is_none()
+    let v = rush_state::vault();
+    if v.service().is_none()
+        || !v.opens_silently()
         || !load_raw().is_ok_and(|c| c.peers.iter().any(|p| !p.token.is_empty()))
     {
         return;
@@ -412,7 +414,9 @@ fn good(t: &str) -> bool {
 /// This machine's serve token, made on first use: in the keychain where
 /// there is one, else in a file only you can read (Go's, everywhere). One
 /// in the file from before moves to the keychain. `rush remote token new`
-/// changes it, once serve restarts.
+/// changes it, once serve restarts. serve asks for it before it listens,
+/// often unattended, so a keychain that would open a window
+/// is left alone: the token is in the file until one opens without.
 pub fn token() -> Result<String, String> {
     let _one = lock_config()?;
     let v = rush_state::vault();
@@ -427,10 +431,11 @@ pub fn token() -> Result<String, String> {
             None => new_token_in(&file),
         };
     }
+    let opens = v.opens_silently();
     if written.is_none() && kept.exists() {
-        return v
-            .get(OWN)
-            .ok()
+        return opens
+            .then(|| v.get(OWN).ok())
+            .flatten()
             .and_then(|b| String::from_utf8(b).ok())
             .filter(|t| good(t))
             .ok_or_else(|| {
@@ -438,7 +443,10 @@ pub fn token() -> Result<String, String> {
             });
     }
     let t = written.unwrap_or_else(|| hex(&rand_bytes(32)));
-    if v.put(OWN, t.as_bytes()).is_err() || v.get(OWN).ok().as_deref() != Some(t.as_bytes()) {
+    if !opens
+        || v.put(OWN, t.as_bytes()).is_err()
+        || v.get(OWN).ok().as_deref() != Some(t.as_bytes())
+    {
         // No keychain to use (a locked one, over SSH): as before it.
         if !file.exists() {
             write_private(&file, format!("{t}\n").as_bytes())?;
