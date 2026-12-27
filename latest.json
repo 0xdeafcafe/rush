@@ -1,13 +1,13 @@
 {
- "commit": "43c3d511bc26a91d29d349195172f704ce69d732",
+ "commit": "6c6231e36619361d78568f5d3a4a376e12f0bc5e",
  "ref": "main",
- "run": "52057193028",
- "at": "2026-12-27T04:55:41Z",
+ "run": "52105733745",
+ "at": "2026-12-27T12:22:29Z",
  "window_s": 60,
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
-   "value": 66578408
+   "value": 66578984
   },
   "follow a run: read on, each write, allocated": {
    "kind": "bytes",
@@ -75,19 +75,19 @@
   },
   "host: CPU to start, s": {
    "kind": "info",
-   "value": 0.101
+   "value": 0.033
   },
   "host: footprint": {
    "kind": "footprint",
-   "value": 3933504
+   "value": 3851584
   },
   "host: idle CPU": {
    "kind": "cpu",
-   "value": 0.0013
+   "value": 0.0008
   },
   "host: idle wake-ups": {
    "kind": "wakeups",
-   "value": 1.0
+   "value": 2.0
   },
   "host: threads": {
    "kind": "threads",
@@ -99,7 +99,7 @@
   },
   "list, past left out (the feed's): loader alone, retained": {
    "kind": "heap",
-   "value": 2558486
+   "value": 2558470
   },
   "list, past left out (the feed's): rows": {
    "kind": "info",
@@ -143,11 +143,11 @@
   },
   "menubar feed: CPU to start, s": {
    "kind": "info",
-   "value": 0.174
+   "value": 0.091
   },
   "menubar feed: footprint": {
    "kind": "footprint",
-   "value": 13714752
+   "value": 13780224
   },
   "menubar feed: idle CPU": {
    "kind": "cpu",
@@ -263,15 +263,15 @@
   },
   "plugind: CPU to start, s": {
    "kind": "info",
-   "value": 0.085
+   "value": 0.034
   },
   "plugind: footprint": {
    "kind": "footprint",
-   "value": 4932992
+   "value": 4916544
   },
   "plugind: idle CPU": {
    "kind": "cpu",
-   "value": 0.0116
+   "value": 0.0081
   },
   "plugind: idle wake-ups": {
    "kind": "wakeups",
@@ -527,23 +527,23 @@
   },
   "ui: CPU to start, s": {
    "kind": "info",
-   "value": 2.289
+   "value": 0.459
   },
   "ui: footprint": {
    "kind": "footprint",
-   "value": 29230592
+   "value": 33670656
   },
   "ui: idle CPU": {
    "kind": "cpu",
-   "value": 0.2857
+   "value": 1.0443
   },
   "ui: idle wake-ups": {
    "kind": "wakeups",
-   "value": 262.7
+   "value": 701.2
   },
   "ui: threads": {
    "kind": "threads",
-   "value": 8
+   "value": 9
   }
  },
  "errors": {
@@ -570,12 +570,13 @@
   },
   "ui": {
    "threads seen": [
-    8,
     9,
     10,
-    13
+    11,
+    12,
+    20
    ],
-   "ps cpu over the window": 0.28
+   "ps cpu over the window": 1.06
   }
  }
 }
