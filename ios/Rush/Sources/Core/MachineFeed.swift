@@ -109,8 +109,7 @@ actor MachineFeed {
             await replace(client.read(l))
             return true
         }
-        // Nothing new, and it's there: {} every 15 seconds. Its other words
-        // ("app") are for the web app.
+        // Nothing new, and it's there: {} every 15 seconds.
         let changed = client.read(o["changed"]), gone = o["gone"] as? [String] ?? []
         guard said, !changed.isEmpty || !gone.isEmpty else { return said }
         for s in changed { byID[s.id] = s }

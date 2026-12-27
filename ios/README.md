@@ -19,11 +19,18 @@ What it does:
 - **Sessions**, live from `/api/sessions/stream`: what needs you and what's
   working, then the rest folded by project, older ones a page at a time;
   every paired machine and what a hub reaches through its `/m/<name>` proxy.
+  With more than one machine each says which it's on, and the menu at the
+  top left shows one device or all, grouped by device then project, by
+  device, or by project; both are remembered.
 - **A session**: the conversation from `/events?resume=1&tail=1`
   (Server-Sent Events, resumed with `Last-Event-ID`), history paged back
   from `/events/before`; approvals, questions and decisions answered in
   place; a box that sends, queues, steers, attaches images and stops; and
   its agents, changes (git through `/api/git`) and overview.
+  Until serve says a replay is over it's shown as on its way, with the
+  machine's name and, after 5 seconds, that it's slow and a way to ask
+  again; a copy saved from last time stays up meanwhile. Silence never
+  counts as an empty conversation.
 - **Feed** (read, chirp, reply,
   resolve) and **Settings** (machines, devices with unpairing, alerts).
 - **Alerts**: serve pushes only Web Push, so the app asks iOS for

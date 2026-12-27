@@ -107,7 +107,11 @@ server in front of those hosts. This is the simpler plan that replaced
 - **Remote mode** (Settings › Remote in rush) keeps serve running from login
   on, as a LaunchAgent (`com.github.0xdeafcafe.rush.serve`, log `serve.log`
   in rush's folder), reached over Tailscale unless you chose another way.
-  SSH is a switch of its own. Off stops it and takes its tailnet mappings down. macOS
+  SSH is a switch of its own. Off stops it and takes its tailnet mappings down. It
+  asks launchd for an ordinary program's priority (`ProcessType` Interactive);
+  as a daemon it waited behind every build: with the machine at a load of 125
+  a conversation took 0.91 s to open, 6.74 s at worst, and takes 0.03 s, 0.05 s
+  at worst (n = 38). The rush you open moves an older LaunchAgent onto it, once. macOS
   only; elsewhere run `rush serve` as a service of your own.
 - **Serve moves onto a newer rush by itself** (`crates/rush/src/serve.rs`,
   Rust-only). Every 30 seconds it looks at its own binary; once another is

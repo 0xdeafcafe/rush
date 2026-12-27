@@ -1054,29 +1054,33 @@ impl Server {
                             return;
                         }
                     };
-                    if rows::up(&info) {
-                        if let Ok(c) = rush_host::Client::dial(&id) {
-                            let mut replay = Replay::begin(w, resume, &after, tail, slim);
-                            if !info.replay_from.is_zero() {
-                                history_events(
-                                    &reg,
-                                    &info,
-                                    info.replay_from,
-                                    full,
-                                    resume,
-                                    &mut |t, b| {
-                                        replay.event(w, t, &b);
-                                    },
-                                );
-                            }
-                            let ok = pump(&ctx, &c, w, &mut replay);
-                            after = replay.last;
-                            c.close();
-                            if !ok || ctx.done() {
-                                return;
-                            }
-                            shown = None;
+                    // One that's up and can't be dialled (starting, or wedged)
+                    // is told from its transcript until it can: Go's said
+                    // nothing at all, and the app waited on it.
+                    let host = rows::up(&info)
+                        .then(|| rush_host::Client::dial(&id).ok())
+                        .flatten();
+                    if let Some(c) = host {
+                        let mut replay = Replay::begin(w, resume, &after, tail, slim);
+                        if !info.replay_from.is_zero() {
+                            history_events(
+                                &reg,
+                                &info,
+                                info.replay_from,
+                                full,
+                                resume,
+                                &mut |t, b| {
+                                    replay.event(w, t, &b);
+                                },
+                            );
                         }
+                        let ok = pump(&ctx, &c, w, &mut replay);
+                        after = replay.last;
+                        c.close();
+                        if !ok || ctx.done() {
+                            return;
+                        }
+                        shown = None;
                     } else if shown.is_none_or(|s| s != info.updated_at) {
                         // Polls the info file each second while the host is down.
                         let mut replay = Replay::begin(w, resume, &after, tail, slim);

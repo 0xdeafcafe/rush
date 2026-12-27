@@ -19,6 +19,13 @@ final class AppModel {
             if filter != oldValue { rebuild(now: true) }
         }
     }
+    /// How the list is grouped, with more than one machine.
+    var grouping = Grouping(rawValue: UserDefaults.standard.string(forKey: "grouping") ?? "") ?? .both {
+        didSet {
+            UserDefaults.standard.set(grouping.rawValue, forKey: "grouping")
+            if grouping != oldValue { rebuild(now: true) }
+        }
+    }
     /// A pairing link opened from outside (the camera, a rush:// link).
     var pendingPair: Pairing.Link?
     /// A session to open, asked for from outside the list.
@@ -37,7 +44,7 @@ final class AppModel {
         accounts = AccountStore.load()
         for a in accounts { place(RushClient(account: a)) }
         // What was there last time, in the first frame.
-        board = Board.build(shown.map(\.sessions))
+        board = Board.build(shown.map(\.sessions), by: grouping)
         needsYou = board.needs.count
         paths.pathUpdateHandler = { [weak self] p in
             guard p.status == .satisfied else { return }
@@ -54,6 +61,10 @@ final class AppModel {
     var account: Account? { accounts.first { $0.id == current?.account } ?? accounts.first }
     var client: RushClient? { current.flatMap(client(for:)) }
     var machineName: String { current?.name ?? "" }
+
+    /// Whether what's on screen says which machine it's on: with one, there's
+    /// nothing to tell apart.
+    var several: Bool { machines.count > 1 }
 
     func client(for m: Machine) -> RushClient? {
         accounts.first { $0.id == m.account }.map { RushClient(account: $0, peer: m.peer) }
@@ -226,10 +237,10 @@ final class AppModel {
         if now { building?.cancel(); building = nil }
         guard building == nil else { again = true; return }
         again = false
-        let lists = shown.map(\.sessions), old = board
+        let lists = shown.map(\.sessions), by = grouping, old = board
         building = Task { [weak self] in
             let b = await Task.detached(priority: .userInitiated) { () -> Board? in
-                let b = Board.build(lists)
+                let b = Board.build(lists, by: by)
                 return b == old ? nil : b
             }.value
             guard !Task.isCancelled, let self else { return }

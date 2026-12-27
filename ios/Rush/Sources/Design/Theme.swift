@@ -118,8 +118,8 @@ struct Skeleton: View {
                 }
             }
         }
-        .foregroundStyle(Color(uiColor: .systemFill))
-        .opacity(late ? (dim ? 0.45 : 1) : 0)
+        .foregroundStyle(Color(uiColor: .systemGray4))
+        .opacity(late ? (dim ? 0.55 : 1) : 0)
         .padding(.horizontal, 20)
         .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -141,6 +141,61 @@ struct Skeleton: View {
 }
 
 /// One line saying something's wrong, and what to do about it.
+/// The machine something is on: its name, with a mark that says it's one.
+struct DeviceTag: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: Self.symbol(name)).imageScale(.small)
+            Text(name).lineLimit(1)
+        }
+        .foregroundStyle(.primary.opacity(0.8))
+        .fontWeight(.medium)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("On \(name)")
+    }
+
+    /// A laptop when its name says it's one: nothing else tells.
+    static func symbol(_ name: String) -> String {
+        let n = name.lowercased()
+        return n.contains("book") || n.contains("mbp") || n.contains("laptop") ? "laptopcomputer" : "desktopcomputer"
+    }
+}
+
+/// A conversation on its way: where from, and once it's taken longer than
+/// it should, that it has, with a way to ask again.
+struct Opening: View {
+    let machine: String
+    let slow: Bool
+    let retry: () -> Void
+
+    var body: some View {
+        ZStack {
+            Skeleton(shape: .talk, rows: 6)
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(machine.isEmpty ? "Opening…" : "Opening from \(machine)…")
+                }
+                if slow {
+                    Text("It's slow to answer, so this is taking longer than usual.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("Try Again", action: retry).buttonStyle(.bordered)
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(.regularMaterial, in: .rect(cornerRadius: 22))
+            .padding(.horizontal, 32)
+        }
+    }
+}
+
+/// A line that says what's wrong, with what to do about it.
 struct Notice: View {
     let text: String
     var symbol = "exclamationmark.triangle.fill"

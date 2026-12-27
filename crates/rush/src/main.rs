@@ -329,6 +329,9 @@ fn run(args: &[String]) -> i32 {
         // Over SSH rush never takes the lock: it leads only while
         // no view holds it, asked every 2 seconds (main.go:252-260).
         rush_ui::lead::follow_while_led(rush_state::instances::led);
+    } else if !rush_ui::lead::follow_env() {
+        // This one leads, alone.
+        keep_serve_quick();
     }
     // rush opened on something (`claude agents <arg>`) doesn't reopen the
     // agent you were last in: what you asked for wins.
@@ -356,6 +359,24 @@ fn run(args: &[String]) -> i32 {
         Ok(None) => {}
     }
     0
+}
+
+/// A serve kept running by an older rush is moved onto the priority it
+/// should have (rush_remote::service::update_kept), beside the view.
+fn keep_serve_quick() {
+    let _ = std::thread::Builder::new()
+        .name("serve-priority".into())
+        .spawn(|| {
+            let mut f = serde_json::Map::new();
+            match rush_remote::service::update_kept() {
+                Ok(false) => return,
+                Ok(true) => {}
+                Err(e) => {
+                    f.insert("err".into(), e.into());
+                }
+            }
+            rush_events::log("serve-priority", f);
+        });
 }
 
 /// One rush leads at a time on a folder, as it switches logins and

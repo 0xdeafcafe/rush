@@ -974,6 +974,31 @@ fn browser_reconnect_skips_the_delivered_prefix_and_detects_rewrites() {
     assert!(rewritten.contains(r#""t":"restart""#), "{rewritten}");
 }
 
+/// Its process runs and its socket isn't there, as while a host starts or
+/// when one is wedged: what's saved is told, not nothing.
+#[test]
+fn a_host_that_cant_be_dialled_is_told_from_its_transcript() {
+    let _h = home();
+    let id = "1234abce";
+    let s = paged_server(id, "plain", 3);
+    let path = rush_host::dir(id).join("info.json");
+    let mut info: Info = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    info.host_pid = std::process::id() as i64;
+    std::fs::write(&path, serde_json::to_vec(&info).unwrap()).unwrap();
+    let r = call(
+        &s,
+        "GET",
+        &format!("/api/sessions/{id}/events?resume=1&tail=1&slim=1"),
+        "",
+        &[("Authorization", &bearer(TOKEN))],
+    );
+    let got = stream(r, 6);
+    assert!(
+        got.contains("line 002") && got.contains(r#""t":"ready""#) && got.contains(r#""t":"info""#),
+        "{got}"
+    );
+}
+
 #[test]
 fn the_sessions_stream_starts_with_the_list() {
     let _h = home();

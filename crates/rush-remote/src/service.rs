@@ -9,7 +9,7 @@
 //! Up :114) and devices.go (LocalDevices :264, LocalRevoke :271, localCall
 //! :277).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -49,13 +49,20 @@ fn esc(s: &str) -> String {
         .replace('"', "&#34;")
 }
 
-/// The LaunchAgent that keeps exe's serve running.
+/// What asks launchd to run serve like a program you use. Without it a
+/// LaunchAgent is a daemon: below every ordinary program, so on a Mac busy
+/// with builds a phone waited seconds for a turn that takes 50 ms.
+const PRIORITY: &str = "<key>ProcessType</key><string>Interactive</string>";
+
+/// The LaunchAgent that keeps exe's serve running. Interactive is
+/// Rust-only: Go's ran as a daemon.
 pub fn plist(exe: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>{SERVICE_LABEL}</string>
+  {PRIORITY}
   <key>ProgramArguments</key><array><string>{}</string><string>serve</string></array>
   <key>EnvironmentVariables</key><dict>
     <key>PATH</key><string>{}</string>
@@ -112,9 +119,14 @@ pub fn set_remote(on: bool, exe: &str) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     std::fs::write(&plist_path, plist(exe)).map_err(|e| e.to_string())?;
+    bootstrap(uid, &plist_path)
+}
+
+/// Has launchd run the LaunchAgent at path.
+fn bootstrap(uid: u32, path: &Path) -> Result<(), String> {
     let out = Command::new("launchctl")
         .args(["bootstrap", &format!("gui/{uid}")])
-        .arg(&plist_path)
+        .arg(path)
         .output()
         .map_err(|e| format!("launchctl: {e}"))?;
     if !out.status.success() {
@@ -127,6 +139,58 @@ pub fn set_remote(on: bool, exe: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The LaunchAgent was, asking for an ordinary program's priority; None
+/// when it does already, or isn't one of rush's for home. The rest of it
+/// stays as it was written: the rush it runs and the PATH it was given.
+fn with_priority(was: &str, home: &str) -> Option<String> {
+    let label = format!("<key>Label</key><string>{SERVICE_LABEL}</string>");
+    let ours = was.contains(&format!(
+        "<key>RUSH_HOME</key><string>{}</string>",
+        esc(home)
+    ));
+    if !ours || was.contains("<key>ProcessType</key>") || !was.contains(&label) {
+        return None;
+    }
+    Some(was.replacen(&label, &format!("{label}\n  {PRIORITY}"), 1))
+}
+
+/// Moves a serve kept running since before it asked for its priority onto
+/// it: true once launchd runs it so. It's away for a moment, and what's
+/// connected to it comes back by itself. Only the rush that leads may ask,
+/// as two at once would stop each other's.
+pub fn update_kept() -> Result<bool, String> {
+    if !cfg!(target_os = "macos") || rush_core::sandbox::active() || rush_core::dryrun::on() {
+        return Ok(false);
+    }
+    let path = service_plist();
+    let Ok(was) = std::fs::read_to_string(&path) else {
+        return Ok(false); // remote mode is off
+    };
+    let Some(now) = with_priority(&was, &dir().to_string_lossy()) else {
+        return Ok(false);
+    };
+    // SAFETY: getuid only asks.
+    let uid = unsafe { libc::getuid() };
+    std::fs::write(&path, now).map_err(|e| e.to_string())?;
+    let _ = Command::new("launchctl")
+        .args(["bootout", &format!("gui/{uid}/{SERVICE_LABEL}")])
+        .output();
+    // launchd takes it back only once the old one has gone, which gets a
+    // few seconds to answer what it was asked.
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match bootstrap(uid, &path) {
+            Ok(()) => return Ok(true),
+            Err(e) if std::time::Instant::now() > until => {
+                // As it was, so the next rush to lead tries again.
+                let _ = std::fs::write(&path, &was);
+                return Err(e);
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
 }
 
 const NOT_ANSWERING: &str = "rush serve isn't answering: turn Remote mode on";
@@ -216,5 +280,22 @@ mod tests {
         assert!(p.contains("<string>/Apps/R&amp;D/rush</string><string>serve</string>"));
         assert!(p.contains(&format!("<key>Label</key><string>{SERVICE_LABEL}</string>")));
         assert!(p.contains("serve.log</string>"));
+        assert!(p.contains(PRIORITY));
+    }
+
+    #[test]
+    fn an_older_plist_gets_the_priority_and_keeps_the_rest() {
+        let now = plist("/Apps/R&D/rush");
+        let was = now.replace(&format!("  {PRIORITY}\n"), "");
+        let home = dir().to_string_lossy().into_owned();
+        assert_ne!(was, now);
+        for (name, had, home, want) in [
+            ("an older one", was.as_str(), home.as_str(), Some(&now)),
+            ("one that asks already", now.as_str(), home.as_str(), None),
+            ("another rush folder's", was.as_str(), "/elsewhere", None),
+            ("something else", "<plist/>", home.as_str(), None),
+        ] {
+            assert_eq!(with_priority(had, home).as_ref(), want, "{name}");
+        }
     }
 }

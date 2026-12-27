@@ -98,9 +98,39 @@ struct ListTests {
         ]])
         #expect(b.needs.map(\.session.id) == ["b"])
         #expect(b.working.map(\.session.id) == ["e"])
-        #expect(b.projects.map(\.name) == ["shop", "blog"])
-        #expect(b.projects[0].rows.map(\.session.id) == ["a", "d"])
-        #expect(b.projects[0].rows[0].runsWorking == 1)
+        let l = b.sections[0].projects
+        #expect(b.sections.count == 1 && l.map(\.name) == ["shop", "blog"])
+        #expect(l[0].rows.map(\.session.id) == ["a", "d"])
+        #expect(l[0].rows[0].runsWorking == 1)
+    }
+
+    /// The same project on two machines: one group that names both, or one
+    /// under each.
+    @Test(arguments: [
+        (Grouping.project, ["-: shop(book+box) blog(box)"]),
+        (.both, ["book: shop(book)", "box: shop(box) blog(box)"]),
+        (.device, ["book: a", "box: b c"]),
+    ])
+    func groupsByProjectDeviceOrBoth(_ by: Grouping, _ want: [String]) {
+        func on(_ m: String, _ id: String, _ cwd: String, _ at: String) -> Session {
+            Session(fields: ["id": id, "state": "idle", "alive": true, "cwd": cwd, "updatedAt": at], machine: m, account: nil)
+        }
+        let b = Board.build([
+            [on("book", "a", "/Users/x/shop", "2026-12-21T09:00:00Z")],
+            [on("box", "b", "/home/x/shop", "2026-12-21T10:00:00Z"), on("box", "c", "/home/x/blog", "2026-12-20T10:00:00Z")],
+            [],
+        ], by: by)
+        let got = b.sections.map { s in
+            (s.machine ?? "-") + ": " + (s.projects.map { "\($0.name)(\($0.machines.joined(separator: "+")))" } + s.rows.map(\.session.id)).joined(separator: " ")
+        }
+        #expect(got == want)
+        let ids = b.sections.flatMap(\.projects).map(\.id)
+        #expect(Set(ids).count == ids.count, "folded and unfolded each on its own")
+    }
+
+    @Test func oneMachineIsByProject() {
+        let b = Board.build([[s("a", "idle")]], by: .both)
+        #expect(b.sections.map(\.machine) == [nil])
     }
 
     @Test func searchLooksInRuns() {
@@ -121,6 +151,63 @@ struct ListTests {
     @Test func aSavedSessionReadsBack() {
         let x = s("a", "working", parent: "p")
         #expect(Session(fields: x.fields, machine: "mac", account: nil) == x)
+    }
+}
+
+/// What a conversation's screen is given as its stream comes.
+@MainActor
+struct FeedTests {
+    private final class Screen { var got: [Shown] = [] }
+
+    private func feed() -> (ConversationFeed, Screen) {
+        let screen = Screen()
+        let c = RushClient(account: Account(name: "mac", base: URL(string: "https://mac.test")!, token: "t"))
+        return (ConversationFeed(client: c, id: "a") { screen.got.append($0) }, screen)
+    }
+
+    private func f(_ s: String, id: String? = nil) -> SSEFrame { SSEFrame(id: id, data: Data(s.utf8)) }
+    private var said: SSEFrame { f(#"{"t":"message","e":{"Role":"assistant","ID":"m","Parts":[{"Kind":0,"Text":"hello"}]}}"#, id: "1") }
+
+    /// A busy serve says it has begun and then nothing for seconds. That
+    /// was taken for the end of an empty conversation: a black screen.
+    @Test(arguments: [#"{"t":"reset","e":{"replay":true}}"#, #"{"e":null,"t":"reset"}"#])
+    func silenceIsntAnEmptyConversation(_ reset: String) async {
+        let (feed, screen) = feed()
+        await feed.hear([f(reset)])
+        await feed.silence()
+        #expect(!screen.got.contains { $0.phase == .live })
+        await feed.hear([said, f(#"{"t":"ready"}"#)])
+        await feed.settled()
+        #expect(screen.got.last?.phase == .live)
+        #expect(screen.got.last?.rows.count == 1)
+    }
+
+    /// One that says when it's done is waited for, however little came.
+    @Test func halfOfItIsntShownAsAll() async {
+        let (feed, screen) = feed()
+        await feed.hear([f(#"{"t":"reset","e":{"replay":true}}"#), said])
+        await feed.silence()
+        #expect(!screen.got.contains { $0.phase == .live })
+    }
+
+    /// One that doesn't is done once it has said something and gone quiet.
+    @Test func anOlderServeIsDoneWhenQuiet() async {
+        let (feed, screen) = feed()
+        await feed.hear([f(#"{"e":null,"t":"reset"}"#), said])
+        await feed.silence()
+        #expect(screen.got.last?.phase == .live)
+        #expect(screen.got.last?.rows.count == 1)
+    }
+
+    /// Fetched again, what's drawn stays until the new one is whole.
+    @Test func whatsDrawnStaysWhileItLoadsAgain() async {
+        let (feed, screen) = feed()
+        await feed.hear([f(#"{"t":"reset","e":{"replay":true}}"#), said, f(#"{"t":"ready"}"#)])
+        await feed.settled()
+        await feed.hear([f(#"{"t":"reset","e":{"replay":true}}"#)])
+        await feed.silence()
+        #expect(screen.got.last?.phase == .updating)
+        #expect(screen.got.last?.rows.count == 1)
     }
 }
 

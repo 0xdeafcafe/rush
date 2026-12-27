@@ -19,7 +19,7 @@ struct SessionView: View {
 
     var body: some View {
         Group {
-            if let model { ConversationView(model: model) } else { Color.clear }
+            if let model { ConversationView(model: model) } else { Opening(machine: session.machine, slow: false) {} }
         }
         .navigationTitle(model?.info.name ?? session.name)
         .navigationSubtitle(subtitle)
@@ -61,7 +61,12 @@ struct SessionView: View {
         }
     }
 
+    /// Which machine it's on, with more than one, then how it's going.
     private var subtitle: String {
+        [app.several ? session.machine : "", going].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var going: String {
         guard let model else { return "" }
         switch model.phase {
         case .loading: return "Loading…"
@@ -84,6 +89,10 @@ struct ConversationView: View {
     @State private var touching = false
     /// Older rows are going in above: what's on screen stays put.
     @State private var growing = false
+    /// What it's waiting for has taken longer than it should.
+    @State private var slow = false
+
+    private var waiting: Bool { model.phase == .loading || model.phase == .updating }
 
     var body: some View {
         ScrollView {
@@ -122,6 +131,12 @@ struct ConversationView: View {
         }
         .onChange(of: model.sentTick) { atEnd = true; place.scrollTo(edge: .bottom) }
         .overlay { blank }
+        .task(id: waiting) {
+            slow = false
+            guard waiting else { return }
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { slow = true }
+        }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             Composer(model: model, failure: $failure)
                 .overlay(alignment: .topTrailing) { if !atEnd { toEnd } }
@@ -173,23 +188,36 @@ struct ConversationView: View {
     private var blank: some View {
         if model.rows.isEmpty && model.outgoing.isEmpty && model.live.isEmpty {
             switch model.phase {
-            case .loading: Skeleton(shape: .talk, rows: 6)
+            case .loading, .updating, .lost: Opening(machine: model.info.machine, slow: slow, retry: again)
             case .failed(let e): Failed(title: "Couldn't Open It", text: e.localizedDescription) { model.retry() }
-            case .live where model.approvals.isEmpty && model.questions.isEmpty && !model.state.atWork:
+            case .live where model.approvals.isEmpty && model.questions.isEmpty && model.decisions == nil && !model.state.atWork:
                 ContentUnavailableView("Nothing Said Yet", systemImage: "bubble.left", description: Text("Write to \(model.info.name) below."))
-            default: EmptyView()
+            // The end of it says what's going on: at work, or asking.
+            case .live: EmptyView()
             }
+        }
+    }
+
+    private func again() {
+        slow = false
+        model.retry()
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            if waiting { slow = true }
         }
     }
 
     @ViewBuilder
     private var trouble: some View {
         if case .lost(let e) = model.phase {
-            Notice(text: e.localizedDescription, symbol: "wifi.exclamationmark", action: "Retry") { model.retry() }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(.bar)
+            bar(Notice(text: e.localizedDescription, symbol: "wifi.exclamationmark", action: "Retry") { model.retry() })
+        } else if slow && !model.rows.isEmpty {
+            bar(Notice(text: "\(model.info.machine) is slow to answer. This is the conversation as it was.", symbol: "clock", action: "Retry", act: again))
         }
+    }
+
+    private func bar(_ n: Notice) -> some View {
+        n.padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
     }
 }
 

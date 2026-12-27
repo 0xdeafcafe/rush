@@ -42,6 +42,8 @@ actor ConversationFeed {
     private var t = Transcript()
     /// What a replay builds, taken over when it's done.
     private var fresh: Transcript?
+    /// serve says when this replay is over, so silence only means it's busy.
+    private var says = false
     private var phase = Shown.Phase.loading
     private var last: String?
     private var most = first
@@ -70,13 +72,18 @@ actor ConversationFeed {
         }
         var failures = 0
         while !Task.isCancelled {
+            // A replay that was cut off isn't what's drawn: carrying on from
+            // the middle of it would leave its start out.
+            if fresh != nil {
+                fresh = nil
+                last = nil
+            }
             do {
                 let path = "/sessions/\(client.escape(id))/events?resume=1&tail=1&slim=1"
                 for try await batch in client.events(path, lastID: last) {
-                    for f in batch { take(f) }
                     if !batch.isEmpty {
                         failures = 0
-                        changed()
+                        await hear(batch)
                     }
                 }
                 try Task.checkCancellation()
@@ -87,7 +94,7 @@ actor ConversationFeed {
                 }
             } catch let e as RushError {
                 if Task.isCancelled { return }
-                fresh = nil
+                quiet?.cancel()
                 phase = t.items.isEmpty ? .failed(e) : .lost(e)
                 await give()
                 switch e {
@@ -100,6 +107,15 @@ actor ConversationFeed {
         }
     }
 
+    /// What came on the stream, in one go.
+    func hear(_ batch: [SSEFrame]) async {
+        let was = phase
+        for f in batch { take(f) }
+        // It's back: what's said of the line is no longer so.
+        if phase != was, fresh != nil { await give() }
+        changed()
+    }
+
     private func take(_ f: SSEFrame) {
         if let i = f.id { last = i.isEmpty ? nil : i }
         guard let type = f.type else { return }
@@ -107,7 +123,9 @@ actor ConversationFeed {
         case "restart": last = nil
         case "reset":
             fresh = Transcript()
+            says = f.json["e"]["replay"].bool
             by = nil
+            phase = t.items.isEmpty ? .loading : .updating
         case "resume": phase = .live
         case "ready": settle()
         default:
@@ -147,6 +165,7 @@ actor ConversationFeed {
 
     private func changed() {
         if fresh != nil {
+            if says { return }
             // An older serve doesn't say when its replay is over: it is
             // when nothing has come for a moment, or soon after its info
             // when an agent never stops talking.
@@ -155,8 +174,7 @@ actor ConversationFeed {
             quiet = Task {
                 try? await Task.sleep(until: at)
                 guard !Task.isCancelled else { return }
-                settle()
-                await give()
+                await silence()
             }
             return
         }
@@ -171,6 +189,20 @@ actor ConversationFeed {
             pending = nil
             if dirty { changed() }
         }
+    }
+
+    /// Nothing has come for a moment, from a serve that doesn't say when
+    /// it's done. With nothing here yet it hasn't begun: what's drawn stays,
+    /// and the wait goes on.
+    func silence() async {
+        guard let f = fresh, !says, f.info != nil || !f.items.isEmpty else { return }
+        settle()
+        await give()
+    }
+
+    /// Once what's come has been given.
+    func settled() async {
+        while let p = pending { await p.value }
     }
 
     private func give() async {

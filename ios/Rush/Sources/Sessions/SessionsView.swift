@@ -30,15 +30,27 @@ struct SessionsView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu("More", systemImage: "ellipsis") {
-                if app.machines.count > 1 {
-                    @Bindable var app = app
-                    Picker("Machine", selection: $app.filter) {
-                        Text("All Machines").tag(String?.none)
-                        ForEach(app.machines) { Text($0.name).tag(Optional($0.id)) }
+        if app.several {
+            ToolbarItem(placement: .topBarLeading) {
+                @Bindable var app = app
+                Menu("Devices and Grouping", systemImage: app.filter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill") {
+                    Picker("Device", selection: $app.filter) {
+                        Text("All Devices").tag(String?.none)
+                        ForEach(app.machines) { Label($0.name, systemImage: DeviceTag.symbol($0.name)).tag(Optional($0.id)) }
+                    }
+                    if app.filter == nil {
+                        Section("Group By") {
+                            Picker("Group By", selection: $app.grouping) {
+                                ForEach(Grouping.allCases) { Text($0.title).tag($0) }
+                            }
+                        }
                     }
                 }
+                .labelStyle(.iconOnly)
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu("More", systemImage: "ellipsis") {
                 Button("Sessions Rush Didn't Start", systemImage: "clock.arrow.circlepath") { others = true }
             }
         }
@@ -53,9 +65,10 @@ private struct SessionList: View {
     /// The projects unfolded, and how many of each show.
     @State private var open: [String: Int] = [:]
     @State private var failure: String?
-    @State private var projects = 12
+    /// How many projects show under a heading, past the first few.
+    @State private var shows: [String: Int] = [:]
     let startIn: (Session) -> Void
-    private static let page = 10
+    private static let page = 10, projects = 12
 
     var body: some View {
         let b = app.board, shown = app.shown
@@ -80,24 +93,21 @@ private struct SessionList: View {
             if !b.working.isEmpty {
                 Section("Working") { rows(b.working[...]) }
             }
-            if !b.projects.isEmpty {
-                Section("Projects") {
-                    ForEach(b.projects.prefix(projects)) { p in
-                        ProjectRow(project: p, open: open[p.name] != nil) {
-                            open[p.name] = open[p.name] == nil ? Self.page : nil
+            ForEach(b.sections) { s in
+                Section {
+                    if s.projects.isEmpty { some(s.rows, of: s.id, from: Self.page, project: true) }
+                    ForEach(s.projects.prefix(shows[s.id] ?? Self.projects)) { p in
+                        ProjectRow(project: p, devices: app.several && app.filter == nil && s.machine == nil, open: open[p.id] != nil) {
+                            open[p.id] = open[p.id] == nil ? Self.page : nil
                         }
-                        if let n = open[p.name] {
-                            rows(p.rows.prefix(n))
-                            if p.rows.count > n {
-                                Button("Show \(min(Self.page * 2, p.rows.count - n)) more") { open[p.name] = n + Self.page * 2 }
-                                    .font(.subheadline)
-                                    .padding(.leading, 22)
-                            }
-                        }
+                        if open[p.id] != nil { some(p.rows, of: p.id, from: Self.page, told: s.machine != nil).padding(.leading, 22) }
                     }
-                    if b.projects.count > projects {
-                        Button("Show more projects") { projects += 25 }.badge(b.projects.count - projects)
+                    if s.projects.count > shows[s.id] ?? Self.projects {
+                        Button("Show more projects") { shows[s.id, default: Self.projects] += 25 }
+                            .badge(s.projects.count - (shows[s.id] ?? Self.projects))
                     }
+                } header: {
+                    if let m = s.machine { Label(m, systemImage: DeviceTag.symbol(m)) } else { Text("Projects") }
                 }
             }
         }
@@ -117,9 +127,21 @@ private struct SessionList: View {
         }
     }
 
-    private func rows(_ l: ArraySlice<SessionRow>) -> some View {
+    /// The first of l, and a way to more.
+    @ViewBuilder
+    private func some(_ l: [SessionRow], of id: String, from least: Int, told: Bool = true, project: Bool = false) -> some View {
+        let n = open[id] ?? least
+        rows(l.prefix(n), told: told, project: project)
+        if l.count > n {
+            Button("Show \(min(Self.page * 2, l.count - n)) more") { open[id] = n + Self.page * 2 }.font(.subheadline)
+        }
+    }
+
+    /// told is whether the heading above already says which machine; project
+    /// whether each row says its own, as no heading does.
+    private func rows(_ l: ArraySlice<SessionRow>, told: Bool = false, project: Bool = false) -> some View {
         ForEach(l) { r in
-            NavigationLink(value: r.session) { SessionRowView(row: r, showMachine: app.shown.count > 1) }
+            NavigationLink(value: r.session) { SessionRowView(row: r, showMachine: !told && app.shown.count > 1, showProject: project) }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if r.session.state.atWork { Button("Stop", systemImage: "stop.fill", role: .destructive) { stop(r.session) } }
                     Button("New Here", systemImage: "plus") { startIn(r.session) }.tint(.indigo)
@@ -163,6 +185,8 @@ private struct LinkNotice: View {
 
 private struct ProjectRow: View {
     let project: ProjectGroup
+    /// Say which machines it's on.
+    let devices: Bool
     let open: Bool
     let toggle: () -> Void
 
@@ -174,7 +198,12 @@ private struct ProjectRow: View {
                     .foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(open ? 90 : 0))
                     .frame(width: 10)
-                Text(project.name).fontWeight(open ? .semibold : .regular).lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(project.name).fontWeight(open ? .semibold : .regular).lineLimit(1)
+                    if devices {
+                        HStack(spacing: 10) { ForEach(project.machines, id: \.self) { DeviceTag(name: $0) } }.font(.footnote)
+                    }
+                }
                 Spacer(minLength: 8)
                 Text(project.rows.count, format: .number).foregroundStyle(.secondary).monospacedDigit()
                 Ago(date: project.latest).font(.footnote).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 40, alignment: .trailing)
@@ -221,6 +250,7 @@ private struct SearchResults: View {
 struct SessionRowView: View {
     let row: SessionRow
     var showMachine = false
+    var showProject = false
 
     var body: some View {
         let s = row.session
@@ -238,10 +268,12 @@ struct SessionRowView: View {
                         Ago(date: s.updatedAt).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
-                Text(second(s))
-                    .font(.subheadline)
-                    .foregroundStyle(s.state == .blocked ? Rush.attention : s.failed && !s.state.atWork ? .red : .secondary)
-                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    if showMachine { DeviceTag(name: s.machine).layoutPriority(1) }
+                    Text(second(s)).foregroundStyle(s.state == .blocked ? Rush.attention : s.failed && !s.state.atWork ? .red : .secondary)
+                }
+                .font(.subheadline)
+                .lineLimit(1)
             }
         }
         .padding(.vertical, 2)
@@ -250,9 +282,9 @@ struct SessionRowView: View {
     private func second(_ s: Session) -> String {
         if s.state == .blocked || s.state.atWork {
             let runs = row.runsWorking > 0 ? " · \(row.runsWorking) run\(row.runsWorking == 1 ? "" : "s")" : ""
-            return (showMachine ? "\(s.machine) · " : "") + s.activity + runs
+            return s.activity + runs
         }
         if s.failed { return s.detail.nonEmpty ?? "Stopped with an error" }
-        return [showMachine ? s.machine : "", s.modelName, Words.money(s.cost)].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [showProject ? s.project : "", s.modelName, Words.money(s.cost)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
