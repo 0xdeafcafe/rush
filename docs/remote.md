@@ -164,6 +164,8 @@ server in front of those hosts. This is the simpler plan that replaced
   (`rust-update-before`), and that release isn't tried again
   (`rust-update-undone`). A rush built from source is never replaced. With
   it off, installing is yours: the terminal's update key, or `rush update`.
+  Homebrew is ended once it says nothing for 10 minutes, and tried again
+  later: on a drive that never answers it would wait for ever.
 - **Sessions move with nobody there.** While no rush is open to do it,
   serve asks the sessions on an older rush to move onto the installed one,
   in place, each minute until none is left that can.
