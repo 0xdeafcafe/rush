@@ -66,6 +66,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long downloading a release may take.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// How long brew may say nothing before it's taken to be stuck: it waits
+/// for ever on a drive that never answers.
+const BREW_QUIET: Duration = Duration::from_secs(10 * 60);
+
 /// The most of GitHub's answer about a release that's read: its notes and a
 /// list of files, a few kB.
 const MAX_BODY: u64 = 1 << 20;
@@ -480,10 +484,8 @@ fn copy_as_is(from: &Path, to: &Path) -> io::Result<()> {
     let _ = std::fs::remove_file(&tmp);
     std::fs::copy(from, &tmp)?;
     let at = std::fs::metadata(from)?.modified()?;
-    std::fs::File::options()
-        .write(true)
-        .open(&tmp)?
-        .set_modified(at)?;
+    // Not opened to write: Homebrew's rush is read-only, and so its copy.
+    std::fs::File::open(&tmp)?.set_modified(at)?;
     std::fs::rename(&tmp, to)
 }
 
@@ -540,7 +542,7 @@ pub fn brew_upgrade(brew: &Path, version: &str, host: &dyn Host) -> Result<(), E
         )));
     }
     host.step("brew update: fetching the tap…");
-    let updated = run_brew(brew, &["update", "--quiet"], &[], host)
+    let updated = run_brew(brew, &["update", "--quiet"], &[], host, BREW_QUIET)
         .map_err(|e| Error(format!("brew update: {e}")))?;
     let update_failed = (!updated.0.success()).then(|| words(&updated));
     host.step(&format!("brew upgrade {FORMULA}…"));
@@ -550,6 +552,7 @@ pub fn brew_upgrade(brew: &Path, version: &str, host: &dyn Host) -> Result<(), E
         &["upgrade", FORMULA],
         &[("HOMEBREW_NO_AUTO_UPDATE", "1")],
         host,
+        BREW_QUIET,
     )
     .map_err(|e| Error(format!("brew upgrade: {e}")))?;
     if !out.0.success() {
@@ -579,22 +582,27 @@ fn words(out: &(std::process::ExitStatus, String)) -> String {
 
 /// Runs brew with args, its hints off and env set, each line it prints to
 /// stdout a step as it comes: how it ended and all it said, stdout then
-/// stderr.
+/// stderr. One that says nothing for quiet is ended with what it started,
+/// and that's the error.
 fn run_brew(
     brew: &Path,
     args: &[&str],
     env: &[(&str, &str)],
     host: &dyn Host,
+    quiet: Duration,
 ) -> io::Result<(std::process::ExitStatus, String)> {
     use std::io::{BufRead, Read};
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     let mut cmd = Command::new(brew);
     cmd.args(args)
         .env("HOMEBREW_NO_ENV_HINTS", "1")
         .env_remove("HOMEBREW_NO_AUTO_UPDATE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0); // ended with what it starts
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -606,18 +614,40 @@ fn run_brew(
             b
         })
     });
-    let mut said = Vec::new();
+    let (tx, lines) = channel();
     if let Some(o) = child.stdout.take() {
-        for l in io::BufReader::new(o).split(b'\n') {
-            let Ok(l) = l else { break };
-            let t = String::from_utf8_lossy(&l);
-            let t = t.trim();
-            if !t.is_empty() {
-                host.step(t);
+        std::thread::spawn(move || {
+            for l in io::BufReader::new(o).split(b'\n').map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    return;
+                }
             }
-            said.extend_from_slice(&l);
-            said.push(b'\n');
+        });
+    }
+    let mut said = Vec::new();
+    loop {
+        let l = match lines.recv_timeout(quiet) {
+            Ok(l) => l,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                // SAFETY: the group is the one made for this child, which
+                // hasn't been waited for: its id is still its own.
+                unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+                // Not waited for here: stuck in the system, it may not end.
+                std::thread::spawn(move || child.wait());
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Homebrew is stuck: it said nothing for a while, so it was stopped. Run it in a terminal on this machine to see why",
+                ));
+            }
+        };
+        let t = String::from_utf8_lossy(&l);
+        let t = t.trim();
+        if !t.is_empty() {
+            host.step(t);
         }
+        said.extend_from_slice(&l);
+        said.push(b'\n');
     }
     let status = child.wait()?;
     said.extend(err.and_then(|h| h.join().ok()).unwrap_or_default());
