@@ -59,14 +59,16 @@ final class AppModel {
         accounts = AccountStore.load()
         for a in accounts { place(RushClient(account: a)) }
         // What was there last time, in the first frame.
-        board = Board.build(shown.map(\.sessions), by: grouping)
-        needsYou = Board.build(machines.map(\.sessions)).needs.count
+        board = Board.build(Self.once(shown), by: grouping)
+        needsYou = Board.build(Self.once(machines)).needs.count
         paths.pathUpdateHandler = { [weak self] p in
             guard p.status == .satisfied else { return }
             Task { @MainActor in self?.retryLost() }
         }
         paths.start(queue: .global(qos: .utility))
     }
+
+    private static func once(_ l: [Machine]) -> [[Session]] { Board.fold(l.map { ($0.sessions, $0.link == .live) }) }
 
     // MARK: which machine
 
@@ -269,13 +271,13 @@ final class AppModel {
         if now { building?.cancel(); building = nil }
         guard building == nil else { again = true; return }
         again = false
-        let lists = shown.map(\.sessions), by = grouping, old = board
+        let lists = shown.map { ($0.sessions, $0.link == .live) }, by = grouping, old = board
         // The badge counts what every machine asks, whichever is shown.
-        let every = filter == nil ? nil : machines.map(\.sessions)
+        let every = filter == nil ? nil : machines.map { ($0.sessions, $0.link == .live) }
         building = Task { [weak self] in
             let (b, asking) = await Task.detached(priority: .userInitiated) { () -> (Board?, Int) in
-                let b = Board.build(lists, by: by)
-                return (b == old ? nil : b, every.map { Board.build($0).needs.count } ?? b.needs.count)
+                let b = Board.build(Board.fold(lists), by: by)
+                return (b == old ? nil : b, every.map { Board.build(Board.fold($0)).needs.count } ?? b.needs.count)
             }.value
             guard !Task.isCancelled, let self else { return }
             if self.needsYou != asking { self.needsYou = asking }

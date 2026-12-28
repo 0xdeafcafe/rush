@@ -414,6 +414,9 @@ private struct NeedRow: View {
     /// What it asks comes with its conversation, and its decisions with the
     /// list too from a newer serve.
     private var decisions: [JSON] {
+        // Once its conversation is in, that knows what you've just answered
+        // and the list doesn't yet: the card would stay up, answered.
+        if let model, model.phase == .live { return model.decisions?["Asks"].array ?? [] }
         let l = asker.decisions["Asks"].array
         return l.isEmpty ? model?.decisions?["Asks"].array ?? [] : l
     }

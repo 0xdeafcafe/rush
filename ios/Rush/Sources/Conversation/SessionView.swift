@@ -431,8 +431,8 @@ private struct Tail: View {
         if let d = model.decisions, !model.state.atWork {
             DecisionsCard(decisions: d, model: model, failure: $failure).id(d["ID"].string)
         }
-        ForEach(Array(model.info.queue.enumerated()), id: \.offset) { _, q in
-            Bubble(text: q, reply: model.replyIn(q), note: "Queued: sends when this turn ends")
+        ForEach(Array(model.info.queue.enumerated()), id: \.offset) { i, q in
+            Queued(at: i, text: q, model: model, failure: $failure)
         }
         ForEach(model.outgoing) { o in
             if let e = o.failure {
@@ -539,6 +539,107 @@ private struct Tail: View {
 
     private func working(_ words: String) -> some View {
         ThinkingLine(words: words)
+    }
+}
+
+/// A message of yours that waits for the turn to end: said so, and yours to
+/// change or take back until then.
+private struct Queued: View {
+    let at: Int
+    let text: String
+    let model: ConversationModel
+    @Binding var failure: String?
+    @State private var changing = false
+    @State private var busy = false
+
+    var body: some View {
+        let reply = model.replyIn(text)
+        VStack(alignment: .trailing, spacing: 6) {
+            // Its own tap would send a second message, not change this one.
+            Group { if let reply { ReplyBubble(reply: reply) } else { YouBubble(text: text, images: 0) } }
+                .allowsHitTesting(false)
+                .opacity(0.75)
+            HStack(spacing: 16) {
+                Label("Queued", systemImage: "clock").foregroundStyle(Rush.soft)
+                    .accessibilityLabel("Queued: sends when this turn ends")
+                Button("Change") { changing = true }.fontWeight(.semibold)
+                Button("Remove", role: .destructive) {
+                    busy = true
+                    Task {
+                        failure = await model.unqueue(at, text).map { "It wasn't removed: \($0)" }
+                        busy = false
+                    }
+                }
+            }
+            .font(.footnote)
+            .buttonStyle(.borderless)
+            .frame(minHeight: 36)
+            .disabled(busy)
+        }
+        .sheet(isPresented: $changing) { QueuedSheet(at: at, was: text, reply: reply, model: model) }
+    }
+}
+
+/// Changes a queued message: its answers as they were picked, or its words.
+private struct QueuedSheet: View {
+    let at: Int
+    let was: String
+    let reply: Reply?
+    let model: ConversationModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var state = Deciding()
+    @State private var words = ""
+    @State private var busy = false
+    @State private var failure: String?
+
+    /// The whole message, as it will be.
+    private var text: String {
+        guard let reply else { return words.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return [words.trimmingCharacters(in: .whitespacesAndNewlines), Answers.text(reply.to.asks, state)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if let failure { Notice(text: failure) }
+                    if let reply { DecisionForm(asks: reply.to.asks, state: $state) }
+                    if reply == nil || !(reply?.rest.isEmpty ?? true) {
+                        TextField("Message", text: $words, axis: .vertical).lineLimit(3...20).padding(14).pane(.rect(cornerRadius: 18, style: .continuous))
+                    }
+                }
+                .padding(20)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background { Backdrop() }
+            .navigationTitle("Queued")
+            .navigationSubtitle("Sends when this turn ends")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", systemImage: "checkmark") {
+                        busy = true
+                        Task {
+                            failure = await model.requeue(at, was, as: text).map { "It wasn't changed: \($0)" }
+                            busy = false
+                            if failure == nil { dismiss() }
+                        }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(Rush.accent)
+                    .disabled(busy || text.isEmpty || text == was)
+                }
+            }
+        }
+        .inked()
+        .onAppear {
+            words = reply?.rest ?? was
+            if var d = reply?.to {
+                d.answers = Dictionary((reply?.said ?? []).map { ($0.ref, $0) }) { $1 }
+                state = Deciding(d)
+            }
+        }
     }
 }
 

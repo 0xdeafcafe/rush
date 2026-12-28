@@ -64,6 +64,28 @@ struct Board: Equatable, Sendable {
         return (build([l]).working.count, l.count { $0.parent.isEmpty || !ids.contains($0.parent) })
     }
 
+    /// Each session once. A machine lists those of the machines it's connected
+    /// to as well as its own: with both on this phone one agent was two
+    /// rows, and what it asked two cards. The stand-in goes while the
+    /// machine itself is reached; while it isn't, the stand-in is the way to
+    /// it, and what's remembered of the machine's own goes.
+    static func fold(_ lists: [(sessions: [Session], live: Bool)]) -> [[Session]] {
+        var gone = Set<String>()
+        for (n, l) in lists.enumerated() {
+            let far = Dictionary(grouping: l.sessions.filter { !$0.remote.isEmpty }, by: \.remote)
+            for (name, standIns) in far {
+                let ids = Set(standIns.map(\.id))
+                for (m, other) in lists.enumerated() where m != n {
+                    for s in other.sessions where s.remote.isEmpty {
+                        let id = Session.standIn(for: s.id, on: name)
+                        if ids.contains(id) { gone.insert(other.live || !l.live ? "\(n)/\(id)" : "\(m)/\(s.id)") }
+                    }
+                }
+            }
+        }
+        return gone.isEmpty ? lists.map(\.sessions) : lists.enumerated().map { n, l in l.sessions.filter { !gone.contains("\(n)/\($0.id)") } }
+    }
+
     static func build(_ lists: [[Session]], by grouping: Grouping = .project) -> Board {
         var b = Board()
         var rest: [[Session]] = []

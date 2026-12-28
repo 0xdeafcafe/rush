@@ -121,6 +121,18 @@ struct ListTests {
         #expect(b.working[0].runsWorking == 1)
     }
 
+    /// One agent, listed by its own machine and by one connected to that, is
+    /// one row: by whichever way it's reached.
+    @Test(arguments: [(true, true, ["box/40930664"]), (false, true, ["mac/6a8f3a5e"]), (true, false, ["box/40930664"]), (false, false, ["box/40930664"])])
+    func aStandInIsFolded(_ box: Bool, _ mac: Bool, _ want: [String]) {
+        let there = Session(fields: ["id": "40930664", "state": "blocked", "alive": true], machine: "box", account: nil)
+        let here = Session(fields: ["id": Session.standIn(for: "40930664", on: "box"), "state": "blocked", "alive": true, "remote": "box"], machine: "mac", account: nil)
+        #expect(Board.build(Board.fold([([here], mac), ([there], box)])).needs.map(\.id) == want)
+        // The machine isn't on this phone: the stand-in is all there is.
+        #expect(Board.fold([([here], mac)]).flatMap { $0 }.count == 1)
+        #expect(Session(fields: here.fields, machine: "mac", account: nil).remote == "box")
+    }
+
     /// Each session once, where it belongs: serve says what's finished, how
     /// many runs work below one, and which of them asks.
     @Test func eachSessionIsWhereItBelongs() {

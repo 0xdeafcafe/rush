@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Typed views over serve's JSON. Field names follow the host's info file
@@ -68,6 +69,9 @@ struct Session: Identifiable, Hashable, Sendable {
     let away: JSON
     let limit: JSON
     let decisions: JSON
+    /// The machine it's really on, when this is another machine's stand-in
+    /// for it (attach.rs in crates/rush-remote).
+    let remote: String
     /// The project it's in, for grouping.
     let project: String
     /// The machine it's on (this serve, or a peer's name).
@@ -111,6 +115,7 @@ struct Session: Identifiable, Hashable, Sendable {
         away = j("away")
         limit = j("limit")
         decisions = j("decisions")
+        remote = s("remote")
         let alive = j("alive")
         // What it needs stands whether or not its host is up: a decision can
         // be left for you by one that's stopped.
@@ -133,6 +138,7 @@ struct Session: Identifiable, Hashable, Sendable {
         if failed { o["failed"] = true }
         if finished { o["finished"] = true }
         if done { o["done"] = true }
+        if !remote.isEmpty { o["remote"] = remote }
         if !mode.isEmpty { o["permissionMode"] = mode }
         if workingRuns > 0 { o["workingRuns"] = workingRuns }
         if !asking.isEmpty { o["asking"] = asking }
@@ -159,6 +165,12 @@ struct Session: Identifiable, Hashable, Sendable {
     }
 
     var key: String { machine + "/" + id }
+
+    /// The id a stand-in for machine's session id has: it's made of them
+    /// (local_id in attach.rs), as the list doesn't say whose it is.
+    static func standIn(for id: String, on machine: String) -> String {
+        SHA256.hash(data: Data("\(machine)/\(id)/0".utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
 
     func hash(into h: inout Hasher) { h.combine(id); h.combine(machine) }
 }

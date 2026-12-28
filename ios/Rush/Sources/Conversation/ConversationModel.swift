@@ -337,6 +337,17 @@ final class ConversationModel {
         return await reply(q, ["op": "allow", "id": q["ID"], "input": .object(input)])
     }
 
+    /// Changes a message that waits for the turn, where it stands. nil when
+    /// it did, else why not: it may have just been sent.
+    func requeue(_ i: Int, _ was: String, as text: String) async -> String? {
+        await op(["op": "queue_edit", "index": .number(Double(i)), "was": .string(was), "text": .string(text)])
+    }
+
+    /// Takes one back before it's sent.
+    func unqueue(_ i: Int, _ was: String) async -> String? {
+        await op(["op": "queue_remove", "index": .number(Double(i)), "was": .string(was)])
+    }
+
     /// Sends the decisions picked as your next message.
     func decide(_ d: JSON) {
         let text = Answers.text(d["Asks"].array, deciding)
