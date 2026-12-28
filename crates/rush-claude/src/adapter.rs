@@ -353,6 +353,15 @@ impl CwdReader for Claude {
         let s = crate::sessions::read_session(&acct.sessions_dir().join(format!("{pid}.json")))?;
         Some((s.session_id, s.cwd))
     }
+
+    fn bound_worktree(&self, p: &Profile, cwd: &str, sid: &str) -> Option<String> {
+        let acct = if p.dir.is_empty() {
+            Account::home()
+        } else {
+            account(p)
+        };
+        crate::bound::bound_in(&acct.find_transcript(cwd, sid))
+    }
 }
 
 impl Discoverer for Claude {
@@ -839,6 +848,19 @@ mod tests {
         let r = Adapter::cwd_reader(&c).expect("Claude reads where it moved");
         assert_eq!(r.session_cwd(&p, 42), Some(("s-1".into(), "/wt".into())));
         assert_eq!(r.session_cwd(&p, 43), None);
+        // Its worktree, from its transcript, under whichever project has it.
+        let at = dir.path().join("projects/-wt");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(
+            at.join("s-1.jsonl"),
+            "{\"type\":\"worktree-state\",\"worktreeSession\":{\"worktreePath\":\"/wt\"}}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            r.bound_worktree(&p, "/wt/nested", "s-1").as_deref(),
+            Some("/wt")
+        );
+        assert_eq!(r.bound_worktree(&p, "/wt", "s-2"), None);
     }
 
     // Go's SpawnCommand (claude.go:184): what a shell hands rush to host.

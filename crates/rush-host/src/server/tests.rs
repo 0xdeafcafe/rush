@@ -1422,7 +1422,7 @@ fn events_log_state_changes_once() {
     assert_eq!(&states[..2], ["working", "idle"]);
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -1438,7 +1438,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// A git repository with one commit on main, and that commit.
-fn main_repo() -> (tempfile::TempDir, PathBuf, String) {
+pub(super) fn main_repo() -> (tempfile::TempDir, PathBuf, String) {
     let d = tempfile::tempdir().unwrap();
     let main = std::fs::canonicalize(d.path()).unwrap();
     git(&main, &["init", "-q", "-b", "main"]);

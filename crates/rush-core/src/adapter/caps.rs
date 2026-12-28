@@ -450,6 +450,12 @@ pub trait Describer {
 pub trait CwdReader {
     /// (session id, cwd), when it can say.
     fn session_cwd(&self, p: &Profile, pid: i32) -> Option<(String, String)>;
+    /// The git worktree conversation sid, started or last known in cwd, is
+    /// bound to: it can't be resumed from a folder below it. None when it's
+    /// in none or can't say.
+    fn bound_worktree(&self, _p: &Profile, _cwd: &str, _sid: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Offers the harness's own terminal login or setup, without implying rush

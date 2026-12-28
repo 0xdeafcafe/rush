@@ -1426,6 +1426,20 @@ the empty turn Claude Code runs on resume for a stale task's notice
 ends no turn (`neutral::noop_notice`), so it isn't read as the answer to
 the message just sent.
 
+A session's saved folder (`Config.cwd`, where its agent resumes) follows
+its agent to the checkout it works in: between turns by the folder the
+agent says it's in (`follow_cwd`), mid-turn by three edits or cds in a row
+in another checkout (`follow_edits`). It never moves strictly below the git
+worktree the conversation is bound to (Rust-only): Claude Code refuses to
+resume there. A shell's cd into a worktree nested in the bound one leaves
+the binding, so the session stays; entering the nested one
+(EnterWorktree) binds it there, so the session moves. The binding is the
+last `worktree-state` line in the last 4 MB of the transcript
+(`CwdReader::bound_worktree`, rush-claude's `bound.rs`), read only when a
+move is about to be made and as an agent is resumed. A session saved below
+its bound worktree is started at that worktree's top, if it's there, and
+saved there (`back_to_bound`, event `worktree-bound`).
+
 ### Moving on from a usage limit with no view open (Rust-only)
 
 A turn that ends on a usage limit moves the session to another saved

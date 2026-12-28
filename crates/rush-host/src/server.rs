@@ -1846,6 +1846,7 @@ impl Host {
         // from zero (internal/host/agent.go:52), so each restart, wake
         // or account move added the whole conversation's cost again.
         self.leave_gone_worktree(st);
+        self.back_to_bound(st);
         st.start_cwd = st.cfg.cwd.clone();
         // The tools its agent is given are read as it starts: with
         // Emeritus off they lack retire, and it isn't nudged until its
@@ -5405,6 +5406,30 @@ impl Host {
         st.cfg.workspace = None;
         st.info.workspace = None;
         self.save_config(st);
+    }
+
+    /// Puts a session saved in a folder below the worktree its conversation
+    /// is bound to back at that worktree's top, where its agent resumes. It
+    /// reads the end of the transcript, with the lock held: only as an agent
+    /// starts.
+    fn back_to_bound(&self, st: &mut State) {
+        if !st.began {
+            return; // nothing to resume
+        }
+        let Some(top) = self.bound_above(&st.cfg, &st.cfg.cwd) else {
+            return;
+        };
+        if !Path::new(&top).is_dir() {
+            return;
+        }
+        let f = json!({"path": top, "from": st.cfg.cwd});
+        self.event(st, "worktree-bound", f);
+        st.cfg.cwd = top.clone();
+        st.info.cwd = top.clone();
+        st.info.cwd_at = Time::now();
+        self.save_config(st);
+        let h = self.clone();
+        self.go("workspace", move |_| h.note_workspace(&top));
     }
 
     /// Gives the main session what subagent sub ended without reading, so
