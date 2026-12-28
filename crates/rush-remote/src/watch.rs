@@ -96,6 +96,11 @@ impl Seen {
         for (m, l) in lists {
             let busy = busy(l);
             for s in l {
+                // Another machine's, attached here: that machine is asked
+                // itself, and one agent was two alerts.
+                if !s.info.remote.is_empty() {
+                    continue;
+                }
                 // A run's end is told to the session that started it. All
                 // it can want of you is an answer.
                 let m_ = |k: &str| s.info.meta.get(k).map(String::as_str);
@@ -264,6 +269,32 @@ mod tests {
         };
         f(&mut info);
         Session { info, alive: true }
+    }
+
+    /// An attached session is told of once, as its own machine's.
+    #[test]
+    fn an_attached_session_is_told_of_once() {
+        let lists = |needs: &str| {
+            vec![
+                (
+                    "mac".to_string(),
+                    vec![s("l1", |i| {
+                        i.remote = "box".into();
+                        i.remote_id = "r1".into();
+                        i.needs = needs.into();
+                    })],
+                ),
+                ("box".to_string(), vec![s("r1", |i| i.needs = needs.into())]),
+            ]
+        };
+        let mut seen = Seen::new();
+        assert!(seen.look(&lists("")).is_empty());
+        let got: Vec<String> = seen
+            .look(&lists("permission"))
+            .into_iter()
+            .map(|n| n.tag)
+            .collect();
+        assert_eq!(got, ["box/r1"]);
     }
 
     /// Idle with work still running in the background isn't finished, so

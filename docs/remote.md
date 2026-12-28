@@ -410,7 +410,9 @@ server in front of those hosts. This is the simpler plan that replaced
   and key to `POST /api/push` (`{"phone":{token,sandbox,seal}}`), and
   `GET /api/push` says whether this machine can (`phones`). Without a key
   the app looks now and then itself. A session whose subagents are still at
-  work isn't told as finished.
+  work isn't told as finished. One attached from another machine is told of
+  as that machine's, once; when both machines notify the phone, the later
+  alert takes the earlier one's place.
 - **Notifications.** serve can send Web Push (VAPID) to a browser that
   subscribed when there were pages; nothing subscribes now, and the iPhone app
   makes its own alerts. It sends

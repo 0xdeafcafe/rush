@@ -208,8 +208,17 @@ impl Apns {
                 ("apns-push-type", "alert".into()),
                 ("apns-priority", "10".into()),
                 ("apns-expiration", (now + 86_400).to_string()),
-                // One about a session takes the last one's place.
-                ("apns-collapse-id", collapse(&n.tag)),
+                // One about a session takes the last one's place, whichever
+                // machine sent it: each may know the other by a name of its
+                // own, but a session's id is the same to both.
+                (
+                    "apns-collapse-id",
+                    collapse(if n.session.is_empty() {
+                        &n.tag
+                    } else {
+                        &n.session
+                    }),
+                ),
             ],
             body: body(p, n)?,
         })?;
