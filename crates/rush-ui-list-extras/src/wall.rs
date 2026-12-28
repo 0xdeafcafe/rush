@@ -10,7 +10,7 @@
 //! :613, wallWhere :625, wallProject :646, wallFrameClose :665,
 //! wallStream :776, wallDid :853, wallClip :885, wallSpread :901,
 //! wallTick :914, onWallRead :967, wallHint :976, wallKey :1001,
-//! wallClick :1059; what a finished turn wants, as of 3c9343b1: :101,
+//! wallClick :1059; what a finished turn wants, as of aa3d4735: :101,
 //! :499, :580) and workstreams.go:277 (lanesLine). Each running
 //! subagent has a tile of its own beside its agent's (wallItem :125,
 //! wallItems :136, wallGroups :150, wallTile :512, wallSubTile :684).

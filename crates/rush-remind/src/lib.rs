@@ -6,7 +6,7 @@
 //! behind a turn at work. Nothing polls: the process sleeps until the
 //! reminder is due.
 //!
-//! Ported from internal/remind/remind.go:1-332 (with 4b3f2591's selfexe).
+//! Ported from internal/remind/remind.go:1-332 (with bd850fa0's selfexe).
 
 mod local;
 

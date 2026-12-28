@@ -3,7 +3,7 @@
 //! running. rush draws these rows, not the agent. After Go's
 //! internal/ui/panelsubs.go (subsFold/jobsFold :24, subsInPanel :31,
 //! panelSubs :44, jobs :84, job :104, panelRuns.row :140) and jobs.go
-//! (dockJobs :33, jobsWord :410), as of d0df4ab4 and b0cca013.
+//! (dockJobs :33, jobsWord :410), as of 0327be6d and a0782849.
 //!
 //! The subagents and workflows come first, under their heading, two
 //! lines each (panelSubs.subs :52, name :152, doing :166, ran :187,

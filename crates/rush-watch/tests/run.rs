@@ -192,7 +192,7 @@ fn resolve_asks_github_for_a_branch_head_once() {
 
 #[test]
 fn full_sha_widens_a_short_sha_before_asking_for_runs() {
-    let full = "a9b518bf00000000000000000000000000000001";
+    let full = "4fc205d500000000000000000000000000000001";
     let other = "1111111111111111111111111111111111111111";
     type Case = (
         &'static str,
@@ -200,21 +200,21 @@ fn full_sha_widens_a_short_sha_before_asking_for_runs() {
         Option<&'static str>,
         Option<&'static str>,
     );
-    let padded = "  a9b518bf00000000000000000000000000000001\n";
+    let padded = "  4fc205d500000000000000000000000000000001\n";
     let cases: [Case; 7] = [
         // Already full: no asking.
         (full, None, None, Some(full)),
         // The checkout knows it.
-        ("a9b518bf", Some(full), Some(other), Some(full)),
+        ("4fc205d5", Some(full), Some(other), Some(full)),
         // The checkout doesn't; the remote does.
-        ("a9b518bf", None, Some(full), Some(full)),
+        ("4fc205d5", None, Some(full), Some(full)),
         // Neither does.
-        ("a9b518bf", None, None, None),
+        ("4fc205d5", None, None, None),
         // An answer that isn't a full sha is no answer.
-        ("a9b518bf", Some("a9b518bf"), None, None),
-        ("a9b518bf", Some("junk"), Some(full), Some(full)),
+        ("4fc205d5", Some("4fc205d5"), None, None),
+        ("4fc205d5", Some("junk"), Some(full), Some(full)),
         // Output is trimmed.
-        ("a9b518bf", Some(padded), None, Some(full)),
+        ("4fc205d5", Some(padded), None, Some(full)),
     ];
     for (sha, local, remote, want) in cases {
         let got = full_sha(
@@ -226,7 +226,7 @@ fn full_sha_widens_a_short_sha_before_asking_for_runs() {
             Some(w) => assert_eq!(got.as_deref(), Ok(w), "{sha} {local:?} {remote:?}"),
             None => {
                 let e = got.unwrap_err();
-                assert!(e.contains("no commit \"a9b518bf\""), "{e}");
+                assert!(e.contains("no commit \"4fc205d5\""), "{e}");
             }
         }
     }
@@ -235,14 +235,14 @@ fn full_sha_widens_a_short_sha_before_asking_for_runs() {
 #[test]
 fn resolve_widens_a_short_sha_and_labels_it_short() {
     let _home = home();
-    let full = "a9b518bf00000000000000000000000000000001";
+    let full = "4fc205d500000000000000000000000000000001";
     let asked = fake_gh(move |args| {
-        assert_eq!(args.last().unwrap(), "repos/o/r/commits/a9b518bf");
+        assert_eq!(args.last().unwrap(), "repos/o/r/commits/4fc205d5");
         ok(&format!(r#"{{"sha": "{full}"}}"#))
     });
     // Not a checkout: only the remote can say.
-    let t = resolve_run(Path::new("/nonexistent-rush-dir"), "o/r@a9b518bf", "").unwrap();
-    assert_eq!(t.label(), "a9b518b");
+    let t = resolve_run(Path::new("/nonexistent-rush-dir"), "o/r@4fc205d5", "").unwrap();
+    assert_eq!(t.label(), "4fc205d");
     assert_eq!(
         t.runs_path(),
         format!("repos/o/r/actions/runs?head_sha={full}&per_page=100")

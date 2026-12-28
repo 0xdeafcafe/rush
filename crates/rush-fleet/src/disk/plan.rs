@@ -1,6 +1,6 @@
 //! What the rules say to do with the candidates at a level, and why the
 //! rest a rule would act on stay: no disk, no clock, no processes. Ported
-//! from rush-bundled's clean/disk.rs plan as of 239f592a (a working
+//! from rush-bundled's clean/disk.rs plan as of 5bc53a1d (a working
 //! session's target is pruned, never removed whole), reap.rs refusals
 //! (worktrees), and this crate's rules.rs decide (cache folders).
 //!

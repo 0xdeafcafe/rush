@@ -10,7 +10,7 @@
 //! retitleHosted from picker.go:242 and rushmode.go:5440), sleep_host.go:65 (reconnectSleeping: Ensure,
 //! Dial, SendImages), hosted.go:202 (stopTurn's Interrupt), localqueue.go:61
 //! (reply), outside.go:19-22 and :42 (stopOutside with host.StopAll as of
-//! e0f011a4, which moving one to rush mode stops it through,
+//! 18bfa3aa, which moving one to rush mode stops it through,
 //! rushmode.go:5513; replyOutside), machinecare.go:105-109 (a host's
 //! Stop) and :318-320 (StartedBy, Meta's why), and setup.go:420-503
 //! (handOverMessage's work: the conversation carried whole or told, the
@@ -152,6 +152,16 @@ impl Hosts for RushHosts {
 
     fn dial(&self, a: &Agent) -> Result<Arc<dyn Link>, String> {
         self.dial_id(&a.job.id)
+    }
+
+    fn end(&self, a: &Agent) -> Option<Vec<Said>> {
+        let i = rush_host::read_info(&a.job.id).ok()?;
+        let lines = rush_remote::attach::end_of(&i.remote, &i.remote_id).ok()?;
+        let (mut d, mut out) = (Decoder::default(), Vec::new());
+        for l in lines {
+            said(&mut d, &l, &mut out);
+        }
+        Some(out)
     }
 
     fn open(&self, a: &Agent) -> Result<Arc<dyn Link>, Unreached> {
@@ -1333,6 +1343,7 @@ fn said(d: &mut Decoder, l: &[u8], out: &mut Vec<Said>) {
                 exchange: s.exchange,
             },
             Line::Stamp(t) => Said::Stamp(t.to_ms()),
+            Line::Ready => Said::Ready,
             Line::Commands(list) => Said::Event(Event::Commands(Commands { list })),
             Line::Reply { id, body, error } => Said::Reply {
                 id,

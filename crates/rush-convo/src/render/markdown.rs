@@ -133,7 +133,7 @@ pub(crate) fn linked(mut t: Txt, url: &str) -> Txt {
 /// Each markdown image as a chip, each [text](url) as its text, and the
 /// bare URLs between them linked (render.go:1906). A link's words may
 /// span runs already styled, `code` in them keeping its colour, underlined
-/// as a link (render.go:1941, 34dfd2e7).
+/// as a link (render.go:1941, db7ab8e8).
 fn md_links(runs: &[Run], base: Style) -> Txt {
     let s: String = runs.iter().map(|r| r.text.as_str()).collect();
     // Each run's start in s, and its style.

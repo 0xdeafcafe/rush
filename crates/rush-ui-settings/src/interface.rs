@@ -2,7 +2,7 @@
 //! with a preview of the Agents list (and an example Session beside it)
 //! as each look setting has it now. After Go's
 //! internal/ui/settings_interface.go (interfaceSections :12; Group by's
-//! help :40 as of 2e4662ff and 779c3ea7), view.go (listPreview :1526,
+//! help :40 as of 758830ac and cb2b738f), view.go (listPreview :1526,
 //! its list cut short :1741, subLineFade :2113), folders.go:27
 //! (splitProjects), model.go:698 (dockLines) and sidebar.go:25
 //! (groupModes).

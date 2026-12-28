@@ -661,7 +661,7 @@ fn past_results_go_where_they_came() {
     }
 }
 
-// exchange_test.go: TestFoldedResultReadsAsMarkdown, as deecb643 has it.
+// exchange_test.go: TestFoldedResultReadsAsMarkdown, as 0b861f41 has it.
 #[test]
 fn folded_result_reads_as_markdown() {
     let mut s = Session::new();

@@ -387,7 +387,7 @@ fn the_hosts_info_switches_the_model() {
 
 // From its parent's view, a spawned agent's message is queued for its
 // turn's end, or sent now, stopping its turn; one whose turn can't take a
-// message says how to send it now (a88d13b3).
+// message says how to send it now (05fb93c2).
 #[test]
 fn a_spawned_agent_from_its_parents_view() {
     let fake = Fake::new();

@@ -1,6 +1,6 @@
 # Mobile bottle and printed-label fixes
 
-Checked 2026-11-07, based on main `6607b565`. This supersedes the original
+Checked 2026-11-07, based on main `7957c561`. This supersedes the original
 bottle measurements in SLOP-REVIEW.md. Terminal text and product claims remain.
 
 ## What failed, and what was reproduced

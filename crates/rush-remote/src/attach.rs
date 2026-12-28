@@ -692,6 +692,10 @@ impl Bridge {
         }
         let mut rd = BufReader::new(resp.into_body().into_reader());
         let mut resets = 0;
+        // Whether what it held is all in, which the view waits for to show
+        // it whole: serve says so, or, from before it did, a host's info
+        // after its replay does, or a stream gone quiet.
+        let (mut ready, mut heard) = (false, false);
         let mut l = String::new();
         loop {
             if ctx.done() {
@@ -704,8 +708,12 @@ impl Bridge {
                 Ok(_) => {}
             }
             let Some(data) = l.trim_end_matches(['\r', '\n']).strip_prefix("data: ") else {
+                if l.starts_with(':') && !std::mem::replace(&mut ready, true) && !write(READY) {
+                    break;
+                }
                 continue;
             };
+            let kind = kind_of(data);
             let (out, reset) = host_line(&self.p.name, &id, self.pid, data.as_bytes());
             if reset {
                 // The remote started over: a view that redials gets a clean
@@ -719,6 +727,11 @@ impl Bridge {
             if let Some(out) = out
                 && !write(&out)
             {
+                break;
+            }
+            let ends = kind == "ready" || kind == "info" && heard;
+            heard |= !matches!(kind.as_str(), "info" | "cut" | "stamp");
+            if ends && !std::mem::replace(&mut ready, true) && !write(READY) {
                 break;
             }
         }
@@ -832,6 +845,82 @@ fn host_error(msg: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({ "type": "agtop_error", "error": msg })).unwrap_or_default()
 }
 
+/// What a view is told once a conversation is all in ([`rush_host::lines`]).
+const READY: &[u8] = br#"{"type":"agtop_ready"}"#;
+
+/// What kind of event one of serve's lines is, "" when it isn't one.
+fn kind_of(data: &str) -> String {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct K {
+        t: String,
+    }
+    serde_json::from_str::<K>(data).unwrap_or_default().t
+}
+
+/// How long the end of a conversation may take to come.
+const END_WITHIN: Duration = Duration::from_secs(10);
+/// The most of it that's read.
+const END_MOST: u64 = 8 << 20;
+
+/// The last messages of session rid on machine, as its host would have
+/// said them, each after when it was said: what a view opens on while the
+/// whole of it is on its way. It's the page the iPhone app opens on.
+/// Waits.
+pub fn end_of(machine: &str, rid: &str) -> Result<Vec<Vec<u8>>, String> {
+    if !valid_remote_id(rid) {
+        return Err("no such session".into());
+    }
+    let p = current().peer(machine).ok_or("no such machine")?;
+    let (by, sign) = p.sign()?;
+    let agent: ureq::Agent = crate::client::agent_for(&p)?
+        .timeout_global(Some(END_WITHIN))
+        .build()
+        .into();
+    let r = agent
+        .get(&format!(
+            "{}/api/sessions/{rid}/events?resume=1&tail=1&slim=1",
+            p.url
+        ))
+        .header(by, &sign)
+        .call()
+        .map_err(|e| e.to_string())?;
+    if r.status().as_u16() != 200 {
+        return Err(status_line(r.status().as_u16()));
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct At {
+        at: i64,
+    }
+    let mut rd = BufReader::new(std::io::Read::take(r.into_body().into_reader(), END_MOST));
+    let (mut out, mut l, mut was) = (Vec::new(), String::new(), 0);
+    loop {
+        l.clear();
+        match rd.read_line(&mut l) {
+            Ok(0) => return Err("it ended part way".into()),
+            Err(e) => return Err(e.to_string()),
+            Ok(_) => {}
+        }
+        let Some(data) = l.trim_end().strip_prefix("data: ") else {
+            continue;
+        };
+        if kind_of(data) == "ready" {
+            return Ok(out);
+        }
+        let At { at } = serde_json::from_str(data).unwrap_or_default();
+        if at > 0 && at != was {
+            was = at;
+            out.push(
+                json!({ "type": "agtop_time", "t": at })
+                    .to_string()
+                    .into_bytes(),
+            );
+        }
+        out.extend(host_line(machine, "", 0, data.as_bytes()).0);
+    }
+}
+
 /// One of serve's event lines ({"t":…,"e":…}) as the line a host would
 /// have sent, None for ones with no use; true says the stream began again.
 pub fn host_line(machine: &str, id: &str, pid: i64, data: &[u8]) -> (Option<Vec<u8>>, bool) {
@@ -858,7 +947,7 @@ pub fn host_line(machine: &str, id: &str, pid: i64, data: &[u8]) -> (Option<Vec<
     let s = |v: Value| v.as_str().unwrap_or_default().to_string();
     let line = match w.t.as_str() {
         "reset" => return (None, true),
-        "cut" | "" => return (None, false),
+        "cut" | "ready" | "" => return (None, false),
         "info" => {
             let Ok(i) = serde_json::from_str::<Info>(e) else {
                 return (None, false);

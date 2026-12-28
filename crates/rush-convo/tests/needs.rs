@@ -22,7 +22,7 @@ fn needs_session() -> Session {
     s.feed(done(0.0), at(2));
     s.feed(sent("and the other one"), at(10));
     s.feed(
-        say("The Claude Code change is merged into main as `de90d0e3`. It merged cleanly, rush builds, \
+        say("The Claude Code change is merged into main as `110a550a`. It merged cleanly, rush builds, \
              and the new test passes on main. I haven't pushed it. It takes effect for sessions started after rush is rebuilt."),
         at(11),
     );
@@ -198,8 +198,8 @@ fn needs_ref_round_trips() {
 fn quote_found() {
     for (text, q, want) in [
         (
-            "merged as `de90d0e3`.\nI  haven't pushed it.",
-            "merged as de90d0e3. I haven't pushed it",
+            "merged as `110a550a`.\nI  haven't pushed it.",
+            "merged as 110a550a. I haven't pushed it",
             true,
         ),
         ("**Push** it now", "push it", true),

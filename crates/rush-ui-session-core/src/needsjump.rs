@@ -13,6 +13,11 @@ pub fn key(m: &mut Model, k: &Press) -> Out {
     if k.s != "ctrl+n" || m.sheet.is_some() || m.confirm.is_some() || m.on_place() {
         return Out::Pass;
     }
+    go(m)
+}
+
+/// Opens the agent that has waited longest for you, when one has.
+pub fn go(m: &mut Model) -> Out {
     let Some((_, key, _)) = m.waiting_elsewhere() else {
         return Out::Pass;
     };

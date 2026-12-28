@@ -9,6 +9,11 @@
   Before committing: `cargo fmt --all`.
 - `rush-core`, `rush-hl`, `rush-convo` stay free of terminal and platform
   code. Only `rush-draw` knows ratatui/crossterm.
+- A conversation opens on its last messages, at the bottom, at once, on
+  every surface and from any machine; older ones load out of sight or as
+  you scroll up. It is never seen filling in from the top: not on opening,
+  not on reconnecting, not when a connection is cut. `tests_elsewhere.rs`
+  holds this for other machines' sessions.
 - Performance claims need numbers: criterion benches, and
   `/usr/bin/footprint -p <pid>` for memory (not RSS).
 - Tests go through public APIs, are table-driven for encodings, and never

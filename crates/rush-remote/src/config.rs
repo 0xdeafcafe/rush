@@ -158,13 +158,16 @@ impl Peer {
         if self.token.is_empty() || v.service().is_none() {
             return Ok(());
         }
-        let key = format!("machine-{}", hex(&rand_bytes(8)));
-        v.put(&key, self.token.as_bytes())
-            .map_err(|e| format!("the keychain didn't take the sign-in: {e}"))?;
-        // Only let go of here once it's sure to be there.
-        if v.get(&key).ok().as_deref() != Some(self.token.as_bytes()) {
-            let _ = v.forget(&key);
-            return Err("the keychain didn't keep the sign-in: unlock it and try again".into());
+        let key = format!("{ITEM}{}", hex(&rand_bytes(8)));
+        if let Err(e) = keep_item(&key, &self.token) {
+            // Over SSH it won't open, and to serve it does.
+            if !crate::own::keep(&key, &self.token) {
+                return Err(e);
+            }
+            // Nor would it say here what serve just put there.
+            let mut have = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+            have.get_or_insert_default()
+                .insert(key.clone(), self.token.clone());
         }
         (self.key, self.token) = (key, String::new());
         Ok(())
@@ -181,6 +184,27 @@ impl Peer {
             h.remove(&self.key);
         }
     }
+}
+
+/// What the keychain items of the machines' sign-ins start with.
+const ITEM: &str = "machine-";
+
+/// Whether key is the name [`Peer::keep`] gives an item.
+pub(crate) fn is_item(key: &str) -> bool {
+    key.strip_prefix(ITEM)
+        .is_some_and(|k| k.len() == 16 && k.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Puts token in the keychain as key, and is sure it's there.
+pub(crate) fn keep_item(key: &str, token: &str) -> Result<(), String> {
+    let v = rush_state::vault();
+    v.put(key, token.as_bytes())
+        .map_err(|e| format!("the keychain didn't take the sign-in: {e}"))?;
+    if v.get(key).ok().as_deref() != Some(token.as_bytes()) {
+        let _ = v.forget(key);
+        return Err("the keychain didn't keep the sign-in: unlock it and try again".into());
+    }
+    Ok(())
 }
 
 /// Moves the sign-ins a remote.json from before still has written in it to

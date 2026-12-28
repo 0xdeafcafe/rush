@@ -1,7 +1,7 @@
 //! The agent list, in the rail look and the classic: sections, projects,
 //! rows, columns. After Go's
 //! internal/ui/model.go (rebuild :2215, sections :2150, stale :2612,
-//! asks :2620, waitedLess/stoppedLess/runLess :2537-2620, as of a4c94f59,
+//! asks :2620, waitedLess/stoppedLess/runLess :2537-2620, as of df0b3351,
 //! noteRuns :2572, sectionMeta :2644, move :2069, items :2090),
 //! view.go (listLines :1619, listRowLine :1749, rowWash :1785,
 //! sectionLine :1803, colWidths :1937, columnHeader :1965, nameColumn
@@ -11,18 +11,18 @@
 //! main's latest the row's badges and pluginStatus :2334, badges :2621),
 //! rail.go
 //! (railColor :28, railSection :43, railLast :59, agentWhere :76, To
-//! land and its tag as of 2e4662ff: model.go:2282, rail.go:39 and :96;
-//! what a finished turn wants as of 779c3ea7 and 3c9343b1: model.go:2285,
+//! land and its tag as of 758830ac: model.go:2282, rail.go:39 and :96;
+//! what a finished turn wants as of cb2b738f and aa3d4735: model.go:2285,
 //! rail.go:101, view.go:1787 rowWash, :2209 agentLine, :2439 rowSummary;
 //! railRows :150), folders.go (folderKey :68, folderTitles :85, treeOf
 //! :122), wall.go:646 (wallProject, projectTint), location.go:47
 //! (locationSummary) and host/tmp.go:39 (IsTemp). As of main's latest:
 //! rebuild model.go:2221 (Done and Pinned, Scratch, a section split by
 //! project :2346), rail.go (agentWhere :80, startedBy :130 as of
-//! df3a73ef, whereGit :145, prShort :155, railProject :178, nested :184,
+//! b7403f71, whereGit :145, prShort :155, railProject :178, nested :184,
 //! statusShort :227), the classic look's rows (view.go:1578
 //! drawAgentRow, :1624 listLines, :1754 listRowLine, :1810 sectionLine,
-//! :2195 soloTree, :2336 the row's end tag as of 2e4662ff; folders.go:197
+//! :2195 soloTree, :2336 the row's end tag as of 758830ac; folders.go:197
 //! projectLine, :309 treeLine, :319 treeTag) and subrows.go's rows.
 //! Rust-only: Go's list also laid rooms out, a room one row with its
 //! members under it (roomrows.go); rooms were removed 2026-11-23.
@@ -1852,7 +1852,7 @@ impl Model {
         let (summary, sum_color, just) = self.row_summary(i);
         let mut room = w as isize - 3 - rt.width() as isize;
         // What's left before Earlier has it, at the row's end: the rail
-        // look says it under the name (view.go:2336, as of 2e4662ff).
+        // look says it under the name (view.go:2336, as of 758830ac).
         let mut land = None;
         if !self.cfg.rail()
             && let Some(t) = land_of(self, a).tag()
@@ -2196,7 +2196,7 @@ fn tree_line(tree: &str, w: usize) -> Line {
 /// The second line of a session a plugin started: rush's name and the
 /// job for one of rush's own (the cleanup agent), or the plugin's name
 /// for one you installed; then why it was started. None for any other
-/// session (rail.go:130 startedBy, as of df3a73ef).
+/// session (rail.go:130 startedBy, as of b7403f71).
 pub fn started_by(a: &Agent) -> Option<Line> {
     if a.started_by.is_empty() {
         return None;

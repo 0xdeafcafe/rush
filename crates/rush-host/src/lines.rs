@@ -28,6 +28,9 @@ pub const TYPE_CONTEXT: &str = "agtop_context";
 pub const TYPE_REPLY: &str = "agtop_reply";
 pub const TYPE_TIME: &str = "agtop_time";
 pub const TYPE_ERROR: &str = "agtop_error";
+/// Another machine's conversation is all in: what follows is new. Only
+/// rush-remote's stand-in for its host says it (Rust-only).
+pub const TYPE_READY: &str = "agtop_ready";
 /// A line carrying one of rush's own events: every agent's but Claude
 /// Code's, whose own lines go to clients that don't read events.
 pub const TYPE_EVENT: &str = "agtop_ev";
@@ -44,6 +47,8 @@ pub enum Line {
     Sent(Sent),
     /// When the output that follows it happened.
     Stamp(Time),
+    /// All of the conversation so far has been said.
+    Ready,
     /// The session's slash commands.
     Commands(Vec<Command>),
     /// The answer to a control request a client passed through with ask:
@@ -69,6 +74,7 @@ impl std::fmt::Debug for Line {
             Line::Error(e) => write!(f, "Error({e})"),
             Line::Sent(s) => write!(f, "Sent({:?})", s.text),
             Line::Stamp(t) => write!(f, "Stamp({t})"),
+            Line::Ready => write!(f, "Ready"),
             Line::Commands(c) => write!(f, "Commands({})", c.len()),
             Line::Reply { id, .. } => write!(f, "Reply({id})"),
             Line::Context(_) => write!(f, "Context"),
@@ -122,7 +128,7 @@ pub fn is_host_line(l: &[u8]) -> bool {
         #[serde(default)]
         agtop_sent: bool,
     }
-    const OWN: [&str; 8] = [
+    const OWN: [&str; 9] = [
         TYPE_INFO,
         TYPE_ANSWERED,
         TYPE_ERROR,
@@ -130,6 +136,7 @@ pub fn is_host_line(l: &[u8]) -> bool {
         TYPE_REPLY,
         TYPE_CONTEXT,
         TYPE_TIME,
+        TYPE_READY,
         TYPE_EVENT,
     ];
     serde_json::from_slice::<T>(l)
@@ -216,6 +223,7 @@ pub fn decode(line: &[u8]) -> Result<Line, DecodeError> {
             return Ok(Line::Context(Box::new(c)));
         }
         TYPE_TIME => return Ok(Line::Stamp(Time::from_ms(h.t))),
+        TYPE_READY => return Ok(Line::Ready),
         TYPE_EVENT => {
             let ev = h.ev.map_or("null", RawValue::get);
             return event::unmarshal(ev.as_bytes())

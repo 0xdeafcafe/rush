@@ -6,7 +6,7 @@
 //! at a time (remind.rs). An agent that only runs MCP servers as processes
 //! runs `rush mcp-tools`: serve.
 //! Ported from internal/agtools/agtools.go:1-320 (the view tool's words
-//! as of 66b8fb4e, since given the rules agents missed most: the chat
+//! as of 6258a851, since given the rules agents missed most: the chat
 //! and the room).
 
 mod agents;

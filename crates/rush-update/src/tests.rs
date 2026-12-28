@@ -654,7 +654,7 @@ fn archive_is_bounded() {
 
 const RELEASES: &str = "/repos/0xdeafcafe/rush/releases?per_page=30";
 
-const NIGHTLY_BODY: &str = "Automated nightly build of c5d6835f. macOS binaries are ad-hoc or Developer ID signed depending on repository secrets. Not for production use.
+const NIGHTLY_BODY: &str = "Automated nightly build of fe352415. macOS binaries are ad-hoc or Developer ID signed depending on repository secrets. Not for production use.
 
 ## Since the last nightly
 
@@ -962,6 +962,12 @@ fn inside(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name)).unwrap_or_default()
 }
 
+/// As Homebrew leaves the rush it installs.
+fn read_only(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555)).unwrap();
+}
+
 // Installed with nobody asking: a newer release is put in place once it
 // starts, and nothing is done when none is newer.
 #[test]
@@ -976,6 +982,7 @@ fn a_release_installs_by_itself() {
     let (bin, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let exe = bin.path().join("rush");
     std::fs::write(&exe, "old rush").unwrap();
+    read_only(&exe);
     let run = |cur: &str| {
         let ok = |p: &Path| {
             assert_eq!(p, exe);
@@ -1010,6 +1017,7 @@ fn a_release_that_does_not_start_is_undone() {
     let f = std::fs::File::options().write(true).open(&exe).unwrap();
     f.set_modified(old).unwrap();
     drop(f);
+    read_only(&exe);
     let bad = |p: &Path| match std::fs::read_to_string(p).unwrap().as_str() {
         "broken rush" => Err("killed".to_string()),
         _ => Ok(()),
@@ -1051,4 +1059,17 @@ fn a_brew_upgrade_that_breaks_off_is_put_back() {
     assert_eq!(*looked.borrow(), [prefix.path().join("opt/rush/bin/rush")]);
     assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
     assert!(!state.path().join(UNDONE).exists(), "it may work next time");
+}
+
+// A brew that's stuck is ended, and says so, rather than waited on for ever.
+#[test]
+fn a_stuck_brew_is_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let brew = d.path().join("brew");
+    std::fs::write(&brew, "#!/bin/sh\nexec tail -f /dev/null\n").unwrap();
+    std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = run_brew(&brew, &["update"], &[], &Quiet, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+    assert!(e.to_string().contains("Homebrew is stuck"), "{e}");
 }

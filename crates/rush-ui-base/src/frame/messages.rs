@@ -1,5 +1,5 @@
 //! What rush says, each kind in its own place (Go's internal/ui/
-//! messages.go, as of 381b0aec): an answer to a key you pressed (said,
+//! messages.go, as of a46047f9): an answer to a key you pressed (said,
 //! or refused) on the line under the box in plain text, gone in a few
 //! seconds (flash :55, flashFor :52); something that broke (failed) on
 //! the same line in red until the next key (fail :63, keyClearsFailure
@@ -8,7 +8,7 @@
 //! :146) and under the feed at the foot of the list (newsDock :158, its
 //! clicks clickNews :185), until seen (unseenNews :112, seeNews :123,
 //! openNewsRef :136); never beside a conversation, since it isn't that
-//! agent's (8f2c1c99). Everything said goes in the log, the last
+//! agent's (c3de78ab). Everything said goes in the log, the last
 //! 50 (logKept :47), which #log opens newest first (logSheet :200-268).
 
 use rush_core::text::{Line, width};

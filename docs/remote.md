@@ -30,7 +30,13 @@ server in front of those hosts. This is the simpler plan that replaced
     with the host's replay first. A host that isn't running sends its saved
     transcript tail instead. Reading never wakes a sleeping host. History
     starts with the transcript's last 600 events (a `cut` event says there's
-    more). `?full=1` sends up to 50,000 events for `rush remote attach`.
+    more). `?full=1` sends up to 50,000 events, from the start, then
+    `ready`: for `rush remote attach`. A view never draws those as they
+    come. It opens at the bottom on the last messages (the app's
+    `?resume=1&tail=1&slim=1`, asked for beside it), puts the whole
+    together out of sight, and swaps it in once `ready` is said, with
+    what's on screen staying where it is. A connection cut part way leaves
+    the last messages up.
     An app uses `?resume=1&tail=1`. A fresh load shows up to 80 recent
     messages, sent prompts and turn ends at `ready`. The server keeps the
     page within 256 KiB unless the newest record alone exceeds it. Pending
@@ -128,7 +134,9 @@ server in front of those hosts. This is the simpler plan that replaced
   Machines reach each other over Tailscale, with no enrolment or node channel.
 - **Rush on the machine itself** asks serve for a pairing code, the paired
   devices and to unpair one over `serve.sock` in rush's folder, which only
-  you can open: over SSH macOS won't give it the token.
+  you can open: over SSH macOS won't give it the token. A machine connected
+  over SSH has its sign-in put in the keychain by serve the same way; the
+  socket never says one.
 - **Auth.** Each serve has one random token in the keychain, or `remote-token` (0600) where there's none. Native
   clients (rush on another machine, a hub) send it as `Authorization: Bearer`.
   A device signs in once, with the token or a pairing code, at `/api/login`,
@@ -162,6 +170,8 @@ server in front of those hosts. This is the simpler plan that replaced
   (`rust-update-before`), and that release isn't tried again
   (`rust-update-undone`). A rush built from source is never replaced. With
   it off, installing is yours: the terminal's update key, or `rush update`.
+  Homebrew is ended once it says nothing for 10 minutes, and tried again
+  later: on a drive that never answers it would wait for ever.
 - **Sessions move with nobody there.** While no rush is open to do it,
   serve asks the sessions on an older rush to move onto the installed one,
   in place, each minute until none is left that can.

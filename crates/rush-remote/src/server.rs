@@ -883,8 +883,8 @@ impl Server {
     }
 
     /// What rush on this machine may ask over the socket only you can open
-    /// (own.rs), needing no token: a pairing code, the devices, and to
-    /// unpair one.
+    /// (own.rs), needing no token: a pairing code, the devices, to unpair
+    /// one, and to put a new sign-in to another machine in the keychain.
     pub(crate) fn own(&self, method: &str, path: &str) -> Response {
         let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match (method, segs.as_slice()) {
@@ -893,6 +893,7 @@ impl Server {
             ("POST", ["api", "devices", id, "revoke"]) if !id.is_empty() => {
                 self.revoke_device(id, None)
             }
+            ("POST", ["api", "keep", key, token]) if !token.is_empty() => keep_sign_in(key, token),
             _ => fail(404, "that isn't answered here"),
         }
     }
@@ -2496,10 +2497,14 @@ impl Replay {
         if self.failed {
             return false;
         }
-        if !self.enabled || !self.replaying {
+        if !self.replaying {
             return true;
         }
         self.replaying = false;
+        if !self.enabled {
+            // For rush on another machine, which shows it once it's all in.
+            return sse(w, Some(br#"{"t":"ready"}"#));
+        }
         if !self.after.is_empty() {
             // A rewrite or rolling window changed the prefix. Ask for a
             // fresh snapshot, clearing EventSource's automatic cursor.
@@ -2910,6 +2915,21 @@ pub(crate) fn write_json<T: Serialize + ?Sized>(v: &T) -> Response {
     r.set("Content-Type", "application/json");
     r.set("Cache-Control", "no-store");
     r
+}
+
+/// Puts a new sign-in in the keychain: never over one that's there, and
+/// nothing but a machine's.
+fn keep_sign_in(key: &str, token: &str) -> Response {
+    if !crate::config::is_item(key) || rush_state::vault().get(key).is_ok() {
+        return fail(400, "that's no new sign-in");
+    }
+    if rush_state::vault().service().is_none() {
+        return fail(503, "there's no keychain here");
+    }
+    match crate::config::keep_item(key, token) {
+        Ok(()) => write_json(&serde_json::json!({ "kept": true })),
+        Err(e) => fail(503, &e),
+    }
 }
 
 /// An error answer.

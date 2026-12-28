@@ -4,7 +4,7 @@
 //! checkHarnesses :61, recheckAfter :99, updateHarness :107, updatesPage
 //! :215, updatesSections :219, updateKey :238, updateLine :253, rushRow
 //! :265, harnessRow :310, hostsRow :337, goneNote :201, watchHosts
-//! :143-200 as of c075468d, startStamp :45), reload.go:134 (watchBinary)
+//! :143-200 as of 725b08b8, startStamp :45), reload.go:134 (watchBinary)
 //! and internal/harnessup's Check :76 (which harnesses, and where their
 //! programs really are).
 //!

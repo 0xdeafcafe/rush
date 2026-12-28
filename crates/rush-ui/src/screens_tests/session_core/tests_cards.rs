@@ -1328,3 +1328,89 @@ fn the_same_decisions_answers_go_once() {
         }
     }
 }
+
+/// Answering a card says how many more agents wait and what the next one
+/// asks, on a row of its own; ctrl+n (or a click on it) opens that one.
+/// It's gone once you type, in another conversation, and with nobody
+/// waiting.
+#[test]
+fn an_answer_says_who_waits_next() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut m = hosted(&d, &fake, 1);
+    (m.w, m.h) = (110, 40);
+    turns(&mut m, 2);
+    let row = |m: &mut Model| {
+        let all = m.frame();
+        all.iter()
+            .map(|l| l.plain())
+            .position(|l| l.contains("more waiting"))
+            .map(|y| (y, all[y].plain().trim().to_string()))
+    };
+    let answer = |id: &str| Act::Answer {
+        id: id.into(),
+        text: format!("1a. Gate: {id}"),
+    };
+    act(&mut m, answer("q0"));
+    assert_eq!(row(&mut m), None, "nobody else waits");
+
+    for (key, name, at, needs, topics) in [
+        ("default/new", "login fix", 1_000, "run: cargo test", ""),
+        (
+            "default/old",
+            "tax rounding",
+            60_000,
+            "1 decision",
+            "Merge to main",
+        ),
+    ] {
+        let mut a = m.agents[0].clone();
+        a.key = key.into();
+        a.job.id = key.into();
+        a.display_name = name.into();
+        a.job.state = rush_core::agent::State::Blocked;
+        a.job.updated_at = m.now - at;
+        a.job.needs = needs.into();
+        a.seen = false;
+        a.decides = !topics.is_empty();
+        a.decisions_key = topics.into();
+        m.agents.push(a);
+    }
+    m.roots.resize(m.agents.len(), String::new());
+    m.rebuild();
+    core(&mut m).answered = None;
+    assert_eq!(row(&mut m), None, "nothing answered here yet");
+
+    act(&mut m, answer("q1"));
+    let (_, said) = row(&mut m).expect("the next one");
+    assert!(
+        said.contains("2 more waiting · ctrl+n tax rounding: \"Merge to main\""),
+        "{said}"
+    );
+
+    super::tests::press(&mut m, "h");
+    assert_eq!(row(&mut m), None, "typing puts it away");
+    super::tests::press(&mut m, "backspace");
+    assert_eq!(row(&mut m), None);
+
+    act(&mut m, answer("q2"));
+    let (y, _) = row(&mut m).expect("answered again");
+    let x = rush_core::text::width(said_before(&m.frame()[y].plain(), "tax"));
+    for kind in [
+        rush_draw::MouseKind::Down(rush_draw::Button::Left),
+        rush_draw::MouseKind::Up(rush_draw::Button::Left),
+    ] {
+        m.mouse_event(&crate::frame::Mouse {
+            kind,
+            x: x as u16,
+            y: y as u16,
+            mods: Default::default(),
+        });
+    }
+    assert_eq!(m.session.as_ref().unwrap().key, "default/old");
+    assert_eq!(row(&mut m), None, "it was the other conversation's");
+}
+
+fn said_before<'a>(s: &'a str, what: &str) -> &'a str {
+    &s[..s.find(what).unwrap()]
+}

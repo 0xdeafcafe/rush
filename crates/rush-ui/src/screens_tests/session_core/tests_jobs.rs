@@ -241,7 +241,7 @@ fn a_finished_tasks_step() {
 
 /// In the views panel beside the conversation, a run's row opens it, a
 /// workflow's opens with its agents, a task's opens its step
-/// (agentviews.go:908-916, d0df4ab4).
+/// (agentviews.go:908-916, 0327be6d).
 #[test]
 fn the_panels_runs_open_on_a_click() {
     use crate::screens::plugin_ui::views::beside::on_click;

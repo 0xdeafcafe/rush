@@ -330,6 +330,18 @@ fn send_op(m: &mut Model, key: &str, op: Op) -> Out {
 
 /// Does what a card asks on session key.
 fn act(m: &mut Model, key: &str, a: Act) -> Out {
+    if matches!(
+        a,
+        Act::Allow { .. }
+            | Act::Deny { .. }
+            | Act::Answer { .. }
+            | Act::DismissDecisions(_)
+            | Act::AnswerSub { .. }
+            | Act::AnswerSubQuestion { .. }
+            | Act::AnswerSubDecisions { .. }
+    ) {
+        super::nextup::answered(m, key);
+    }
     match a {
         Act::Allow {
             id,

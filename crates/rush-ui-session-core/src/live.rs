@@ -32,6 +32,13 @@
 //! a rewind's message goes back in the box once its host is reached
 //! again (rushmode.go:2156).
 
+//!
+//! Another machine's session (Rust-only) has no transcript here to open
+//! on. Its last messages are asked for beside the dial (`Hosts::end`) and
+//! shown at once, at the bottom; the whole of it, which comes from its
+//! start, is put together on the link's own thread ([`Coming`]) and takes
+//! their place once it's all in, nothing on screen moving.
+
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -189,6 +196,22 @@ fn early(m: &mut Model, key: &str, a: &rush_core::agent::Agent) {
     let reg = m.reg.clone();
     let a = a.clone();
     let key = key.to_string();
+    if !a.peer.is_empty() {
+        let h = hosts(m);
+        m.later(
+            move || {
+                let mut s = Session::new();
+                let mut now = rush_core::time::now();
+                for l in h.end(&a)? {
+                    apply_said(&mut s, l, &mut now, &mut String::new());
+                }
+                s.partial = true;
+                (!s.turns.is_empty()).then_some(s)
+            },
+            move |m, s: Option<Session>| took_end(m, &key, s),
+        );
+        return;
+    }
     m.later(
         move || {
             let s = read_early(&reg, &a, rush_core::time::now()).map(|(s, ..)| s);
@@ -250,6 +273,103 @@ pub fn read_early(
     let was = std::fs::metadata(&p.path).ok();
     let s = p.tail();
     (!s.turns.is_empty()).then_some((s, p.path, was))
+}
+
+/// The last messages of another machine's session: shown unless the whole
+/// of it got here first.
+fn took_end(m: &mut Model, key: &str, s: Option<Session>) -> Out {
+    let Some(mut s) = s else { return Out::Idle };
+    let Some(v) = view_of(m, key) else {
+        return Out::Idle;
+    };
+    // Not over what's all in; over the start of one cut short, yes.
+    if !v.sess.turns.is_empty() && !v.sess.partial {
+        return Out::Idle;
+    }
+    s.info = std::mem::take(&mut v.sess.info);
+    v.sess = s;
+    v.read = true;
+    v.pos = Pos::End;
+    m.answered(); // "connecting to …" goes now
+    Out::Draw
+}
+
+/// Another machine's conversation as it comes, from its start: put
+/// together here, on the link's thread, until all of it is in.
+#[derive(Default)]
+struct Coming {
+    sess: Session,
+    /// Some of the conversation has come.
+    heard: bool,
+    now: Ms,
+    model: String,
+}
+
+impl Coming {
+    /// Takes a batch: what of it the view needs now (the host's info,
+    /// errors, answers to what it asked), and, once all is in, what came
+    /// after; true then. All is in when it's said to be, or, from a rush
+    /// that doesn't say, at the info that ends a host's replay.
+    fn add(&mut self, batch: Vec<Said>) -> (Vec<Said>, bool) {
+        let mut out = Vec::new();
+        let mut lines = batch.into_iter();
+        for s in lines.by_ref() {
+            match s {
+                Said::Ready => {
+                    out.extend(lines);
+                    return (out, true);
+                }
+                Said::Info(_) => {
+                    apply_said(&mut self.sess, s.clone(), &mut self.now, &mut self.model);
+                    out.push(s);
+                    if self.heard {
+                        out.extend(lines);
+                        return (out, true);
+                    }
+                }
+                Said::Error(_) | Said::Reply { .. } | Said::Context(_) => out.push(s),
+                s => {
+                    self.heard |= !matches!(s, Said::Stamp(_));
+                    apply_said(&mut self.sess, s, &mut self.now, &mut self.model);
+                }
+            }
+        }
+        (out, false)
+    }
+}
+
+/// All of another machine's conversation is in: it takes the place of its
+/// last messages, or of what the view had from before the link was
+/// dialled again, where it was scrolled to staying put. Cut short (not
+/// all), it's shown only where there was nothing: the last messages are
+/// worth more than the first.
+fn took_coming(m: &mut Model, key: &str, r#gen: u64, mut whole: Session, all: bool) -> Out {
+    let now = m.now;
+    let c = conn(m, key);
+    if c.link_gen != r#gen || !std::mem::take(&mut c.coming) {
+        return Out::Idle;
+    }
+    let Some(v) = view_of(m, key) else {
+        return Out::Idle;
+    };
+    if all || v.sess.turns.is_empty() {
+        whole.partial = !all;
+        v.take_whole(whole);
+    }
+    v.read = true;
+    let Some(v) = [m.session.as_ref(), m.pane.as_ref()]
+        .into_iter()
+        .flatten()
+        .chain(m.tiles.values())
+        .find(|v| v.key == key)
+    else {
+        return Out::Draw;
+    };
+    if let Some(c) = m.kept.get::<Core>().conns.get_mut(key) {
+        c.out.settle(&v.sess, c.base.info.queue.len(), now);
+    }
+    m.answered();
+    Out::Draw
 }
 
 /// A live session's transcript end read (early): shown while its host
@@ -420,10 +540,19 @@ fn open_link(
     c.keep = whole.is_some();
     let early =
         std::mem::take(&mut c.early) && view_of(m, key).is_some_and(|v| !v.sess.turns.is_empty());
+    let elsewhere = m.sender().is_some() && agent(m, key).is_some_and(|a| !a.peer.is_empty());
     let c = conn(m, key);
     c.shadow = None;
     c.shadow_until = None;
-    if carry {
+    // Its stream starts over from the top each time, woken or not.
+    c.coming = elsewhere;
+    if c.coming {
+        // What it shows stays until the whole of it is in.
+        if let Some(v) = view_of(m, key) {
+            v.tail = None;
+            v.err.clear();
+        }
+    } else if carry {
         // The conversation stays as it is; the host's lines go on after it.
         if let Some(v) = view_of(m, key) {
             v.tail = None;
@@ -598,7 +727,7 @@ fn apply_said(s: &mut Session, said: Said, now: &mut Ms, model: &mut String) {
             take_info(&mut s.info, &i);
             model.clone_from(&i.model);
         }
-        Said::Error(_) | Said::Reply { .. } | Said::Context(_) => {}
+        Said::Ready | Said::Error(_) | Said::Reply { .. } | Said::Context(_) => {}
     }
 }
 
@@ -821,6 +950,7 @@ fn follow(m: &mut Model, key: &str, link: Arc<dyn Link>, r#gen: u64, stop: Arc<A
     // waits (see Gathered::post).
     let tx = tx.lane(2);
     let key = key.to_string();
+    let mut coming = conn(m, &key).coming.then(Coming::default);
     let spawned = std::thread::Builder::new()
         .name("rush-host-lines".into())
         .spawn(move || {
@@ -830,7 +960,25 @@ fn follow(m: &mut Model, key: &str, link: Arc<dyn Link>, r#gen: u64, stop: Arc<A
                 r#gen,
                 q: Mutex::new(Queue::default()),
             });
-            link.follow(&mut |batch| !stop.load(Ordering::Relaxed) && g.add(batch, false));
+            link.follow(&mut |batch| {
+                if stop.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let Some(c) = coming.as_mut() else {
+                    return g.add(batch, false);
+                };
+                let (now, ended) = c.add(batch);
+                if ended && let Some(c) = coming.take() {
+                    g.whole(c.sess, true);
+                }
+                now.is_empty() || g.add(now, false)
+            });
+            // Gone before it was all in.
+            if let Some(c) = coming.take()
+                && !stop.load(Ordering::Relaxed)
+            {
+                g.whole(c.sess, false);
+            }
             if !stop.load(Ordering::Relaxed) {
                 g.add(Vec::new(), true);
             }
@@ -854,6 +1002,9 @@ struct Gathered {
 
 #[derive(Default)]
 struct Queue {
+    /// Another machine's conversation, and whether it's all of it:
+    /// before what's said.
+    whole: Option<(Box<Session>, bool)>,
     said: VecDeque<Said>,
     /// The host has gone: said once all of `said` is taken.
     closed: bool,
@@ -880,6 +1031,13 @@ impl Gathered {
         self.post(false)
     }
 
+    /// Hands the UI another machine's conversation, now it's all in, or
+    /// what came of it.
+    fn whole(self: &Arc<Self>, s: Session, all: bool) {
+        self.lock().whole = Some((Box::new(s), all));
+        self.add(Vec::new(), false);
+    }
+
     /// Sends the UI a message to take what's gathered. The lane holds two
     /// and only one is ever waiting, so it never waits; from the UI thread
     /// (more left after a turn) it's tried, never waited for.
@@ -895,6 +1053,8 @@ impl Gathered {
     /// The UI's turn: takes up to TAKE_MAX of what's gathered, and asks
     /// for another turn for the rest.
     fn take(self: &Arc<Self>, m: &mut Model) -> Out {
+        let whole = self.lock().whole.take();
+        let shown = whole.map(|(s, all)| took_coming(m, &self.key, self.r#gen, *s, all));
         let (batch, closed, more) = {
             let mut q = self.lock();
             let n = q.said.len().min(TAKE_MAX);
@@ -909,7 +1069,7 @@ impl Gathered {
             self.lock().posted = false;
         }
         if batch.is_empty() && !closed {
-            return Out::Idle;
+            return shown.unwrap_or(Out::Idle);
         }
         take(m, &self.key, self.r#gen, batch, closed)
     }
@@ -986,7 +1146,8 @@ fn take_batch(m: &mut Model, key: &str, r#gen: u64, batch: Vec<Said>, closed: bo
         v.take_whole(sh);
         v.sess.info = info;
     }
-    v.read = true;
+    // Still on its way, the view says so: nothing yet isn't nothing said.
+    v.read |= !c.coming;
     let sess = c.shadow.as_ref().unwrap_or(&v.sess);
     c.out.settle(sess, c.info.queue.len(), started);
     if counted && let Some(u) = &c.context {

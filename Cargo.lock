@@ -2166,6 +2166,7 @@ name = "rush-update"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libc",
  "rush-core",
  "rush-testenv",
  "serde",

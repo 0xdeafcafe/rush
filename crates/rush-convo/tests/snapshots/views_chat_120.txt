@@ -16,7 +16,7 @@ t1            | ╰ Claude · 00:17 · 10 steps  2 files ───────�
               |                                                                                                     │ nice, merge it │
               |                                                                                                     ╰────────── 00:26╯
               | ╭───────────────────────────────────────────────────╮
-              | │ Merged to main as f3760931. One decision for you. │
+              | │ Merged to main as 2bd3227f. One decision for you. │
               | │                                                   │
               | │ ? 1 decision for you: Read from the end           │
 t2            | ╰ Claude · 1 step ──────────────────────────────────╯

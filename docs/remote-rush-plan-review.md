@@ -2,7 +2,7 @@
 
 Review date: 2026-10-09. This is a detailed self-review of [the plan](remote-rush-plan.md), not an independent reviewer sign-off, code review of an implementation, penetration test, or deployment verification.
 
-Repository baseline: `d45fca1ac995f880d699f78420443e8698c539f7`, including the existing dirty working tree observed during planning. The first complete plan draft had SHA-256 `5cb12d48358debe224429fe7818e607d13560663f2ab8ff464c045bca17a4be3`. Findings below were applied to the revised plan. Unrelated local work was not edited.
+Repository baseline: `87ed139412a291be660c3f0dbdaffc18caae0fb7`, including the existing dirty working tree observed during planning. The first complete plan draft had SHA-256 `5cb12d48358debe224429fe7818e607d13560663f2ab8ff464c045bca17a4be3`. Findings below were applied to the revised plan. Unrelated local work was not edited.
 
 Final reviewed plan SHA-256: `761a9f40e09145d9fdd15e4689ed24154eac45bd2eee6323f36ef0693bd07b65`. Final checks confirmed all local document links resolve, balanced code fences, 10 unique phases, 20 unique implementation tasks, 40 unique acceptance scenarios, no unresolved placeholder markers, and no trailing whitespace in the two new documents. A final consistency pass also made the core remote-access switch close existing channels and made worker reloads respect the user's draft-persistence preference.
 

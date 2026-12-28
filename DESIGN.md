@@ -349,6 +349,14 @@ Claude, fleet, the other adapters) builds on these.
   `PRE_TAIL` (2 MiB) of it first, Partial, then the whole of it off the
   UI thread with the host's lines that came meanwhile (`Conn::since`)
   put on top, taking the end's place through `SessionView::take_whole`.
+  Another machine's session (Rust-only) has no transcript here, and its
+  link says it from the start: its last messages are asked for beside the
+  dial (`Hosts::end`, `attach::end_of`) and shown at the bottom, the whole
+  put together on the link's thread (`Coming`) and swapped in once the
+  link says it's all in (`Said::Ready`). None of it is drawn on its way,
+  and one cut short never takes the end's place. 1,500 questions (2.2 MB)
+  over a link held to 1.5 MB/s: the newest messages in 0.2 to 0.4 s and
+  nothing moving after, where beta.50 ran down the page for 2 s.
   The host's info gives the conversation how it began
   (`convo::Info::{id, kind, effort, started_at, started_by, spawned_by,
   started_from}`) and its commands event `Session::commands`, which the
@@ -832,7 +840,7 @@ Where the Rust rows' spend differs from Go's on purpose (checked against
 the transcripts, 2026-10-29):
 
 - A session's workflow agents (`subagents/workflows/<run>/*.jsonl`) are
-  priced with it, as Go's main has since 2c6ffb47 (before, Go priced only
+  priced with it, as Go's main has since b1e65d57 (before, Go priced only
   `subagents/*.jsonl`). Their cost, tokens and today's share only, not
   their folders or pull requests. A session that ran 13 workflows: Go
   before $94, Rust $847, its transcripts priced by hand $839, Claude's own
@@ -3234,7 +3242,7 @@ the keys the session's own isn't drawn, and the foot names whose it is
 
 ### A run's pane
 
-A run is never a screen of its own (the user's call, 2026-11-09: b83b446b
+A run is never a screen of its own (the user's call, 2026-11-09: 93f00065
 opened one full width; that's gone). Opened, or tab or a click in it,
 gives its pane the keys (`subpane.rs`),
 and then everything a session's conversation does works in it, at the
@@ -4351,6 +4359,12 @@ is made. Everything below is in `rush_ui::frame`.
   list's and only picks its row). The header with a conversation open is
   the list's, as tall as Go's: a one-row header with a yellow chip was
   tried and undone as noisy.
+- **Who waits next, once you've answered** (`nextup.rs`; Rust-only).
+  Answering a card, or setting it aside, puts a row under what you sent:
+  "2 more waiting · ctrl+n tax rounding: "Merge to main"". It names the
+  agent ctrl+n goes to and what it asks (`needs_you_of`); a click on the
+  row goes there too. It leaves when you type, in another conversation,
+  or when nobody waits.
 - **← in a conversation goes back** (`session_core/keys.rs`), as Go's
   leavePane: it shuts what's open round the picked row, then lets go of
   the row, then goes to the list. Making it only shut, with esc the way

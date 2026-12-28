@@ -974,10 +974,38 @@ fn a_stopped_session_read_whole_ends_its_open_turn() {
         "",
         &[("Authorization", &bearer(TOKEN))],
     );
-    let got = stream(r, 6);
-    let last = got.trim_end().lines().next_back().unwrap_or_default();
+    let got = stream(r, 7);
+    let mut last = got.lines().rev().filter(|l| l.starts_with("data: "));
     assert!(got.contains("line 002"), "{got}");
-    assert!(last.contains(r#""t":"turn_end""#), "{got}");
+    // Said last, that it's all in: a view elsewhere shows it whole then.
+    assert!(last.next().unwrap().contains(r#""t":"ready""#), "{got}");
+    assert!(last.next().unwrap().contains(r#""t":"turn_end""#), "{got}");
+}
+
+/// What a view opens another machine's conversation on: its last
+/// messages, the newest of them last, and not its start.
+#[test]
+fn the_end_of_a_conversation_elsewhere() {
+    let _h = home();
+    let s = paged_server("e6e6e6e6", "plain", 300);
+    let (url, stop) = on_loopback(s.handler());
+    let p = Peer {
+        name: "box".into(),
+        url,
+        token: TOKEN.into(),
+        ..Peer::default()
+    };
+    update_config(move |c| c.peers = vec![p]).unwrap();
+    let got = crate::attach::end_of("box", "e6e6e6e6").unwrap();
+    let all: Vec<_> = got.iter().map(|l| String::from_utf8_lossy(l)).collect();
+    let all = all.join("\n");
+    assert!(all.contains("line 299"), "{all}");
+    assert!(all.contains("line 290"), "{all}");
+    assert!(!all.contains("line 000"), "{all}");
+    assert!(all.find("line 298") < all.find("line 299"), "{all}");
+    assert!(crate::attach::end_of("box", "../../x").is_err());
+    assert!(crate::attach::end_of("nowhere", "e6e6e6e6").is_err());
+    stop.cancel();
 }
 
 #[test]
@@ -1360,6 +1388,57 @@ fn rush_here_pairs_a_device_while_the_keychain_is_shut() {
     until("the socket goes with serve", || !at.exists());
     let e = crate::service::local_pairing().unwrap_err();
     assert!(e.contains("isn't answering"), "{e}");
+}
+
+/// Connecting another machine over SSH, where the keychain is shut: serve,
+/// which it opens to, puts the sign-in there. With no serve to ask, it's
+/// signed out again and nothing is written down. Serve puts nothing else
+/// there, and nothing over what's there.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_machine_connects_while_the_keychain_is_shut() {
+    use rush_state::vault::keychain::{Pretend, set_pretend};
+    let _h = home();
+    let there = Arc::new(server(vec![]));
+    let (url, stop) = on_loopback(there.clone().handler());
+    set_pretend(Some(Pretend::Refuses));
+
+    let (code, _) = there.pairs.issue();
+    let e = crate::connect::connect(&url, &code).unwrap_err();
+    assert!(e.contains("keychain"), "{e}");
+    assert!(crate::config::load_raw().unwrap().peers.is_empty());
+    assert!(there.devs.all().is_empty(), "signed out there again");
+
+    let (here, ctx, at) = (server(Vec::new()), Ctx::new(), crate::own::path());
+    crate::own::listen(here, &ctx, &at).unwrap();
+    // Both ends are this folder's here, so it's kept as connect keeps it.
+    let mut p = Peer {
+        token: "s-ecret_1".into(),
+        paired: true,
+        ..Peer::default()
+    };
+    p.keep().unwrap();
+    assert_eq!(p.token, "", "remote.json says no secret");
+    assert_eq!(p.secret().unwrap(), "s-ecret_1", "it's used here at once");
+
+    set_pretend(None); // as serve has it
+    let v = rush_state::vault();
+    let kept = v.get(&p.key).unwrap();
+    assert_eq!(kept, b"s-ecret_1");
+    for key in [
+        p.key.as_str(),
+        "remote-token",
+        "machine-1",
+        "machine-../../etc/x",
+    ] {
+        let r = crate::own::ask(&at, "POST", &format!("/api/keep/{key}/abc")).unwrap();
+        assert_ne!(r.0, 200, "{key}");
+    }
+    assert_eq!(v.get(&p.key).unwrap(), kept);
+    assert!(!crate::own::keep("machine-0123456789abcdef", "a/b"));
+    ctx.cancel();
+    until("the socket goes with serve", || !at.exists());
+    stop.cancel();
 }
 
 /// Waits for ok, at most 15s: what it waits on is a thread of its own.

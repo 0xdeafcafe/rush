@@ -1,6 +1,6 @@
 //! Cargo targets and what in them can go, what removing something frees,
 //! and whether anything uses a folder. Ported from rush-bundled's
-//! clean/disk.rs as of 239f592a (is_target, find_targets, profile_dirs,
+//! clean/disk.rs as of 5bc53a1d (is_target, find_targets, profile_dirs,
 //! target_activity, old_artifacts, build_of, superseded_artifacts,
 //! freeable, in_use_from, in_use); the artifacts are listed once
 //! (artifacts) and judged without the disk.

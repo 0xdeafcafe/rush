@@ -5,7 +5,7 @@
 //! it, as in its own view; queued behind a turn that can't take it (Kimi),
 //! it says so and how to send it now. Then a note under the conversation
 //! says where it went, and one that didn't go comes back to the box. After
-//! Go's internal/ui/rushmode.go:4647 (sendPane's watchedHost branch, a88d13b3),
+//! Go's internal/ui/rushmode.go:4647 (sendPane's watchedHost branch, 05fb93c2),
 //! subqueue.go (viaSub :64, noteSub :90, onSubSent :101) and
 //! cmdbar.go:1756 (sendNowKey).
 //!

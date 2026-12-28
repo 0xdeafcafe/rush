@@ -414,7 +414,7 @@ A plugin can also arrange the Agents list for an embedding app: with the `sideba
 | `ctrl+r` `ctrl+t` `ctrl+e` | rename, pin, set group |
 | `ctrl+s` | group by status, agent, your groups |
 | `ctrl+p` | split each section by project, or not |
-| `ctrl+n` | the next agent needing you |
+| `ctrl+n` | the next agent needing you; once you've answered one, a line under your answer says who that is and what it asks |
 | `ctrl+b` | tell it to go on |
 | `ctrl+p` `ctrl+r` | stash what's typed or bring it back, the history (in the Prompt, with something typed) |
 | `ctrl+d` | done |

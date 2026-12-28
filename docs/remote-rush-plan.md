@@ -31,7 +31,7 @@ Not part of this project: live migration of agents, automatic repository syncing
 
 ## 2. Current implementation and affected seams
 
-Planning baseline: working tree based on `d45fca1ac995f880d699f78420443e8698c539f7`, with substantial pre-existing uncommitted changes. Revalidate the listed seams before editing; this plan does not claim those changes belong to this work.
+Planning baseline: working tree based on `87ed139412a291be660c3f0dbdaffc18caae0fb7`, with substantial pre-existing uncommitted changes. Revalidate the listed seams before editing; this plan does not claim those changes belong to this work.
 
 | Existing seam | Evidence | Consequence |
 | --- | --- | --- |

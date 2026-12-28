@@ -3,7 +3,7 @@
 //! projects. Asking git, and telling an agent to land its work, are
 //! screens/list_extras/landing.rs's. After Go's internal/ui/landing.go
 //! (landKind :17, landState :31, toLand :40, tag :43, landOf :52,
-//! landTarget :97, as of 2e4662ff) and folders.go (folderEvery :22).
+//! landTarget :97, as of 758830ac) and folders.go (folderEvery :22).
 
 use std::collections::HashMap;
 

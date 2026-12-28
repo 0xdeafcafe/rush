@@ -1614,6 +1614,12 @@ pub fn mouse(m: &mut Model, e: &Mouse) -> Out {
         set_sel(m, format!("q:{i}"));
         return Out::Draw;
     }
+    // Who waits next (nextup.rs): as ctrl+n.
+    if c.next_at
+        .is_some_and(|(at, from, to)| y == at && x >= from && x < to)
+    {
+        return super::needsjump::go(m);
+    }
     let rows = c.drawn.rows();
     if y <= top || y > top + rows {
         return Out::Pass;

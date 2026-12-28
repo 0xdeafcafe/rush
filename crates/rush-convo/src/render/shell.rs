@@ -2430,7 +2430,7 @@ pub(crate) fn chain_spans(p: &Places, cmd: &str) -> Vec<OutSpan> {
 mod tests {
     use super::*;
 
-    // bash_test.go: TestChainLabel's cargo and rustup rows (a06a610c).
+    // bash_test.go: TestChainLabel's cargo and rustup rows (2e1a75e7).
     #[test]
     fn cargo_and_rustup_read_as_words() {
         let p = Places::new("/work");
