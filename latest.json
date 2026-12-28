@@ -1,8 +1,8 @@
 {
- "commit": "c6ecfec3b499c07ac847ded9d8df219a6b387b86",
+ "commit": "f8e329ddcf3246fde1bf7d0464a175e00e8a9022",
  "ref": "main",
- "run": "52346556543",
- "at": "2026-12-28T17:51:08Z",
+ "run": "52351562684",
+ "at": "2026-12-28T18:22:28Z",
  "window_s": 60,
  "metrics": {
   "binary: rush, release": {
@@ -75,19 +75,19 @@
   },
   "host: CPU to start, s": {
    "kind": "info",
-   "value": 0.097
+   "value": 0.12
   },
   "host: footprint": {
    "kind": "footprint",
-   "value": 3835200
+   "value": 3900672
   },
   "host: idle CPU": {
    "kind": "cpu",
-   "value": 0.0018
+   "value": 0.001
   },
   "host: idle wake-ups": {
    "kind": "wakeups",
-   "value": 2.0
+   "value": 1.0
   },
   "host: threads": {
    "kind": "threads",
@@ -143,11 +143,11 @@
   },
   "menubar feed: CPU to start, s": {
    "kind": "info",
-   "value": 0.166
+   "value": 0.17
   },
   "menubar feed: footprint": {
    "kind": "footprint",
-   "value": 13468928
+   "value": 13239488
   },
   "menubar feed: idle CPU": {
    "kind": "cpu",
@@ -263,15 +263,15 @@
   },
   "plugind: CPU to start, s": {
    "kind": "info",
-   "value": 0.063
+   "value": 0.081
   },
   "plugind: footprint": {
    "kind": "footprint",
-   "value": 4900160
+   "value": 4785408
   },
   "plugind: idle CPU": {
    "kind": "cpu",
-   "value": 0.0135
+   "value": 0.0095
   },
   "plugind: idle wake-ups": {
    "kind": "wakeups",
@@ -527,19 +527,19 @@
   },
   "ui: CPU to start, s": {
    "kind": "info",
-   "value": 1.832
+   "value": 1.725
   },
   "ui: footprint": {
    "kind": "footprint",
-   "value": 29967936
+   "value": 33359296
   },
   "ui: idle CPU": {
    "kind": "cpu",
-   "value": 0.3954
+   "value": 0.2372
   },
   "ui: idle wake-ups": {
    "kind": "wakeups",
-   "value": 300.6
+   "value": 308.5
   },
   "ui: threads": {
    "kind": "threads",
@@ -554,7 +554,7 @@
    "threads seen": [
     9
    ],
-   "ps cpu over the window": 0.02
+   "ps cpu over the window": 0.01
   },
   "host": {
    "threads seen": [
@@ -573,7 +573,7 @@
     12,
     13
    ],
-   "ps cpu over the window": 0.4
+   "ps cpu over the window": 0.25
   }
  }
 }
