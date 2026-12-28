@@ -15,6 +15,7 @@ use serde_json::json;
 
 use crate::client::peer_sessions;
 use crate::ctx::Ctx;
+use crate::expose::fields;
 use crate::http::{Request, Response};
 use crate::push::Notice;
 use crate::rows::{self, Sent};
@@ -55,6 +56,40 @@ pub struct Seen {
     first: bool,
 }
 
+/// This long without a key or the mouse, and you've left the machine.
+const LEFT_AFTER: Duration = Duration::from_secs(120);
+
+/// Whether you're at this machine: its screen unlocked, and a key or the
+/// mouse used lately. Never where it can't tell, as on Linux: there every
+/// notice is sent.
+fn at_machine(since_input: Option<Duration>, locked: Option<bool>) -> bool {
+    since_input.is_some_and(|d| d < LEFT_AFTER) && locked != Some(true)
+}
+
+/// What the phone wasn't told because you were at this machine, which tells
+/// you itself. Rust-only.
+#[derive(Default)]
+pub struct Held(Vec<Notice>);
+
+impl Held {
+    /// What to send now, of what's new and what was held. Once you've left,
+    /// that's what still waits on you or stands failed: one that finished
+    /// while you were here isn't news by then.
+    pub fn pass(&mut self, new: Vec<Notice>, here: bool, seen: &Seen) -> Vec<Notice> {
+        // A session's newest notice is the one that counts.
+        self.0
+            .retain(|h| seen.stands(h) && !new.iter().any(|n| n.tag == h.tag));
+        if here {
+            self.0
+                .extend(new.into_iter().filter(|n| n.about != "finished"));
+            return Vec::new();
+        }
+        let mut out = std::mem::take(&mut self.0);
+        out.extend(new);
+        out
+    }
+}
+
 /// The sessions with a run below them, however deep, that's at work.
 fn busy(l: &[Session]) -> HashSet<&str> {
     let above: HashMap<&str, &str> = l
@@ -87,6 +122,11 @@ impl Seen {
             marks: HashMap::new(),
             first: true,
         }
+    }
+
+    /// Whether what n says of its session is so still.
+    fn stands(&self, n: &Notice) -> bool {
+        self.marks.get(&n.tag) == Some(&n.about)
     }
 
     /// The notices one look at lists (machine → sessions) makes. What it
@@ -151,11 +191,13 @@ impl Seen {
 impl Server {
     /// Notifies, until ctx ends, when a session on this machine or a peer
     /// comes to need you, finishes, or fails. It looks every few seconds.
+    /// While you're at this machine they're held (Held).
     pub fn watch(&self, ctx: &Ctx) {
         let Some(push) = &self.push else {
             return;
         };
         let mut seen = Seen::new();
+        let mut held = Held::default();
         loop {
             let marks = rows::marks();
             let mut mine = self.sessions();
@@ -166,7 +208,22 @@ impl Server {
                     lists.push((p.name.clone(), l));
                 }
             }
-            for n in seen.look(&lists) {
+            let new = seen.look(&lists);
+            let here = at_machine(
+                rush_sys::idle::since_input(),
+                rush_sys::idle::screen_locked(),
+            );
+            if here && push.subscribed() > 0 {
+                for n in &new {
+                    rush_events::log(
+                        "push-held",
+                        fields(
+                            json!({ "tag": n.tag, "body": n.body, "why": "you're at this machine" }),
+                        ),
+                    );
+                }
+            }
+            for n in held.pass(new, here, &seen) {
                 push.send(&n);
             }
             // Not kept while it sleeps: every session's info, a thousand
@@ -269,6 +326,56 @@ mod tests {
         };
         f(&mut info);
         Session { info, alive: true }
+    }
+
+    #[test]
+    fn you_are_at_a_machine_you_use() {
+        let secs = |n| Some(Duration::from_secs(n));
+        for (input, locked, want) in [
+            (secs(5), Some(false), true),
+            (secs(5), None, true),
+            (secs(5), Some(true), false),
+            (secs(120), Some(false), false),
+            (None, None, false),
+        ] {
+            assert_eq!(at_machine(input, locked), want, "{input:?} {locked:?}");
+        }
+    }
+
+    /// The phone isn't told while you're at the machine; once you leave it's
+    /// told what still waits, once.
+    #[test]
+    fn notices_are_held_while_you_are_here() {
+        let look = |seen: &mut Seen, asks: &str, done: bool| {
+            seen.look(&[(
+                "mac".to_string(),
+                vec![
+                    s("a", |i| i.needs = asks.into()),
+                    s("b", |i| {
+                        if done {
+                            i.state = "idle".into();
+                            i.idle_since = Time::from_ms(1_000_000);
+                        }
+                    }),
+                ],
+            )])
+        };
+        let tags = |l: Vec<Notice>| l.into_iter().map(|n| n.tag).collect::<Vec<_>>();
+        for (answered, want) in [(false, vec!["mac/a"]), (true, vec![])] {
+            let (mut seen, mut held) = (Seen::new(), Held::default());
+            look(&mut seen, "", false);
+            let new = look(&mut seen, "permission", true);
+            assert_eq!(new.len(), 2);
+            assert!(held.pass(new, true, &seen).is_empty(), "you're here");
+            let new = look(&mut seen, if answered { "" } else { "permission" }, true);
+            assert_eq!(tags(held.pass(new, false, &seen)), want);
+            assert!(held.pass(vec![], false, &seen).is_empty(), "told once");
+        }
+        // Away all along: both, at once.
+        let (mut seen, mut held) = (Seen::new(), Held::default());
+        look(&mut seen, "", false);
+        let new = look(&mut seen, "permission", true);
+        assert_eq!(tags(held.pass(new, false, &seen)), ["mac/a", "mac/b"]);
     }
 
     /// An attached session is told of once, as its own machine's.
