@@ -8,18 +8,45 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rush_core::failure;
 use rush_host::Info;
+use rush_host::server::AUTH_STOPPED;
 use serde_json::json;
 
 use crate::client::peer_sessions;
 use crate::ctx::Ctx;
 use crate::expose::fields;
 use crate::http::{Request, Response};
-use crate::push::Notice;
+use crate::push::{Notice, Problem};
 use crate::rows::{self, Sent};
 use crate::server::{Server, Session, sse, sse_headers};
+
+const LIMITED: &str = "stopped at its usage limit";
+
+/// The problem with its account that stopped a session, if that's why.
+fn problem(i: &Info) -> Option<Problem> {
+    let why = if let Some(l) = &i.limit {
+        match l.window.as_str() {
+            "" => "usage limit reached".to_string(),
+            w => format!("usage limit reached ({})", w.replace('_', " ")),
+        }
+    } else {
+        let said = i.error.strip_prefix(AUTH_STOPPED).unwrap_or(&i.error);
+        let kind = failure::kind_of(said);
+        if said.len() == i.error.len()
+            && !matches!(kind, failure::Kind::Auth | failure::Kind::Limit)
+        {
+            return None;
+        }
+        said.to_string()
+    };
+    Some(Problem {
+        key: format!("{}/{}/{why}", i.kind, i.account),
+        why,
+    })
+}
 
 /// What about a session is worth a notification.
 pub fn attention(i: &Info) -> &'static str {
@@ -27,6 +54,10 @@ pub fn attention(i: &Info) -> &'static str {
         "needs you"
     } else if !i.error.is_empty() || i.lost {
         "stopped with an error"
+    } else if i.limit.is_some() {
+        // Its turn ended there, but nothing's finished. Rust-only: Go
+        // said it had.
+        LIMITED
     } else if i.state == "idle" && !i.idle_since.is_zero() && i.background.is_empty() {
         // Not while what it started in the background still runs.
         "finished"
@@ -87,6 +118,93 @@ impl Held {
         let mut out = std::mem::take(&mut self.0);
         out.extend(new);
         out
+    }
+}
+
+/// How long a session stopped by a problem with its account waits for
+/// others the same one stops.
+const GATHER: Duration = Duration::from_secs(45);
+
+/// How long more sessions stopped by a problem already told of aren't.
+const SAID_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// Sessions stopped by a problem with their account, gathered so that
+/// however many it stops is one notice; the Mac's own alerts do the same
+/// (rush-ui-session-core's finish.rs). Rust-only.
+#[derive(Default)]
+pub struct Gather(HashMap<String, Stopped>);
+
+struct Stopped {
+    /// When the first came, or when it was told of.
+    at: Instant,
+    told: bool,
+    /// Those to tell of; once told, all it stopped.
+    who: Vec<Notice>,
+}
+
+impl Gather {
+    /// What to send now, of `new` and what waited long enough by `now`.
+    pub fn pass(&mut self, new: Vec<Notice>, now: Instant, seen: &Seen) -> Vec<Notice> {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        self.0.retain(|_, s| !s.told || since(s.at) < SAID_FOR);
+        let mut out = Vec::new();
+        for n in new {
+            let Some(p) = &n.problem else {
+                out.push(n);
+                continue;
+            };
+            let s = self.0.entry(p.key.clone()).or_insert_with(|| Stopped {
+                at: now,
+                told: false,
+                who: Vec::new(),
+            });
+            s.who.retain(|w| w.tag != n.tag);
+            s.who.push(n);
+        }
+        self.0.retain(|key, s| {
+            if s.told || since(s.at) < GATHER {
+                return true;
+            }
+            // One going again by now isn't told of.
+            s.who.retain(|n| seen.stands(n));
+            let Some(first) = s.who.first() else {
+                return false;
+            };
+            out.push(match s.who.len() {
+                1 => first.clone(),
+                n => Notice {
+                    title: format!("{n} agents stopped"),
+                    body: first.problem.as_ref().map_or("", |p| &p.why).into(),
+                    url: "/".into(),
+                    tag: format!("stopped/{key}"),
+                    about: first.about.clone(),
+                    ..Notice::default()
+                },
+            });
+            (s.at, s.told) = (now, true);
+            true
+        });
+        out
+    }
+
+    /// Takes back what waits, for you've come to the machine.
+    pub fn back(&mut self) -> Vec<Notice> {
+        let mut out = Vec::new();
+        self.0.retain(|_, s| {
+            if !s.told {
+                out.append(&mut s.who);
+            }
+            s.told
+        });
+        out
+    }
+
+    /// A session it stopped finishing says its account works again: the
+    /// problem coming back is news.
+    pub fn over(&mut self, new: &[Notice]) {
+        let done = |t: &str| new.iter().any(|n| n.about == "finished" && n.tag == t);
+        self.0
+            .retain(|_, s| !s.told || !s.who.iter().any(|n| done(&n.tag)));
     }
 }
 
@@ -180,6 +298,9 @@ impl Seen {
                     machine: m.clone(),
                     session: s.info.id.clone(),
                     about: a.into(),
+                    problem: (a == LIMITED || a == "stopped with an error")
+                        .then(|| problem(&s.info))
+                        .flatten(),
                 });
             }
         }
@@ -198,6 +319,7 @@ impl Server {
         };
         let mut seen = Seen::new();
         let mut held = Held::default();
+        let mut gather = Gather::default();
         loop {
             let marks = rows::marks();
             let mut mine = self.sessions();
@@ -223,7 +345,11 @@ impl Server {
                     );
                 }
             }
-            for n in held.pass(new, here, &seen) {
+            gather.over(&new);
+            let mut news = if here { gather.back() } else { Vec::new() };
+            news.extend(new);
+            let now = held.pass(news, here, &seen);
+            for n in gather.pass(now, Instant::now(), &seen) {
                 push.send(&n);
             }
             // Not kept while it sleeps: every session's info, a thousand
@@ -376,6 +502,124 @@ mod tests {
         look(&mut seen, "", false);
         let new = look(&mut seen, "permission", true);
         assert_eq!(tags(held.pass(new, false, &seen)), ["mac/a", "mac/b"]);
+    }
+
+    /// One problem with an account is one notice however many it stops,
+    /// and said again only once the account has worked in between.
+    #[test]
+    fn one_problem_is_told_once() {
+        const OUT: &str = "log in to continue: token has expired";
+        let list = |stopped: &[(&str, &str)], done: &str| {
+            let l = ["a", "b", "c", "d"].map(|id| {
+                s(id, |i| {
+                    if let Some((_, e)) = stopped.iter().find(|(n, _)| *n == id) {
+                        i.state = "idle".into();
+                        i.idle_since = Time::from_ms(1_000_000);
+                        match *e {
+                            "limit" => i.limit = Some(Default::default()),
+                            e => i.error = e.into(),
+                        }
+                    } else if done == id {
+                        i.state = "idle".into();
+                        i.idle_since = Time::from_ms(2_000_000);
+                    }
+                })
+            });
+            vec![("mac".to_string(), l.into())]
+        };
+        type Step<'a> = (u64, &'a [(&'a str, &'a str)], &'a str, &'a [&'a str]);
+        let cases: &[(&str, &[Step])] = &[
+            (
+                "gathered, then quiet",
+                &[
+                    (4, &[("a", OUT)], "", &[]),
+                    (31, &[("a", OUT), ("b", OUT)], "", &[]),
+                    (
+                        49,
+                        &[("a", OUT), ("b", OUT)],
+                        "",
+                        &["2 agents stopped: token has expired"],
+                    ),
+                    (400, &[("a", OUT), ("b", OUT), ("c", OUT)], "", &[]),
+                    (500, &[("a", OUT), ("b", OUT), ("c", OUT)], "", &[]),
+                ],
+            ),
+            (
+                "one alone keeps its name",
+                &[
+                    (4, &[("a", OUT)], "", &[]),
+                    (49, &[("a", OUT)], "", &["na: mac · stopped with an error"]),
+                ],
+            ),
+            (
+                "one going again isn't counted",
+                &[
+                    (4, &[("a", OUT), ("b", OUT)], "", &[]),
+                    (49, &[("b", OUT)], "", &["nb: mac · stopped with an error"]),
+                ],
+            ),
+            (
+                "its own error is said at once, a limit is gathered",
+                &[
+                    (
+                        4,
+                        &[("a", "bad request"), ("b", "limit"), ("c", "limit")],
+                        "",
+                        &["na: mac · stopped with an error"],
+                    ),
+                    (
+                        49,
+                        &[("a", "bad request"), ("b", "limit"), ("c", "limit")],
+                        "",
+                        &["2 agents stopped: usage limit reached"],
+                    ),
+                ],
+            ),
+            (
+                "back after the account worked",
+                &[
+                    (4, &[("a", OUT)], "", &[]),
+                    (49, &[("a", OUT)], "", &["na: mac · stopped with an error"]),
+                    (60, &[], "", &[]),
+                    (64, &[], "a", &["na: mac · finished"]),
+                    (68, &[("b", OUT)], "a", &[]),
+                    (
+                        113,
+                        &[("b", OUT)],
+                        "a",
+                        &["nb: mac · stopped with an error"],
+                    ),
+                ],
+            ),
+        ];
+        for (what, steps) in cases {
+            let start = Instant::now();
+            let (mut seen, mut gather) = (Seen::new(), Gather::default());
+            seen.look(&list(&[], ""));
+            for (at, stopped, done, want) in *steps {
+                let new = seen.look(&list(stopped, done));
+                gather.over(&new);
+                let got: Vec<String> = gather
+                    .pass(new, start + Duration::from_secs(*at), &seen)
+                    .into_iter()
+                    .map(|n| format!("{}: {}", n.title, n.body))
+                    .collect();
+                assert_eq!(got, *want, "{what}, at {at}s");
+            }
+        }
+    }
+
+    /// Coming back to the machine takes back what waits to be told.
+    #[test]
+    fn what_waits_is_taken_back() {
+        let mut seen = Seen::new();
+        let list = |e: &str| vec![("mac".to_string(), vec![s("a", |i| i.error = e.into())])];
+        seen.look(&list(""));
+        let new = seen.look(&list("log in to continue: 401"));
+        let (mut gather, start) = (Gather::default(), Instant::now());
+        assert!(gather.pass(new, start, &seen).is_empty());
+        assert_eq!(gather.back().len(), 1);
+        assert!(gather.pass(vec![], start + GATHER, &seen).is_empty());
     }
 
     /// An attached session is told of once, as its own machine's.

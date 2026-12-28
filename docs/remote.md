@@ -415,7 +415,11 @@ server in front of those hosts. This is the simpler plan that replaced
   alert takes the earlier one's place. While you're at the serving Mac (its
   screen unlocked, a key or the mouse used within two minutes) nothing is
   sent, as the Mac tells you itself; once you've left, what still waits on
-  you or stands failed is. Linux can't tell, and always sends.
+  you or stands failed is. Linux can't tell, and always sends. A problem
+  with an account (a usage limit, a login refused) stops every agent on it,
+  so those are gathered for 45 seconds and sent as one, "4 agents stopped"
+  with why; tapping it opens the app. More it stops in the next half hour
+  aren't sent, unless one it stopped has finished a turn since.
 - **Notifications.** serve can send Web Push (VAPID) to a browser that
   subscribed when there were pages; nothing subscribes now, and the iPhone app
   makes its own alerts. It sends

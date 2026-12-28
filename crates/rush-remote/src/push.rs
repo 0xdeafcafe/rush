@@ -68,6 +68,17 @@ pub struct Notice {
     pub session: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub about: String,
+    /// The problem with its account that stopped it, the same for every
+    /// session it stops: those are sent as one (watch.rs Gather). Not sent.
+    #[serde(skip)]
+    pub problem: Option<Problem>,
+}
+
+/// A problem with an account: what tells it from another, and its words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Problem {
+    pub key: String,
+    pub why: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
