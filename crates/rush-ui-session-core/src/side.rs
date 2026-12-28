@@ -20,7 +20,7 @@
 //! :3500-3507; their rows are plugin_ui's views::panel::side_views). The
 //! changes are the project's files only (sideChanges' ProjectChanges,
 //! :3325). What rush did on its own isn't drawn here: Go drew it here
-//! for a while (2dcf46c6) and took it out again (8f2c1c99); the header's
+//! for a while (4483c1ad) and took it out again (c3de78ab); the header's
 //! count and #log have it.
 
 use std::path::Path;

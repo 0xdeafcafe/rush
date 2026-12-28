@@ -654,7 +654,7 @@ fn archive_is_bounded() {
 
 const RELEASES: &str = "/repos/0xdeafcafe/rush/releases?per_page=30";
 
-const NIGHTLY_BODY: &str = "Automated nightly build of c5d6835f. macOS binaries are ad-hoc or Developer ID signed depending on repository secrets. Not for production use.
+const NIGHTLY_BODY: &str = "Automated nightly build of fe352415. macOS binaries are ad-hoc or Developer ID signed depending on repository secrets. Not for production use.
 
 ## Since the last nightly
 

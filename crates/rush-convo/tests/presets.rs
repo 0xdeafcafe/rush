@@ -13,7 +13,7 @@ mod common;
 
 use common::*;
 
-const DECISIONS: &str = "Merged to main as f3760931. One decision for you.\n\nDecisions:\n1. **Read from the end:** When the transcript is read from its end. (a) now; (b) after the release.\nMy picks: 1a.";
+const DECISIONS: &str = "Merged to main as 2bd3227f. One decision for you.\n\nDecisions:\n1. **Read from the end:** When the transcript is read from its end. (a) now; (b) after the release.\nMy picks: 1a.";
 
 /// A realistic session: you send a screenshot of a bug; the agent reads
 /// and searches, edits two files, fails clippy, passes the tests on a

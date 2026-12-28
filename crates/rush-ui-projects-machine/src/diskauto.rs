@@ -16,7 +16,7 @@
 //! switch is turned on; git-clean's worktree-idle-days, when set, becomes
 //! the worktree rule's idle (disk::update_rules). Both are read straight
 //! from plugins/settings.json: the plugins no longer declare auto-clean.
-//! Ported from rush-bundled's clean auto mode as of dbaaff71, before the
+//! Ported from rush-bundled's clean auto mode as of 52f22654, before the
 //! plugins lost it (clean/mod.rs's auto tick: its intervals; auto_on and
 //! reap.rs reap_after: the settings it read).
 

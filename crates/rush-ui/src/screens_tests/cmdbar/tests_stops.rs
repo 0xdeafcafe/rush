@@ -34,7 +34,7 @@ fn model(agents: Vec<Agent>) -> (Model, std::sync::Arc<Fake>) {
     (m, h)
 }
 
-// e0f011a4: #stop stops a rush agent with the agents it spawned, as
+// 18bfa3aa: #stop stops a rush agent with the agents it spawned, as
 // ctrl+x does, and puts it away in Earlier.
 #[test]
 fn stop_goes_through_stop_all() {

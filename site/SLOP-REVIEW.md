@@ -23,7 +23,7 @@ no fade, substituted typography or translated page. The hero install command
 is plain selectable text, with the GNU restricted-shell warning nearby.
 
 Every product screen is selectable text from real tmux ANSI captures of the
-installed `rush 0.1.0-beta.9 (804369ce9ba0)`. The two agent-list states are
+installed `rush 0.1.0-beta.9 (8f396e0a3060)`. The two agent-list states are
 separate captures. Fictional repositories, fixture workers, chirps and simulated
 deployment are disclosed; these are actual rush rendering, not real customer
 work or claims that a deployment ran. `src/screens/README.md` records provenance

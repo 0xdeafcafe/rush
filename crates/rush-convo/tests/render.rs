@@ -824,7 +824,7 @@ fn code_in_link_label() {
 }
 
 // A subagent's row is what it was asked, then what runs it once its
-// result names it (convo_test.go: TestAgentNameFromResult, as b4fe1488
+// result names it (convo_test.go: TestAgentNameFromResult, as ebc5bc47
 // has it).
 #[test]
 fn agent_name_from_result() {
@@ -864,7 +864,7 @@ fn agent_name_from_result() {
 
 // A command that ran another agent, once that agent is found, draws as
 // its row: what it was asked, then what runs it; a spawn_agent call too
-// (render.go:2603-2609, spawn.go:650-666, b4fe1488).
+// (render.go:2603-2609, spawn.go:650-666, ebc5bc47).
 #[test]
 fn spawned_agents_rows() {
     let mut s = Session::new();

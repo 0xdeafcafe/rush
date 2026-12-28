@@ -2,7 +2,7 @@
 //! you, finishes, or fails. And the session list as a stream, so the web
 //! app needn't poll.
 //!
-//! After Go's internal/remote/watch.go (attention :41, with 4d29f271's
+//! After Go's internal/remote/watch.go (attention :41, with ebc71a57's
 //! rule that a turn leaving work running in the background isn't finished
 //! :46; Watch :57) and stream.go (sessionsStream :17).
 
@@ -267,7 +267,7 @@ mod tests {
     }
 
     /// Idle with work still running in the background isn't finished, so
-    /// it isn't pushed as finished until that work is done (4d29f271).
+    /// it isn't pushed as finished until that work is done (ebc71a57).
     #[test]
     fn attention_waits_for_background_work() {
         let mut i = Info {

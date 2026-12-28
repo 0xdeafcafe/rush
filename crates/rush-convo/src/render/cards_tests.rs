@@ -6,7 +6,7 @@ fn lines(s: &str) -> Vec<&str> {
 
 #[test]
 fn a_commit_and_its_push() {
-    let out = "[main e9c4b0b] docs: a short readme\n 1 file changed, 12 insertions(+)\nTo github.com:o/r.git\n   815de49..e9c4b0b  main -> main\n";
+    let out = "[main 1b6dee8] docs: a short readme\n 1 file changed, 12 insertions(+)\nTo github.com:o/r.git\n   77d6967..1b6dee8  main -> main\n";
     let cmd = "git add . && git commit -m \"docs: a short readme\" && git push";
     let blank = blank_heredocs(cmd);
     let calls = git_calls(cmd, &blank);
@@ -14,10 +14,10 @@ fn a_commit_and_its_push() {
     let mut cs = commit_cards(&ls, cmd, true);
     cs.extend(push_card(&ls));
     assert_eq!(cs.len(), 2);
-    assert_eq!(cs[0].sha, "e9c4b0b");
+    assert_eq!(cs[0].sha, "1b6dee8");
     assert_eq!((cs[0].files, cs[0].add, cs[0].del), (1, 12, 0));
     assert_eq!(cs[1].remote, "github.com/o/r");
-    assert_eq!(cs[1].refs[0].span, "815de49..e9c4b0b");
+    assert_eq!(cs[1].refs[0].span, "77d6967..1b6dee8");
     assert_eq!(calls.len(), 2);
     let j = join_cards(cs);
     assert_eq!(j.len(), 1);
@@ -127,7 +127,7 @@ fn check_cards(name: &str, cmd: &str, out: &str, want: Option<Want>) {
     assert_eq!(fs, fails, "{name}");
 }
 
-// cards_test.go: TestBuildCards' cargo and rustc rows (a06a610c).
+// cards_test.go: TestBuildCards' cargo and rustc rows (2e1a75e7).
 #[test]
 fn cargo_build_cards() {
     check_cards(
@@ -195,7 +195,7 @@ fn cargo_build_cards() {
     );
 }
 
-// cards_test.go: TestTestCards' cargo and nextest rows (a06a610c).
+// cards_test.go: TestTestCards' cargo and nextest rows (2e1a75e7).
 #[test]
 fn cargo_test_cards() {
     check_cards(

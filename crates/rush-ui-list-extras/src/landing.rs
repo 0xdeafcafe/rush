@@ -3,9 +3,9 @@
 //! on its row, worst first. An agent in the main checkout has nothing to
 //! land, so it says nothing. After Go's internal/ui/landing.go (landKind
 //! :17, landState :31, toLand :40, tag :43, landOf :52, landTarget :97,
-//! landText :105, land :127, as of 2e4662ff), and folders.go's
+//! landText :105, land :127, as of 758830ac), and folders.go's
 //! refreshFolders :337 and onFolders :395 for the list (every look, as
-//! of 2e4662ff), which ask git about the projects the list shows, off
+//! of 758830ac), which ask git about the projects the list shows, off
 //! the UI thread, every folderEvery (:22) and at once for one with no
 //! answer yet. The tag goes under the name in the rail look (rail.go:96),
 //! at the row's end in the classic (view.go:2336).

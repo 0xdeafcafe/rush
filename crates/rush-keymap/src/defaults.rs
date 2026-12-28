@@ -1,6 +1,6 @@
 //! rush's own keys, as its key handling is written.
 //!
-//! Ported from internal/keymap/defaults.go:1-148 (list.land as of 2e4662ff; session.remember as of b2a1a0b3);
+//! Ported from internal/keymap/defaults.go:1-148 (list.land as of 758830ac; session.remember as of d3a5cb97);
 //! voice.talk and session.take_view_suggestion are new in the Rust port.
 //! Not Go's titles: the undo, history and sendmode rows say it in the
 //! words the hints under the message boxes use ("history", "brings back

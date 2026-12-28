@@ -10,7 +10,7 @@
 //! retitleHosted from picker.go:242 and rushmode.go:5440), sleep_host.go:65 (reconnectSleeping: Ensure,
 //! Dial, SendImages), hosted.go:202 (stopTurn's Interrupt), localqueue.go:61
 //! (reply), outside.go:19-22 and :42 (stopOutside with host.StopAll as of
-//! e0f011a4, which moving one to rush mode stops it through,
+//! 18bfa3aa, which moving one to rush mode stops it through,
 //! rushmode.go:5513; replyOutside), machinecare.go:105-109 (a host's
 //! Stop) and :318-320 (StartedBy, Meta's why), and setup.go:420-503
 //! (handOverMessage's work: the conversation carried whole or told, the

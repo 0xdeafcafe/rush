@@ -5,7 +5,7 @@
 //! fleetAliases :77, fleetNeedsAgent :81, isHashCmd :89, filterCommands
 //! :145, hashMatches :174, pickerMove/roundMove :354, needsArg :373,
 //! completed :377, availableFleetCommands :405; #log and #land as of
-//! 2dcf46c6 and 2e4662ff) and sessionviews.go:753
+//! 4483c1ad and 758830ac) and sessionviews.go:753
 //! (pickerRows). What a command does is the screen's that owns it, each
 //! registered with `Ext::command`.
 

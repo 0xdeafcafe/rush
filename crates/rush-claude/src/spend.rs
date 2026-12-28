@@ -11,7 +11,7 @@
 //! transcript that shrank since is read again from its start (scan).
 //!
 //! As in Go (spend.go files: claude.SubagentTranscripts and
-//! claude.WorkflowTranscripts, since 2c6ffb47), what a workflow's agents
+//! claude.WorkflowTranscripts, since b1e65d57), what a workflow's agents
 //! spent counts too: Claude Code writes them under
 //! subagents/workflows/<run>/, and they're the session's spend as much as
 //! a subagent's is. Only their cost, tokens and today's share are taken:
@@ -847,7 +847,7 @@ mod tests {
 
     // A workflow's agents' transcripts (subagents/workflows/<run>/) are
     // priced with the session's: their cost, tokens and today's share, as
-    // Go's since 2c6ffb47 (spend.go files, claude.WorkflowTranscripts).
+    // Go's since b1e65d57 (spend.go files, claude.WorkflowTranscripts).
     #[test]
     fn prices_workflow_agents() {
         let d = TempDir::new("flows");

@@ -5,7 +5,7 @@
 //! them. And the dock's runs under the conversation, a run's box and its
 //! queue: after Go's internal/ui subview_test.go (TestWatchFromDock,
 //! TestCycleSubagents), spawns_test.go (TestWatchedHostTakesTheBox) and
-//! a88d13b3; where it shows is Rust-only. No sleeps: a model with no loop
+//! 05fb93c2; where it shows is Rust-only. No sleeps: a model with no loop
 //! reads at once. Models are named as the registry rush runs with names
 //! them (run_tag reads the global one, left empty here).
 
@@ -663,7 +663,7 @@ fn a_workflow_run_says_when_it_started() {
 
 /// A spawned agent rush hosts, picked: what's typed in its box goes to
 /// its own host, queued for its turn's end or sent now (watchedHost,
-/// a88d13b3).
+/// 05fb93c2).
 #[test]
 fn a_spawned_agents_box_goes_to_its_host() {
     let d = tempfile::tempdir().unwrap();

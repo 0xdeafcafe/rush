@@ -8,7 +8,7 @@
 //! Port of Go's cmd/rush/spawn.go (spawnCmd :48, spawnHosted :87,
 //! riderOf :124, withStdin :143, parseRun :168, flagArgs :198, codexRun
 //! :250, claudeRun :315, readStdin :350, realProgram :366, runReal :398,
-//! harness :429, hostRun :441 with Headless (Go 26d89b4b), parentMode
+//! harness :429, hostRun :441 with Headless (Go 2b3b6d9b), parentMode
 //! :548, stopHost :566, inRepo :584, follow :608, claudeOut :649,
 //! onceOut :702, codexOut :735, execItem :931) and cmd/rush/exchange.go
 //! (outgoingExchange :24, recordExchangeAt :39, mirrorOutgoing :69,

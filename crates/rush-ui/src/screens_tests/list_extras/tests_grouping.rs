@@ -30,7 +30,7 @@ fn screen(m: &mut Model) -> Vec<String> {
 
 /// What's put away goes to Earlier however fresh, a pinned agent keeps
 /// a section of its own, and Earlier lists the latest first, folded
-/// at the foot with what's in it (model.go:2257, a4c94f59).
+/// at the foot with what's in it (model.go:2257, df0b3351).
 #[test]
 fn put_away_and_pinned() {
     let mut away = agent("a1", "put away this morning", State::Stopped, 0);
@@ -379,7 +379,7 @@ fn the_boxs_edge_takes_clicks() {
 /// The classic look: a heading per project with a dotted rule, a lone
 /// worktree's agent tagged with it under its project, what's left before
 /// Earlier has it at the row's end, the picked row marked ▍ (view.go
-/// listLines, :2336 as of 2e4662ff; folders.go projectLine, treeTag).
+/// listLines, :2336 as of 758830ac; folders.go projectLine, treeTag).
 #[test]
 fn classic_look() {
     use super::landing::ListFolders;

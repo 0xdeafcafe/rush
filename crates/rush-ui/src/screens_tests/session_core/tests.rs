@@ -1493,7 +1493,7 @@ fn queue_card_words() {
 }
 
 /// Queued behind a turn that can't take a message (Kimi's), the card says
-/// so and how to send now (rushmode.go paneDock's queue, Go 5d617d3d).
+/// so and how to send now (rushmode.go paneDock's queue, Go fe269b61).
 #[test]
 fn queue_card_stuck_behind_a_turn() {
     let (mut m, _) = hosted(

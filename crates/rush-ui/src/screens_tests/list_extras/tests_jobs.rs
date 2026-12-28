@@ -231,7 +231,7 @@ fn tail_follows_files() {
 
 /// A workflow lives with the subagents: not among the dock's tasks, and
 /// picked, space opens its agents (jobs.go dockJobs, jobHint as of
-/// bb17d8d2).
+/// ef6e854c).
 #[test]
 fn workflow_with_the_subagents() {
     let mut s = session();

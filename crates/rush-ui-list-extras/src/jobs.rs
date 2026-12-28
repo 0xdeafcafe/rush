@@ -2,7 +2,7 @@
 //! in the background or with the turn waiting on them, as the session's
 //! dock shows them: a mark and kind each, what it runs, how it stands,
 //! and its latest line of output (a workflow's with the subagents, as of
-//! bb17d8d2). After Go's internal/ui/jobs.go
+//! ef6e854c). After Go's internal/ui/jobs.go
 //! (dockJobs :33, jobIcon :46, jobLabel :59, jobHint :156, jobRow :168,
 //! jobState :259, crashRe :307, jobCrashed :318, jobsPreview :348,
 //! tailLines :1193, lastLines :1255, firstWord :1266, tailFollows :1098),
@@ -12,8 +12,8 @@
 //! from the Session's runs (session_core::running's `Dock::who`). The
 //! background view is `job_lines` (jobLines :416-671, tailWhen :1128):
 //! every task but subagents, a workflow's phases under its row (no output
-//! after them: it's its progress again, as JSON, 13d7ab1d), an opened
-//! task's edge beside its rows and its workflow agents' (c3a92cd8); a
+//! after them: it's its progress again, as JSON, 18b76637), an opened
+//! task's edge beside its rows and its workflow agents' (b8670246); a
 //! shell's CPU and memory and the processes under an opened task
 //! (jobUsage :347, jobLines :580-597, read by session_core::jobprocs), the
 //! chain's command running now (RunningPart, :543), a plugin's task card

@@ -832,7 +832,7 @@ Where the Rust rows' spend differs from Go's on purpose (checked against
 the transcripts, 2026-10-29):
 
 - A session's workflow agents (`subagents/workflows/<run>/*.jsonl`) are
-  priced with it, as Go's main has since 2c6ffb47 (before, Go priced only
+  priced with it, as Go's main has since b1e65d57 (before, Go priced only
   `subagents/*.jsonl`). Their cost, tokens and today's share only, not
   their folders or pull requests. A session that ran 13 workflows: Go
   before $94, Rust $847, its transcripts priced by hand $839, Claude's own
@@ -3234,7 +3234,7 @@ the keys the session's own isn't drawn, and the foot names whose it is
 
 ### A run's pane
 
-A run is never a screen of its own (the user's call, 2026-11-09: b83b446b
+A run is never a screen of its own (the user's call, 2026-11-09: 93f00065
 opened one full width; that's gone). Opened, or tab or a click in it,
 gives its pane the keys (`subpane.rs`),
 and then everything a session's conversation does works in it, at the

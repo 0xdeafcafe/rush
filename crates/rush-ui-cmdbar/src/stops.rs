@@ -11,7 +11,7 @@
 //! toDone :318, stopRun :338), logins.go (restart :703, its run through
 //! the host's restartClaude :672), model.go (hibernate :2036, toggleDone
 //! :2699, movedMsg :1308), keybind.go:181 (list.close, session.close) and
-//! outside.go:19-22 (stopOutside, as of e0f011a4). A room's row asks to
+//! outside.go:19-22 (stopOutside, as of 18bfa3aa). A room's row asks to
 //! hide the room (roomrows.go:229 askHideRoom, social/rooms.rs).
 //! #rehost and u when closing, rush restarting under an agent that runs
 //! on, are Rust-only.

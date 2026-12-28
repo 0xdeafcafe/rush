@@ -12,7 +12,7 @@
 //! what changed since the last start (overview.go:300-347, context.rs).
 //! Its Subagents count the agents the session ran on any harness,
 //! through a spawn_agent call or a command, with the model each ran on
-//! (overview.go:596-622, b4fe1488).
+//! (overview.go:596-622, ebc5bc47).
 //!
 //! Its Pull requests (prs.go:813 prSectionLines, GitHub's word read with
 //! the list's readings) and Artifacts (overviewsections.go:63) come
