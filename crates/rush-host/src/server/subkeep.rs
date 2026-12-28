@@ -218,9 +218,9 @@ pub(crate) struct SubWatch {
     /// subagents' did in a row.
     missed: HashMap<String, Missed>,
     misses: u32,
-    /// The smallest context a refresh was compacted at instead of reading
-    /// it (0: none was): its agent compacts any as big.
-    full: i64,
+    /// The contexts a refresh was compacted at instead of reading them, one
+    /// for each size of window: one as full is compacted too.
+    full: Vec<i64>,
     /// Whether why it can't was said, and whether it is asked for no more.
     told: bool,
     off: bool,
@@ -595,7 +595,7 @@ impl SubWatch {
         self.refresh = false;
         self.missed.clear();
         self.misses = 0;
-        self.full = 0;
+        self.full.clear();
         self.told = false;
         self.off = false;
     }
@@ -784,7 +784,7 @@ impl SubWatch {
             .is_some_and(|m| !m.over(f.context) && (m.n >= MISSES || m.request == f.last))
         {
             "a refresh before missed its cache"
-        } else if self.full > 0 && f.context >= self.full {
+        } else if self.full.iter().any(|&n| full(n, f.context)) {
             "its context is so full a refresh would be compacted"
         } else if f.fails >= FAILS {
             "its refreshes failed"
@@ -810,10 +810,8 @@ impl SubWatch {
             self.missed.remove(&d.sub);
         }
         if missed && r.as_ref().is_ok_and(|t| compacted(d, t)) {
-            self.full = match self.full {
-                0 => d.seen.context,
-                n => n.min(d.seen.context),
-            };
+            self.full.retain(|&n| !full(d.seen.context, n));
+            self.full.push(d.seen.context);
         } else if missed {
             let before = self.missed.get(&d.sub);
             let n = before
@@ -910,6 +908,13 @@ fn watch(c: &tool::Call) -> Option<Option<Ms>> {
         .and_then(|r| serde_json::from_str(r.0.get()).ok())
         .unwrap_or_default();
     Some((!i.persistent).then(|| i.timeout_ms.map_or(MONITOR_RUNS, |t| t as Ms)))
+}
+
+/// Whether a context is as full as one compacted at size. Subagents'
+/// models have windows of different sizes, so a context well past size
+/// lives in a bigger one and has room.
+fn full(size: i64, context: i64) -> bool {
+    (size..size + size / 20).contains(&context)
 }
 
 /// Whether the refresh d asked for was compacted rather than read its
@@ -2215,7 +2220,7 @@ mod tests {
             output: 4,
         });
         assert!(!w.refreshed(&d, &r));
-        assert_eq!((w.full, w.misses), (365_500, 0));
+        assert_eq!((&w.full[..], w.misses), (&[365_500][..], 0));
         for (n, tokens, want) in [(1, 366_000, false), (2, 90_000, true)] {
             let from = t0 + n * 10 * MIN;
             let mut m = asked(&format!("n{n}"), &[(&format!("tn-{n}"), "Fetch", "")]);
@@ -2225,6 +2230,27 @@ mod tests {
             assert_eq!(!got.is_empty(), want, "{tokens}: {got:?}");
         }
         for (n, context, want) in [(2, 366_000, false), (3, 200_000, true)] {
+            starts(&mut w, &format!("agent-{n}"), &format!("a{n}"), context, t0);
+            let got = refreshes(&looks(&mut w, t0, t0 + 4 * MIN + 1_000));
+            assert_eq!(!got.is_empty(), want, "{context}: {got:?}");
+        }
+    }
+
+    /// A context compacted in a small window says nothing of a bigger one in
+    /// a bigger window, whose refreshes go on.
+    #[test]
+    fn a_small_windows_limit_is_not_a_bigger_ones() {
+        let t0 = 1_000 * MIN;
+        let mut w = waiting(t0, 190_000);
+        let d = w.look(t0 + 4 * MIN).remove(0);
+        let r = Ok(Refreshed {
+            at: t0 + 4 * MIN,
+            read: 10_297,
+            wrote: 94_299,
+            output: 4,
+        });
+        assert!(!w.refreshed(&d, &r));
+        for (n, context, want) in [(2, 192_000, false), (3, 330_000, true), (4, 180_000, true)] {
             starts(&mut w, &format!("agent-{n}"), &format!("a{n}"), context, t0);
             let got = refreshes(&looks(&mut w, t0, t0 + 4 * MIN + 1_000));
             assert_eq!(!got.is_empty(), want, "{context}: {got:?}");
@@ -2350,7 +2376,7 @@ mod tests {
                 "its agent's refreshes missed their caches",
             ),
             (
-                |w| w.full = 90_000,
+                |w| w.full.push(99_000),
                 "its context is so full a refresh would be compacted",
             ),
             (

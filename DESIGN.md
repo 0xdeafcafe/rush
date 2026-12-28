@@ -3166,8 +3166,9 @@ agent process: `subagent-cache-refresh-off` with why. One that failed cost
 nothing, and is tried once more while over 3 seconds of the cache are left;
 the module begins none later than that. A context as
 big as Claude Code compacts at is compacted by the fork instead (it writes
-less than half of it): that is no miss, but no context as big is refreshed
-again, so the subagent's refreshes go on once it has compacted. The same
+less than half of it): that is no miss, but no context as full, up to 5%
+over it, is refreshed again, so the subagent's refreshes go on once it has
+compacted. A context further over lives in a bigger window. The same
 event says, once, that this Claude Code didn't load the module. What makes a
 fork miss is a tool list unlike its subagent's: in Code Mode, Claude Code
 2.1.328 leaves `Poll` out of a fork of a subagent that was started with it.
