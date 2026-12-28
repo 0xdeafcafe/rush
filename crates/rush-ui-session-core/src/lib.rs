@@ -421,6 +421,10 @@ pub struct Conn {
     pub early: bool,
     pub shadow: Option<rush_convo::Session>,
     pub shadow_until: Option<std::time::Instant>,
+    /// Another machine's conversation is on its way, put together off the
+    /// UI thread (live.rs Coming): until it's all in, the view keeps what
+    /// it shows, its last messages. Rust-only.
+    pub coming: bool,
     /// Control requests passed to its agent, waiting on their answers, by
     /// id; and the last id given (c.asks, c.askN).
     pub asks: HashMap<String, rush_ui_session_cards::Reply>,

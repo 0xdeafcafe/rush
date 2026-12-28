@@ -2497,10 +2497,14 @@ impl Replay {
         if self.failed {
             return false;
         }
-        if !self.enabled || !self.replaying {
+        if !self.replaying {
             return true;
         }
         self.replaying = false;
+        if !self.enabled {
+            // For rush on another machine, which shows it once it's all in.
+            return sse(w, Some(br#"{"t":"ready"}"#));
+        }
         if !self.after.is_empty() {
             // A rewrite or rolling window changed the prefix. Ask for a
             // fresh snapshot, clearing EventSource's automatic cursor.

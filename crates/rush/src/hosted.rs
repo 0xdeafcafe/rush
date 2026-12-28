@@ -154,6 +154,16 @@ impl Hosts for RushHosts {
         self.dial_id(&a.job.id)
     }
 
+    fn end(&self, a: &Agent) -> Option<Vec<Said>> {
+        let i = rush_host::read_info(&a.job.id).ok()?;
+        let lines = rush_remote::attach::end_of(&i.remote, &i.remote_id).ok()?;
+        let (mut d, mut out) = (Decoder::default(), Vec::new());
+        for l in lines {
+            said(&mut d, &l, &mut out);
+        }
+        Some(out)
+    }
+
     fn open(&self, a: &Agent) -> Result<Arc<dyn Link>, Unreached> {
         use rush_host::open::Unreached as U;
         match rush_host::open::open(&a.job.id, OPEN_WAIT) {
@@ -1333,6 +1343,7 @@ fn said(d: &mut Decoder, l: &[u8], out: &mut Vec<Said>) {
                 exchange: s.exchange,
             },
             Line::Stamp(t) => Said::Stamp(t.to_ms()),
+            Line::Ready => Said::Ready,
             Line::Commands(list) => Said::Event(Event::Commands(Commands { list })),
             Line::Reply { id, body, error } => Said::Reply {
                 id,

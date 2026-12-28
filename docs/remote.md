@@ -30,7 +30,13 @@ server in front of those hosts. This is the simpler plan that replaced
     with the host's replay first. A host that isn't running sends its saved
     transcript tail instead. Reading never wakes a sleeping host. History
     starts with the transcript's last 600 events (a `cut` event says there's
-    more). `?full=1` sends up to 50,000 events for `rush remote attach`.
+    more). `?full=1` sends up to 50,000 events, from the start, then
+    `ready`: for `rush remote attach`. A view never draws those as they
+    come. It opens at the bottom on the last messages (the app's
+    `?resume=1&tail=1&slim=1`, asked for beside it), puts the whole
+    together out of sight, and swaps it in once `ready` is said, with
+    what's on screen staying where it is. A connection cut part way leaves
+    the last messages up.
     An app uses `?resume=1&tail=1`. A fresh load shows up to 80 recent
     messages, sent prompts and turn ends at `ready`. The server keeps the
     page within 256 KiB unless the newest record alone exceeds it. Pending

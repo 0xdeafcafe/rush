@@ -974,10 +974,38 @@ fn a_stopped_session_read_whole_ends_its_open_turn() {
         "",
         &[("Authorization", &bearer(TOKEN))],
     );
-    let got = stream(r, 6);
-    let last = got.trim_end().lines().next_back().unwrap_or_default();
+    let got = stream(r, 7);
+    let mut last = got.lines().rev().filter(|l| l.starts_with("data: "));
     assert!(got.contains("line 002"), "{got}");
-    assert!(last.contains(r#""t":"turn_end""#), "{got}");
+    // Said last, that it's all in: a view elsewhere shows it whole then.
+    assert!(last.next().unwrap().contains(r#""t":"ready""#), "{got}");
+    assert!(last.next().unwrap().contains(r#""t":"turn_end""#), "{got}");
+}
+
+/// What a view opens another machine's conversation on: its last
+/// messages, the newest of them last, and not its start.
+#[test]
+fn the_end_of_a_conversation_elsewhere() {
+    let _h = home();
+    let s = paged_server("e6e6e6e6", "plain", 300);
+    let (url, stop) = on_loopback(s.handler());
+    let p = Peer {
+        name: "box".into(),
+        url,
+        token: TOKEN.into(),
+        ..Peer::default()
+    };
+    update_config(move |c| c.peers = vec![p]).unwrap();
+    let got = crate::attach::end_of("box", "e6e6e6e6").unwrap();
+    let all: Vec<_> = got.iter().map(|l| String::from_utf8_lossy(l)).collect();
+    let all = all.join("\n");
+    assert!(all.contains("line 299"), "{all}");
+    assert!(all.contains("line 290"), "{all}");
+    assert!(!all.contains("line 000"), "{all}");
+    assert!(all.find("line 298") < all.find("line 299"), "{all}");
+    assert!(crate::attach::end_of("box", "../../x").is_err());
+    assert!(crate::attach::end_of("nowhere", "e6e6e6e6").is_err());
+    stop.cancel();
 }
 
 #[test]

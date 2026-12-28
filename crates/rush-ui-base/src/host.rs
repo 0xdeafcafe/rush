@@ -164,6 +164,8 @@ pub enum Said {
     },
     /// An approval was answered or withdrawn (host.Answered).
     Answered(String),
+    /// Another machine's conversation so far is all in (Rust-only).
+    Ready,
     /// What the host keeps beside the conversation (host.InfoEvent): the
     /// end of a replay, and each change to its queue or state after.
     Info(Info),
@@ -555,6 +557,12 @@ pub trait Hosts: Send + Sync {
     fn hosts(&self, a: &Agent) -> bool;
     /// A connection to a's host. Waits: run off the UI thread.
     fn dial(&self, a: &Agent) -> Result<Arc<dyn Link>, String>;
+    /// The last messages of a, a session on another machine: what it
+    /// opens on while the whole of it comes. None when it can't be had.
+    /// Waits: run off the UI thread. Rust-only.
+    fn end(&self, _a: &Agent) -> Option<Vec<Said>> {
+        None
+    }
     /// Opens a's host to show its session: dial, with a host that has
     /// gone told apart from one that failed to answer (Unreached). Waits:
     /// run off the UI thread.
@@ -930,6 +938,10 @@ pub struct Fake {
     pub gone: Mutex<bool>,
     /// What follow hands over, once.
     pub lines: Mutex<Vec<Said>>,
+    /// What the next link opened goes on to say, batch by batch, until
+    /// its sender is dropped; and what `end` answers.
+    pub more: Mutex<Option<std::sync::mpsc::Receiver<Vec<Said>>>>,
+    pub end: Mutex<Option<Vec<Said>>>,
     pub dials: Mutex<usize>,
     /// Its host is down: dialling it fails.
     pub down: Mutex<bool>,
@@ -1038,11 +1050,20 @@ impl Link for FakeLink {
         if !lines.is_empty() {
             each(lines);
         }
+        let more = self.0.more.lock().unwrap().take();
+        for batch in more.iter().flatten() {
+            if !each(batch) {
+                return;
+            }
+        }
     }
     fn close(&self) {}
 }
 
 impl Hosts for Arc<Fake> {
+    fn end(&self, _: &Agent) -> Option<Vec<Said>> {
+        self.end.lock().unwrap().take()
+    }
     fn hosts(&self, a: &Agent) -> bool {
         self.hosted.lock().unwrap().contains(&a.key)
     }

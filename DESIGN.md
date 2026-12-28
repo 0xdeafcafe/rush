@@ -349,6 +349,14 @@ Claude, fleet, the other adapters) builds on these.
   `PRE_TAIL` (2 MiB) of it first, Partial, then the whole of it off the
   UI thread with the host's lines that came meanwhile (`Conn::since`)
   put on top, taking the end's place through `SessionView::take_whole`.
+  Another machine's session (Rust-only) has no transcript here, and its
+  link says it from the start: its last messages are asked for beside the
+  dial (`Hosts::end`, `attach::end_of`) and shown at the bottom, the whole
+  put together on the link's thread (`Coming`) and swapped in once the
+  link says it's all in (`Said::Ready`). None of it is drawn on its way,
+  and one cut short never takes the end's place. 1,500 questions (2.2 MB)
+  over a link held to 1.5 MB/s: the newest messages in 0.2 to 0.4 s and
+  nothing moving after, where beta.50 ran down the page for 2 s.
   The host's info gives the conversation how it began
   (`convo::Info::{id, kind, effort, started_at, started_by, spawned_by,
   started_from}`) and its commands event `Session::commands`, which the
