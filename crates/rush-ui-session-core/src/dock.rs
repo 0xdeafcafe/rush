@@ -26,6 +26,7 @@ use super::sending::short_images;
 use super::sendmode::{self, BoxState, SEND_MODE, SEND_NOW};
 use super::{Core, agent, busy, conn, core, live, open_key, where_};
 use crate::frame::InputBox;
+use crate::frame::uistall::piece;
 use crate::model::Model;
 use crate::session::harness_name;
 use crate::style::*;
@@ -207,11 +208,11 @@ pub fn dock(m: &mut Model, w: usize) -> Vec<Line> {
     // What the session runs: its subagents and workflows, then the tasks
     // none of them started; beside a wide conversation, in the column
     // there, else each a block of its own (paneDock's panels :3488).
-    super::running::sync(m, &key);
+    piece("runs", || super::running::sync(m, &key));
     super::agentrows::sync(m, &key);
     // What its background commands and monitors have written, under
     // their calls in the conversation.
-    super::taskcards::sync_out(m, &key);
+    piece("tasks' output", || super::taskcards::sync_out(m, &key));
     let in_panel = rush_ui_plugin_ui::views::beside::subs_shown_in_panel(m, &key, w);
     let sw = super::side::column_width(m, &key, w);
     let run_w = if sw > 0 {

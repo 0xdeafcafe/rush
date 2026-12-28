@@ -104,6 +104,16 @@ pub fn views(m: &Model, key: &str) -> Vec<&'static str> {
     if !kind.is_empty() && m.reg.supports(&kind, Feature::Memory) {
         v.push("memory");
     }
+    // What it made, on this machine (Rust-only).
+    let local = |a: &rush_core::agent::Agent| a.rush && !a.remote && a.peer.is_empty();
+    let has = m
+        .kept
+        .peek::<super::Core>()
+        .and_then(|c| c.conns.get(key))
+        .is_some_and(|c| !c.info.began.temp_dir.is_empty());
+    if has && agent(m, key).is_some_and(local) {
+        v.push("files");
+    }
     v
 }
 
@@ -655,8 +665,21 @@ fn act(m: &mut Model, key: &str, name: &str, s: &str) -> Out {
         }
         return Out::Draw;
     }
-    if name == "overview" && sel == "go:files" {
+    if matches!(name, "overview" | "files") && sel == "go:files" {
         return rush_ui_cmdbar::files::open(m, Some(key));
+    }
+    if name == "files" {
+        use rush_ui_cmdbar::files::{Group, open_at, regroup};
+        if let Some(p) = sel.strip_prefix("file:") {
+            return open_at(m, key, p);
+        }
+        if let Some(g) = Group::ALL
+            .into_iter()
+            .find(|g| sel.strip_prefix("fg:") == Some(g.word()))
+        {
+            regroup(m, g);
+            return Out::Draw;
+        }
     }
     if sel == "go:memory" {
         if let Some(v) = m.session.as_mut() {
@@ -728,19 +751,21 @@ pub fn body(m: &mut Model, w: usize, rows: usize) -> Option<Vec<Line>> {
     let all: Vec<(Line, String)> = match name {
         "overview" => {
             let mut l = super::overview::lines(m, &key, w);
-            // What it edited outside the project: not Changes, which is
-            // the work.
             l.extend(
                 rush_ui_plugin_ui::hooks::plugin_overview(m, &key)
                     .into_iter()
                     .map(|l| (l, String::new())),
             );
-            // Its pull requests and the pages it published, then what it
-            // edited outside the project (overviewSections).
+            // Its pull requests and the pages it published
+            // (overviewSections).
             l.extend(super::overview::pr_section(m, &key, w));
             l.extend(super::overview::artifacts_section(m, &key, w));
-            let own = super::changes::own_changes(m, &key).1;
-            l.extend(super::overview::session_files(&own, w));
+            // What it edited outside the project is in Files, with the
+            // rest it made, when it has that tab.
+            if !views(m, &key).contains(&"files") {
+                let own = super::changes::own_changes(m, &key).1;
+                l.extend(super::overview::session_files(&own, w));
+            }
             l.extend(super::overview::scratch_section(m, &key, w));
             if views(m, &key).contains(&"memory") {
                 l.extend(super::overview::memory_section(m, &key, w));
@@ -757,6 +782,14 @@ pub fn body(m: &mut Model, w: usize, rows: usize) -> Option<Vec<Line>> {
             }
         },
         "tasks" => super::tasks::lines(m, w),
+        // What it made; then what it edited outside the project: not
+        // Changes, which is the work.
+        "files" => {
+            let mut l = rush_ui_cmdbar::files::lines(m, &key, w);
+            let own = super::changes::own_changes(m, &key).1;
+            l.extend(super::overview::session_files(&own, w));
+            l
+        }
         "memory" => super::memory::lines(m, &key, w, rows),
         _ => Vec::new(),
     };

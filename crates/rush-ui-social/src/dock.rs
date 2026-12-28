@@ -8,6 +8,7 @@
 //! streamRow), view.go:2130 (fadeText), view.go:1159 (where it
 //! docks) and model.go:800 (the click); what rush did on its own under
 //! it (view.go:1163, messages.go:158 newsDock, model.go:812 its click).
+//! Rust-only: above it, what keeps this Mac busy (busy.rs).
 
 use std::time::{Duration, Instant};
 
@@ -217,11 +218,14 @@ fn join_to(mut a: Line, b: Line) -> Line {
     a
 }
 
-/// The dock at the foot of the Agents list: up to six posts, at most a
-/// third of the body (streamDock); what rush did on its own sits under
-/// them while the list keeps 12 rows (view.go:1163, messages.go newsDock).
+/// The dock at the foot of the Agents list: the heavy runs (busy.rs), then
+/// up to six posts, each at most a third of the body (streamDock); what
+/// rush did on its own sits under them while the list keeps 12 rows
+/// (view.go:1163, messages.go newsDock).
 pub fn foot(m: &mut Model, w: usize, body_h: usize) -> Vec<(Line, String)> {
-    let mut rows = m.stream_lines(w, (DOCK_POSTS + 1).min(body_h / 3));
+    let mut rows = crate::busy::lines(m, w, body_h / 3);
+    let room = body_h.saturating_sub(rows.len()) / 3;
+    rows.extend(m.stream_lines(w, (DOCK_POSTS + 1).min(room)));
     if body_h.saturating_sub(rows.len()) >= 12 {
         rows.extend(m.news_dock(w));
     }

@@ -33,6 +33,10 @@ fn is_zero(n: &i64) -> bool {
 pub struct SpawnInput {
     pub agent: String,
     pub prompt: String,
+    /// What it's doing, in a few words: its name in the user's list. A
+    /// model names it from the prompt when left out (Rust-only).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub task: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -181,6 +185,7 @@ session of its own in the user's list, not your subagent, use start_agent."
                 serde_json::json!({
                     "agent": prop("string", "Which agent: a name listed, or a model, harness or provider by its name (\"sol 6.1\", \"codex\")."),
                     "prompt": prop("string", "The task, in full."),
+                    "task": prop("string", "What it's doing, in 3 to 6 words, as the user's list names it: \"Review the queue's locking\"."),
                     "model": prop("string", "A model of that agent's other than the one its name picks. Rarely needed."),
                     "effort": prop("string", "Reasoning effort, for a model that takes one: low, medium, high."),
                     "background": prop("boolean", "Return at once; its answer comes as a message when it's done."),
@@ -227,6 +232,7 @@ waits up to that long for it to finish (at most 600); 0 answers at once."
         Tool {
             name: AGENT_SEND.into(),
             description: "Send a follow-up to an agent you started with spawn_agent or start_agent: it carries on with its own conversation. \
+For more of the same work: start a fresh one for another job, as each message re-sends all it has read. \
 Returns at once; its answer comes as a message when it's done. Set background to false only when your very next \
 step needs its answer: you can't read what the user sends while you wait."
                 .into(),

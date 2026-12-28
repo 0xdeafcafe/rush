@@ -69,6 +69,9 @@ pub struct SignInSheet {
     pub code: Vec<char>,
     /// Why it failed, once it has.
     pub err: Option<String>,
+    /// rush runs over SSH: the browser it opened is on that machine, not
+    /// the one you're at.
+    pub over_ssh: bool,
 }
 
 impl SignInSheet {
@@ -83,6 +86,9 @@ impl SignInSheet {
             sent: false,
             code: Vec::new(),
             err: None,
+            over_ssh: ["SSH_CONNECTION", "SSH_TTY"]
+                .iter()
+                .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         }
     }
 
@@ -377,6 +383,14 @@ impl Sheet for SignInSheet {
             line([sp("● ", YELLOW), sp("checking the code…", DIM)])
         } else if self.url.is_empty() && self.run.is_some() {
             line([sp("● ", YELLOW), sp("waiting for its sign-in link…", DIM)])
+        } else if self.over_ssh && !self.url.is_empty() {
+            line([
+                sp("● ", GREEN),
+                sp(
+                    "ctrl+t shows a link to open on the computer you're at, then paste its code",
+                    DIM,
+                ),
+            ])
         } else if self.asks {
             line([
                 sp("● ", GREEN),
@@ -442,16 +456,25 @@ impl Sheet for SignInSheet {
             ));
             return out;
         }
-        out.push(keys_fit(
-            w,
+        // Over SSH ctrl+o would open it on the machine rush runs on, and
+        // the link here is cut into lines no terminal opens whole.
+        let keys: &[(&str, &str)] = if self.over_ssh {
+            &[
+                ("ctrl+t", "show a link you can open"),
+                ("ctrl+y", "copy it"),
+                ("enter", "send the code"),
+                ("esc", "cancel"),
+            ]
+        } else {
             &[
                 ("ctrl+o", "open the link"),
                 ("ctrl+y", "copy it"),
                 ("enter", "send the code"),
                 ("ctrl+t", "use the terminal"),
                 ("esc", "cancel"),
-            ],
-        ));
+            ]
+        };
+        out.push(keys_fit(w, keys));
         out
     }
 

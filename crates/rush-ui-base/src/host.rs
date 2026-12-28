@@ -208,6 +208,13 @@ pub struct Info {
     pub model: String,
     /// Its agent's process; 0 once it's gone (Info.ClaudePID).
     pub agent_pid: i64,
+    /// The ids of what its agent runs in the background now, as it keeps
+    /// the list itself (Info.Background).
+    pub background: std::sync::Arc<Vec<String>>,
+    /// Its agent's own subagents given new work since they started, by id:
+    /// what each does now, its name over the one it began with
+    /// (Info.SubNames, Rust-only).
+    pub sub_names: std::sync::Arc<std::collections::BTreeMap<String, String>>,
     /// What its host can do (Info.Proto): one before 3 can't move a task
     /// to the background.
     pub proto: i64,
@@ -702,8 +709,8 @@ pub trait Hosts: Send + Sync {
         Err(NOT_YET.into())
     }
     /// Asks rush session id's host and those of every agent it spawned,
-    /// theirs too, to move onto the installed rush in place, each once
-    /// it's between turns, their agents running on
+    /// theirs too, to move onto the installed rush in place, each as
+    /// soon as it can, their agents running on
     /// (rush_host::upgrade::ask_tree). Rust-only. Waits.
     fn rehost(&self, _id: &str) -> Result<Rehost, String> {
         Err(NOT_YET.into())

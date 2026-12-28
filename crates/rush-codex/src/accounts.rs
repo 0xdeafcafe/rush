@@ -113,7 +113,7 @@ fn switch_in(v: &rush_state::vault::Keys, p: &Profile, a: &Account) -> adapter::
     }
     if let Ok(cur) = std::fs::read(auth_path(p))
         && let Ok(w) = who_is(&cur)
-        && v.get(&vault_key(&w.id)).ok().as_deref() != Some(cur.as_slice())
+        && newer(&cur, v.get(&vault_key(&w.id)).ok().as_deref())
     {
         v.put(&vault_key(&w.id), &cur)
             .map_err(|e| err(format!("couldn't keep the account in use: {e}")))?;
@@ -147,9 +147,72 @@ pub fn keep(p: &Profile) -> adapter::Result<Account> {
     Ok(who)
 }
 
+/// Whether sign-in a is to be kept over kept, rush's copy: it's another,
+/// and wasn't last refreshed before it. An older one no longer works, and
+/// kept over a sign-in just made it would undo it. Rust-only: Go kept the
+/// one in use whatever it was.
+fn newer(a: &[u8], kept: Option<&[u8]>) -> bool {
+    kept.is_none_or(|k| a != k && refreshed_at(a) >= refreshed_at(k))
+}
+
+/// When a sign-in was last refreshed; 0 when it doesn't say.
+fn refreshed_at(b: &[u8]) -> rush_core::time::Ms {
+    serde_json::from_slice::<Value>(b)
+        .map(|v| rush_core::time::parse_rfc3339(s(&v, "last_refresh")))
+        .unwrap_or(0)
+}
+
+/// Takes a sign-in just made for the account it names: into the vault,
+/// and into p when p is signed in as it, whose own is the one that
+/// stopped working. Rust-only: Go kept only the vault's, so signing in
+/// again to the account in use changed nothing Codex reads.
+fn took(v: &rush_state::vault::Keys, p: &Profile, b: &[u8]) -> adapter::Result<Account> {
+    let who = who_is(b)?;
+    let _lock = v.lock()?;
+    v.put(&vault_key(&who.id), b)?;
+    if current(p).is_ok_and(|c| c.id == who.id) {
+        write_atomic(&auth_path(p), b)?;
+    }
+    Ok(who)
+}
+
+/// Puts right the sign-in of a session on p that says it's signed out:
+/// the vault's copy when that's the newer; true too when what p holds
+/// still has time on it, as another Codex has refreshed it since the
+/// session's read it. Codex refreshes its own, so one that couldn't and
+/// has no newer copy needs you.
+pub(crate) fn heal(p: &Profile) -> adapter::Result<bool> {
+    heal_in(&rush_state::vault::vault(), p)
+}
+
+fn heal_in(v: &rush_state::vault::Keys, p: &Profile) -> adapter::Result<bool> {
+    let _lock = v.lock()?;
+    let cur = std::fs::read(auth_path(p))?;
+    let who = who_is(&cur)?;
+    if let Ok(kept) = v.get(&vault_key(&who.id))
+        && who_is(&kept).is_ok_and(|w| w.id == who.id)
+        && refreshed_at(&kept) > refreshed_at(&cur)
+    {
+        write_atomic(&auth_path(p), &kept)?;
+        return Ok(true);
+    }
+    Ok(lasts(&cur))
+}
+
+/// Whether a sign-in's access token has time left on it, as it says.
+fn lasts(b: &[u8]) -> bool {
+    let v: Value = serde_json::from_slice(b).unwrap_or(Value::Null);
+    let exp = get(&v, "tokens")
+        .map(|t| jwt_claims(s(t, "access_token")))
+        .and_then(|c| c.get("exp").and_then(Value::as_i64))
+        .unwrap_or(0);
+    exp * 1000 > rush_core::time::now() + 60_000
+}
+
 /// `codex login` in a home of its own, which keeps its sign-in in a file
-/// there; done takes it into the vault and removes the home.
-pub(crate) fn sign_in() -> adapter::Result<(Command, SignInDone)> {
+/// there; done takes it in (took) and removes the home.
+pub(crate) fn sign_in(p: &Profile) -> adapter::Result<(Command, SignInDone)> {
+    let p = p.clone();
     let home = rush_state::dir().join(format!("signin-codex-{}", hex(&random::<4>())));
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -164,9 +227,7 @@ pub(crate) fn sign_in() -> adapter::Result<(Command, SignInDone)> {
     let done: SignInDone = Box::new(move || {
         let out = (|| {
             let b = std::fs::read(home.join("auth.json")).map_err(|_| err("not signed in"))?;
-            let who = who_is(&b)?;
-            rush_state::vault::vault().put(&vault_key(&who.id), &b)?;
-            Ok(who)
+            took(&rush_state::vault::vault(), &p, &b)
         })();
         let _ = std::fs::remove_dir_all(&home);
         out
@@ -277,5 +338,96 @@ mod tests {
         assert_eq!(std::fs::read(home.join("auth.json")).unwrap(), two);
         assert_eq!(v.get("codex:one").unwrap(), one, "the one in use is kept");
         assert_eq!(current(&p).unwrap().id, "two");
+    }
+
+    /// Account id's sign-in last refreshed on day d of December 2026, its
+    /// token good until exp.
+    fn dated(id: &str, d: u32, exp: i64) -> Vec<u8> {
+        let tok = format!(
+            "e30.{}.sig",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{{\"exp\":{exp}}}"))
+        );
+        auth(serde_json::json!({
+            "tokens": {"account_id": id, "access_token": tok},
+            "last_refresh": format!("2026-12-{d:02}T08:00:00Z"),
+        }))
+    }
+
+    // Signing in again to the account in use reaches Codex, not only
+    // rush's vault, and a switch away after doesn't put the old one back
+    // over it. Another account's leaves the one in use as it is.
+    #[test]
+    fn signing_in_again_reaches_the_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = rush_state::vault::Keys::in_files(dir.path().join("vault"));
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let p = Profile {
+            dir: home.to_string_lossy().into_owned(),
+            ..Profile::default()
+        };
+        let read = || std::fs::read(home.join("auth.json")).unwrap();
+        let (old, fresh, two) = (dated("one", 1, 0), dated("one", 20, 0), dated("two", 9, 0));
+        std::fs::write(home.join("auth.json"), &old).unwrap();
+        assert_eq!(took(&v, &p, &two).unwrap().id, "two");
+        assert_eq!(read(), old, "another account's sign-in took the home");
+        assert_eq!(took(&v, &p, &fresh).unwrap().id, "one");
+        assert_eq!(read(), fresh);
+        // An older rush left the home on the old one: it isn't kept over
+        // the new.
+        std::fs::write(home.join("auth.json"), &old).unwrap();
+        let to = Account {
+            id: "two".into(),
+            ..Account::default()
+        };
+        switch_in(&v, &p, &to).unwrap();
+        assert_eq!(v.get("codex:one").unwrap(), fresh);
+    }
+
+    // A signed-out session's sign-in: the vault's when it's newer, as it
+    // is when it still has time on it, and yours to make when neither.
+    #[test]
+    fn heals_from_the_newest_copy() {
+        let far = rush_core::time::now() / 1000 + 86_400;
+        for (what, held, kept, want, after) in [
+            (
+                "a newer copy",
+                dated("one", 1, 0),
+                dated("one", 5, 0),
+                true,
+                5,
+            ),
+            (
+                "refreshed since",
+                dated("one", 5, far),
+                dated("one", 1, 0),
+                true,
+                5,
+            ),
+            ("run out", dated("one", 5, 1), dated("one", 1, 0), false, 5),
+            (
+                "another's copy",
+                dated("one", 1, 1),
+                dated("two", 5, 0),
+                false,
+                1,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let v = rush_state::vault::Keys::in_files(dir.path().join("vault"));
+            let p = Profile {
+                dir: dir.path().to_string_lossy().into_owned(),
+                ..Profile::default()
+            };
+            std::fs::write(auth_path(&p), &held).unwrap();
+            v.put("codex:one", &kept).unwrap();
+            assert_eq!(heal_in(&v, &p).unwrap(), want, "{what}");
+            let now = std::fs::read(auth_path(&p)).unwrap();
+            assert_eq!(
+                refreshed_at(&now),
+                refreshed_at(&dated("one", after, 0)),
+                "{what}"
+            );
+        }
     }
 }

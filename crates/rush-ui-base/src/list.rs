@@ -442,6 +442,7 @@ impl Model {
     /// away, or finished more than a day ago, goes to Earlier
     /// (model.go:2221 rebuild).
     pub fn rebuild(&mut self) {
+        crate::overlay::note_read(self);
         let now = self.now;
         // nameAgents (model.go:2231), which ends with namePeers.
         for f in self.ext.on_rebuild.clone() {

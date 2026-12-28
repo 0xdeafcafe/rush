@@ -162,7 +162,16 @@ pub fn system_tmp() -> PathBuf {
     if let Some(r) = rush_core::sandbox::root() {
         return r.join("systmp");
     }
-    std::fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"))
+    // Read once: the list asks for every row it lays out, on the thread
+    // that draws. Not kept when it can't be read, so it's tried again.
+    static REAL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(p) = REAL.get() {
+        return p.clone();
+    }
+    match std::fs::canonicalize("/tmp") {
+        Ok(p) => REAL.get_or_init(|| p).clone(),
+        Err(_) => PathBuf::from("/tmp"),
+    }
 }
 
 /// Where new sessions' scratch folders go: rush/ in the system's /tmp.

@@ -485,6 +485,13 @@ impl Host {
                 .is_some_and(|h| now.saturating_duration_since(h) >= STALL_AFTER)
     }
 
+    /// Watches a turn taken up from another build of the host as it ran.
+    pub(super) fn arm_turn(&self, st: &mut State) {
+        st.heard = Some(Instant::now());
+        self.arm_stall(st);
+        self.arm_stuck(st);
+    }
+
     /// Looks again once the turn could have gone silent: STALL_AFTER after
     /// it last heard anything. One look is pending at most.
     fn arm_stall(&self, st: &mut State) {

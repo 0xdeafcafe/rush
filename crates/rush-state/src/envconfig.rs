@@ -98,6 +98,7 @@ static FIELDS: &[Field] = fields![
     "cleanupHours" => Int: cleanup_hours,
     "keepOrphans" => Bool: keep_orphans,
     "restartOnInstall" => Bool: restart_on_install,
+    "installUpdates" => Bool: install_updates,
     "trimRunningTmp" => Bool: trim_running_tmp,
     "quietScratch" => OptBool: quiet_scratch,
     "quietProjects" => Bool: quiet_projects,

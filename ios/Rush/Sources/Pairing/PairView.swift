@@ -41,7 +41,7 @@ struct PairView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background { ZStack { Color.grouped; Glow() }.ignoresSafeArea() }
+        .background { Color.canvas.ignoresSafeArea() }
         .sheet(isPresented: $helping) {
             NavigationStack {
                 help
@@ -102,7 +102,7 @@ struct PairView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.glassProminent)
         .controlSize(.extraLarge)
         .disabled(busy || !DataScannerViewController.isSupported)
     }
@@ -141,7 +141,7 @@ struct PairView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .controlSize(.large)
                 .disabled(busy || address.isEmpty || code.isEmpty)
             }
@@ -175,7 +175,7 @@ struct PairView: View {
                 .symbolEffect(.bounce, value: paired)
             Text("Paired with \(a.name)").font(.title2.bold())
             Button("Done") { dismiss() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .opacity(welcome ? 0 : 1)
         }

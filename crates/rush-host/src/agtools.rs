@@ -32,6 +32,7 @@ impl Agents for SubAgents {
                 model: input.model,
                 effort: input.effort,
                 prompt: input.prompt,
+                task: input.task,
                 background: input.background,
                 step: input.step,
             },

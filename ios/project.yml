@@ -26,8 +26,26 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Rush/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Rush/Rush.entitlements
         SWIFT_STRICT_CONCURRENCY: complete
         ENABLE_PREVIEWS: YES
+    dependencies:
+      - target: RushNotify
+  RushNotify:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RushNotify
+      - path: Rush/Sources/Core/Seal.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: red.forbes.rush.app.notify
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: RushNotify/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RushNotify/RushNotify.entitlements
+        SWIFT_STRICT_CONCURRENCY: complete
+        APPLICATION_EXTENSION_API_ONLY: YES
   RushTests:
     type: bundle.unit-test
     platform: iOS

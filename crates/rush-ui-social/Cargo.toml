@@ -25,6 +25,8 @@ rush-bundled = { path = "../rush-bundled" }
 # Push-to-talk's engine: rush's own helper app hearing the microphone
 # (pushtalk.rs).
 rush-voice.workspace = true
+# What keeps the machine busy: the gate's tickets (busy.rs).
+rush-gate = { path = "../rush-gate" }
 # The frame and model under every screen.
 rush-ui-base.workspace = true
 regex.workspace = true
@@ -32,3 +34,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 rush-testenv = { path = "../rush-testenv" }
+tempfile = "3"

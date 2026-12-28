@@ -1821,9 +1821,7 @@ impl adapter::Upgrader for Conn {
         if self.closed.load(Ordering::SeqCst) || !matches!(*self.inner.phase(), Phase::Running) {
             return Err(err("codex: the session has ended"));
         }
-        if let Some(why) = self.inner.st().unmovable() {
-            return Err(err(format!("codex: {why}")));
-        }
+        self.ready()?;
         let unread = self.rpc.pause(Duration::from_secs(5))?;
         let refuse = |why: &str| {
             self.rpc.resume();
@@ -1833,7 +1831,8 @@ impl adapter::Upgrader for Conn {
         let st = self.inner.st();
         if let Some(why) = st.unmovable() {
             drop(st);
-            return refuse(why);
+            self.rpc.resume();
+            return Err(Box::new(adapter::Busy(format!("codex: {why}"))));
         }
         let Some(k) = self.rpc.kept(unread) else {
             drop(st);
@@ -1862,6 +1861,15 @@ impl adapter::Upgrader for Conn {
             unread: k.unread,
             state,
         })
+    }
+
+    /// Between turns, with nothing asked or running: the app-server's
+    /// answers are to requests of this build's. Its turn over, it goes.
+    fn ready(&self) -> Result<(), adapter::Busy> {
+        match self.inner.st().unmovable() {
+            Some(why) => Err(adapter::Busy(format!("codex: {why}"))),
+            None => Ok(()),
+        }
     }
 
     fn keep(&self) {

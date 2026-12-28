@@ -47,3 +47,7 @@ tempfile.workspace = true
 [[bench]]
 name = "subs"
 harness = false
+
+[[bench]]
+name = "real"
+harness = false

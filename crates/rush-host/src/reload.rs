@@ -191,7 +191,7 @@ fn reload_note() -> PathBuf {
 }
 
 /// Asks for every session's host to be restarted onto the rush stamped
-/// installed, each once it is between turns (WantReload).
+/// installed, each as soon as it can (WantReload).
 pub fn want_reload(installed: crate::wire::BinStamp) -> std::io::Result<()> {
     let b = serde_json::to_vec(&installed).map_err(std::io::Error::other)?;
     std::fs::write(reload_note(), b)?;

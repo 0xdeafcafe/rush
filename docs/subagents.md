@@ -47,10 +47,44 @@ idle child "working" (DESIGN.md, "Background tasks an earlier turn left").
 
 | Tool | Input | Returns |
 |---|---|---|
-| `spawn_agent` | `agent` (a name its description lists: `astra`, `haiku`, `kimi-code-k3`; or a model, harness or provider by its own name: `gpt-6.1-sol`, `sol 6.1`, `codex`, `codex astra`), `prompt`, optional `model`, `effort`, `background` | the answer, or the child's id when `background` |
+| `spawn_agent` | `agent` (a name its description lists: `astra`, `haiku`, `kimi-code-k3`; or a model, harness or provider by its own name: `gpt-6.1-sol`, `sol 6.1`, `codex`, `codex astra`), `prompt`, optional `task` (what it's doing in 3 to 6 words, its name in the list; a model names it from the prompt when left out), `model`, `effort`, `background` | the answer, or the child's id when `background` |
 | `start_agent` | `agent`, `prompt`, optional `model`, `effort`, as `spawn_agent`, and `cwd` | the new session's id, at once |
 | `agent_result` | `id` (a child's or a sibling's), `wait_seconds` (≤600) | the answer once done, else how it stands |
 | `agent_send` | `id`, `prompt`, `background` (true when left out, Rust-only) | `Sent.` at once, its answer coming as a message; with `background: false`, the answer; the child keeps its conversation |
+
+### A subagent is named by the work it has now (Rust-only)
+
+A lead may send a subagent on to other work, and its name used to stay
+what it was started with. Now:
+
+- **Claude Code's own.** `SendMessage`'s one-line summary says when a
+  message is new work: `Next: the VR workspace redone` (`rush_core::
+  agent::new_task`: what follows the last "Next:", "New:" or "Now:";
+  `CLAUDE_NOTE` tells the lead to write it). The host keeps the names by
+  the subagent's id (`Config.subNames`, `Info.subNames`; `server.rs`
+  `name_sub`), and every list puts them over the meta file's
+  description: the terminal's rows and panel (`RunsNow::rename`), and
+  serve's `/subagents`. Any other summary leaves the name alone.
+- **One rush hosts** (`spawn_agent`, a stand-in, `run_agent`). It's named
+  by the `task` or `description` its lead gave, else from its prompt. Each
+  later message from its lead has a model look at the name
+  (DESIGN.md, "A session named again"), told it's a helper given one job
+  after another: a new job is a new name, thanks and answers aren't.
+
+### What a lead is told of using subagents well (Rust-only)
+
+`agents::delegation_prompt`, the same words for every harness: one job in
+one area each, a fresh subagent with a short brief for the next job, a
+follow-up only on the same work and under about 100k tokens of context,
+files that don't overlap, a model picked by the job whoever makes it, and
+another maker's to review. It came of one session measured on 2026-12-27:
+helpers kept about 36 hours each on one unrelated job after another, 627
+of 787 follow-ups sent to one whose context was over 150k tokens. The
+context guard's *Stop messaging full subagents* (`lane-cap`) refuses such
+a message where it's on. At 150k it would have saved at most 7% of what
+that session's helpers cost, before what a fresh one spends learning the
+job again, and most messages it refuses are more of the same job: so it's
+advice to the lead that matters, not the refusal.
 
 ### What its agent asks is the user's to answer
 

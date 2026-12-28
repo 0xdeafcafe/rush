@@ -420,7 +420,9 @@ impl ModelOnline for Model {
     fn look(&mut self) -> Look {
         let now = self.now;
         let mut l = Look::default();
-        let agents = self.agents.clone();
+        // Out of the model while its own bookkeeping is written: a copy of
+        // every agent, at each load of the list, held up the screen.
+        let agents = std::mem::take(&mut self.agents);
         let w = self.kept::<Online>();
         for a in &agents {
             let Some(h) = &a.spend.halt else {
@@ -440,6 +442,7 @@ impl ModelOnline for Model {
             }
             w.first.entry(a.key.clone()).or_insert(h.at);
         }
+        self.agents = agents;
         for i in self.continue_waiting() {
             let k = self.agents[i].key.clone();
             let first = self.kept::<Online>().first.get(&k).copied().unwrap_or(0);

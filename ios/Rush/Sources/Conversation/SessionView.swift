@@ -1,6 +1,63 @@
 import PhotosUI
 import SwiftUI
 
+/// Where the sessions screen has gone. Every screen over it is pushed here,
+/// never by a destination of a pushed screen's own: SwiftUI makes such a
+/// screen again without end as it pushes another, and the app hangs.
+@MainActor @Observable
+final class Router {
+    var path = NavigationPath()
+    /// What waits on you, being gone through one after another.
+    var review: [Session] = []
+
+    /// The one after s, and how far along s is.
+    func next(after s: Session) -> (at: Int, of: Int, next: Session?)? {
+        guard review.count > 1, let i = review.firstIndex(where: { $0.key == s.key }) else { return nil }
+        return (i + 1, review.count, i + 1 < review.count ? review[i + 1] : nil)
+    }
+
+    func go(to s: Session?) {
+        if !path.isEmpty { path.removeLast() }
+        if let s { path.append(s) } else { review = [] }
+    }
+}
+
+/// A session's screens beside its conversation.
+enum Pane: String, Identifiable, Hashable {
+    case agents = "Agents", changes = "Changes", files = "Files", overview = "Overview"
+    var id: String { rawValue }
+
+    struct Of: Hashable {
+        let pane: Pane
+        let session: Session
+    }
+}
+
+/// One of them.
+struct PaneView: View {
+    @Environment(AppModel.self) private var app
+    let of: Pane.Of
+    @State private var model: ConversationModel?
+
+    var body: some View {
+        Group {
+            if let model {
+                switch of.pane {
+                case .agents: AgentsPane(model: model)
+                case .changes: ChangesPane(model: model)
+                case .files: FilesPane(model: model)
+                case .overview: OverviewPane(model: model)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle(of.pane.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .onAppear { if model == nil { model = app.conversation(of.session) } }
+    }
+}
+
 /// One session: its conversation, what it asks of you and a box to write
 /// to it. Its agents, changes and numbers are in the menu, loaded only
 /// when opened.
@@ -9,17 +66,13 @@ struct SessionView: View {
     @Environment(\.scenePhase) private var phase
     let session: Session
     @State private var model: ConversationModel?
-    @State private var pane: Pane?
+    @Environment(Router.self) private var router
     @State private var details = false
-
-    enum Pane: String, Identifiable, Hashable {
-        case agents = "Agents", changes = "Changes", overview = "Overview"
-        var id: String { rawValue }
-    }
+    @State private var finding = false
 
     var body: some View {
         Group {
-            if let model { ConversationView(model: model) } else { Opening(machine: session.machine, slow: false) {} }
+            if let model { ConversationView(model: model, session: session) } else { Opening(machine: session.machine, slow: false) {} }
         }
         .navigationTitle(model?.info.name ?? session.name)
         .navigationSubtitle(subtitle)
@@ -28,54 +81,77 @@ struct SessionView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("More", systemImage: "ellipsis") {
-                    Button("Agents", systemImage: "person.2") { pane = .agents }
-                    Button("Changes", systemImage: "plusminus") { pane = .changes }
-                    Button("Overview", systemImage: "chart.bar") { pane = .overview }
+                    Button("Find", systemImage: "magnifyingglass") { finding = true }
+                    Divider()
+                    Button("Agents", systemImage: "person.2") { open(.agents) }
+                    Button("Changes", systemImage: "plusminus") { open(.changes) }
+                    Button("Files", systemImage: "square.grid.2x2") { open(.files) }
+                    Button("Overview", systemImage: "chart.bar") { open(.overview) }
                     Divider()
                     Button("Details", systemImage: "info.circle") { details = true }
                 }
             }
         }
-        .navigationDestination(item: $pane) { p in
-            if let model {
-                Group {
-                    switch p {
-                    case .agents: AgentsPane(model: model)
-                    case .changes: ChangesPane(model: model)
-                    case .overview: OverviewPane(model: model)
-                    }
-                }
-                .navigationTitle(p.rawValue)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar(.hidden, for: .tabBar)
-            }
+        .sheet(isPresented: $finding) { if let model { FindSheet(model: model) } }
+        .onChange(of: model?.hosted) { _, s in
+            guard let s else { return }
+            model?.hosted = nil
+            router.path.append(app.session(s.id, on: s.machine) ?? s)
         }
         .sheet(isPresented: $details) { if let model { DetailsSheet(model: model) } }
         .onAppear {
             if model == nil { model = app.conversation(session) }
             model?.start()
+            read()
+            #if DEBUG
+                show(ProcessInfo.processInfo.environment["RUSH_SHOW"])
+            #endif
         }
-        .onDisappear { model?.stop() }
+        .onDisappear {
+            model?.stop()
+            read()
+        }
         .onChange(of: phase) { _, p in
             if p == .active { model?.start() } else if p == .background { model?.stop() }
         }
     }
 
-    /// Which machine it's on, with more than one, then how it's going.
-    private var subtitle: String {
-        [app.several ? session.machine : "", going].filter { !$0.isEmpty }.joined(separator: " · ")
+    #if DEBUG
+        /// Opens one of its screens, for screenshots from a script.
+        private func show(_ what: String?) {
+            guard let what else { return }
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                switch what {
+                case "find": finding = true
+                case "details": details = true
+                default: if let p = Pane(rawValue: what.capitalized) { open(p) }
+                }
+            }
+        }
+    #endif
+
+    private func open(_ p: Pane) { router.path.append(Pane.Of(pane: p, session: session)) }
+
+    /// What it finished with is read: as it's opened, and as it's left, for
+    /// one that finished while you watched.
+    private func read() {
+        guard let s = app.session(session.id, on: session.machine), s.finished else { return }
+        Task { await app.mark(s, .seen) }
     }
 
-    private var going: String {
-        guard let model else { return "" }
-        switch model.phase {
-        case .loading: return "Loading…"
-        case .updating: return "Updating…"
-        case .lost: return "Reconnecting…"
-        case .failed: return ""
-        case .live:
-            return [model.info.stateWords.prefix(1).uppercased() + model.info.stateWords.dropFirst(), model.info.modelName]
-                .joined(separator: " · ")
+    /// Where it is; what it's doing is said at the end of the conversation.
+    private var subtitle: String {
+        going ?? [session.project, app.several ? session.machine : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// What's up with reading it, while something is.
+    private var going: String? {
+        switch model?.phase {
+        case .loading: "Loading…"
+        case .updating: "Updating…"
+        case .lost: "Reconnecting…"
+        case .failed, .live, nil: nil
         }
     }
 }
@@ -83,10 +159,14 @@ struct SessionView: View {
 /// The conversation and its box.
 struct ConversationView: View {
     let model: ConversationModel
+    var session: Session?
+    @Environment(Router.self) private var router: Router?
     @State private var failure: String?
     @State private var place = ScrollPosition(edge: .bottom)
     @State private var atEnd = true
     @State private var touching = false
+    /// The row just gone to, lit for a moment.
+    @State private var lit: String?
     /// Older rows are going in above: what's on screen stays put.
     @State private var growing = false
     /// What it's waiting for has taken longer than it should.
@@ -98,14 +178,20 @@ struct ConversationView: View {
         ScrollView {
             // Not lazy: the feed gives a few dozen rows at a time, and rows
             // of known height are what keeps scrolling still.
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 18) {
                 if model.more { earlier }
-                ForEach(model.rows) { RowView(row: $0).equatable() }
+                ForEach(model.rows) { r in
+                    RowView(row: r).equatable()
+                        .background { if r.id == lit { RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.18)).padding(-8) } }
+                }
                 Tail(model: model, failure: $failure)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
             .padding(.vertical, 12)
+            .scrollTargetLayout()
         }
+        .environment(\.assets, model.assets)
+        .environment(model)
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(atEnd || growing ? .bottom : .top, for: .sizeChanges)
         .scrollPosition($place)
@@ -113,12 +199,12 @@ struct ConversationView: View {
         .onScrollGeometryChange(for: Edges.self) { g in
             Edges(
                 end: g.contentSize.height + g.contentInsets.bottom - g.visibleRect.maxY < 60,
-                top: g.contentOffset.y + g.contentInsets.top < 300, height: g.contentSize.height)
+                top: g.contentOffset.y + g.contentInsets.top < 1500, height: g.contentSize.height)
         } action: { was, now in
             if touching {
                 // Only a finger leaves the end; words arriving don't.
                 atEnd = now.end
-                if now.top && !was.top && !now.end { more() }
+                if now.top && !now.end && (!was.top || now.height != was.height) { more() }
             } else if now.end {
                 atEnd = true
             } else if atEnd {
@@ -129,6 +215,25 @@ struct ConversationView: View {
             touching = p == .tracking || p == .interacting || p == .decelerating
             if p == .idle && atEnd { model.trim() }
         }
+        .onChange(of: model.goTo) { _, id in
+            guard let id else { return }
+            model.goTo = nil
+            atEnd = false
+            withAnimation { place.scrollTo(id: id, anchor: .top); lit = id }
+            Task {
+                try? await Task.sleep(for: .seconds(1.6))
+                withAnimation { lit = nil }
+            }
+        }
+        // What its agents are doing, while it's at work and some are here.
+        .task(id: "\(model.hasAgents)\(model.state.atWork)\(model.phase == .live)") {
+            guard model.hasAgents, model.phase == .live else { return }
+            repeat {
+                await model.readSubs()
+                try? await Task.sleep(for: .seconds(4))
+            } while !Task.isCancelled && (model.state.atWork || model.subs.values.contains { SessionState(rawValue: $0["state"].string)?.atWork == true })
+        }
+        .sensoryFeedback(.success, trigger: model.state) { was, now in was.atWork && now == .idle }
         .onChange(of: model.sentTick) { atEnd = true; place.scrollTo(edge: .bottom) }
         .overlay { blank }
         .task(id: waiting) {
@@ -141,7 +246,14 @@ struct ConversationView: View {
             Composer(model: model, failure: $failure)
                 .overlay(alignment: .topTrailing) { if !atEnd { toEnd } }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { trouble }
+        .safeAreaBar(edge: .top, spacing: 0) {
+            VStack(spacing: 8) {
+                trouble
+                if let router, let session, let r = router.next(after: session) { along(r, router) }
+            }
+        }
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .background(Color.canvas)
         .sensoryFeedback(.warning, trigger: model.approvals.count + model.questions.count) { a, b in b > a }
     }
 
@@ -151,10 +263,10 @@ struct ConversationView: View {
         Button("Go to the latest", systemImage: "arrow.down") { atEnd = true; place.scrollTo(edge: .bottom) }
             .labelStyle(.iconOnly)
             .font(.body.weight(.semibold))
-            .frame(width: 40, height: 40)
-            .background(.regularMaterial, in: .circle)
-            .overlay { Circle().strokeBorder(.quaternary) }
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
             .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
             .offset(x: -14, y: -50)
     }
 
@@ -216,31 +328,52 @@ struct ConversationView: View {
         }
     }
 
+    private func along(_ r: (at: Int, of: Int, next: Session?), _ router: Router) -> some View {
+        Button { router.go(to: r.next) } label: {
+            HStack(spacing: 8) {
+                Text("\(r.at) of \(r.of)").foregroundStyle(.secondary).monospacedDigit()
+                Text(r.next.map { "Next: \($0.name)" } ?? "Done").fontWeight(.semibold).lineLimit(1)
+                Image(systemName: r.next == nil ? "checkmark" : "chevron.right").font(.caption.weight(.semibold))
+            }
+            .font(.footnote)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+    }
+
     private func bar(_ n: Notice) -> some View {
-        n.padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
+        n.padding(.horizontal, 16).padding(.vertical, 12)
+            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .padding(.horizontal, 12).padding(.top, 4)
     }
 }
 
 /// The end of the conversation, which is what changes while an agent
 /// writes: on its own, so the rows above aren't gone over each time.
 private struct Tail: View {
+    @Environment(AppModel.self) private var app
     let model: ConversationModel
     @Binding var failure: String?
 
     /// The last row already says what's being done.
     private var running: Bool {
-        if case .steps(let s)? = model.rows.last?.kind { s.contains { $0.running } } else { false }
+        switch model.rows.last?.kind {
+        case .steps(let s): s.contains { $0.running }
+        case .agent(let s): s.running
+        default: false
+        }
     }
 
     var body: some View {
         if !model.live.isEmpty {
             MarkdownView(blocks: model.live).frame(maxWidth: .infinity, alignment: .leading)
         } else if model.state.atWork && model.phase == .live && !running {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small).frame(width: 20)
-                Text(model.info.detail.nonEmpty ?? "Working…").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(minHeight: 36)
+            working(model.info.detail.nonEmpty ?? "Working…")
         }
         ForEach(model.approvals, id: \.self) { ApprovalCard(ask: $0, model: model, failure: $failure) }
         ForEach(model.questions, id: \.self) { QuestionCard(ask: $0, model: model, failure: $failure) }
@@ -248,7 +381,7 @@ private struct Tail: View {
             DecisionsCard(decisions: d, model: model, failure: $failure).id(d["ID"].string)
         }
         ForEach(Array(model.info.queue.enumerated()), id: \.offset) { _, q in
-            OutgoingBubble(text: q, note: "Queued: sends when this turn ends")
+            Bubble(text: q, reply: model.replyIn(q), note: "Queued: sends when this turn ends")
         }
         ForEach(model.outgoing) { o in
             if let e = o.failure {
@@ -265,21 +398,56 @@ private struct Tail: View {
                     .frame(minHeight: 32)
                 }
             } else {
-                OutgoingBubble(text: o.text, images: o.pictures.count, note: o.taken ? "Sent" : "Sending…")
+                Bubble(text: o.text, images: o.pictures.count, reply: model.replyIn(o.text), note: model.waits(o) ? "Queued: sends when this turn ends" : o.late ? "Still sending…" : nil)
             }
         }
+        if ended { signature }
+        // Said, so it's at work: nothing to wait for before showing it.
+        if model.starting { working("Working…") }
+    }
+
+    /// It has had its say, and nothing waits on you but a reply.
+    private var ended: Bool {
+        guard model.phase == .live, !model.state.atWork, !model.starting, model.outgoing.isEmpty, model.approvals.isEmpty, model.questions.isEmpty, model.decisions == nil,
+            case .say = model.rows.last?.kind else { return false }
+        return true
+    }
+
+    /// Whose words those were, and when.
+    private var signature: some View {
+        TimelineView(.everyMinute) { _ in
+            let when = model.info.updatedAt.map { Date.now.timeIntervalSince($0) < 60 ? "just now" : $0.formatted(.relative(presentation: .named)) }
+            // The list counts them; the conversation only has its own.
+            let runs = max(model.info.workingRuns, app.session(model.info.id, on: model.info.machine)?.workingRuns ?? 0)
+            HStack(spacing: 6) {
+                if runs > 0 { ProgressView().controlSize(.mini) }
+                Text(runs > 0 ? "\(runs) subagent\(runs == 1 ? "" : "s") still working"
+                    : [model.info.modelName, model.state == .idle ? nil : model.info.stateWords, when].compactMap { $0?.nonEmpty }.joined(separator: " · "))
+            }
+        }
+        .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    private func working(_ words: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini)
+            Text(words).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(minHeight: 36)
     }
 }
 
-private struct OutgoingBubble: View {
+/// What you said and the conversation doesn't hold yet: as it will be.
+private struct Bubble: View {
     let text: String
     var images = 0
-    let note: String
+    var reply: Reply?
+    let note: String?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            YouBubble(text: text, images: images).opacity(0.6)
-            Text(note).font(.caption).foregroundStyle(.secondary)
+            if let reply { ReplyBubble(reply: reply, images: images) } else { YouBubble(text: text, images: images) }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
         }
     }
 }
@@ -292,17 +460,43 @@ struct Composer: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var preparing = false
     @State private var stopping = false
+    @State private var camera = false
+    @State private var picking = false
+    @AppStorage(QuickReplies.key) private var replies = QuickReplies.usual
 
-    private var working: Bool { model.state.atWork }
+    /// Said often enough to have a button, while it waits for you to say
+    /// anything.
+    private var quick: [String] {
+        guard !working, empty, asked, model.phase == .live, model.approvals.isEmpty, model.questions.isEmpty, model.decisions == nil, model.outgoing.isEmpty else { return [] }
+        return QuickReplies.read(replies)
+    }
+
+    /// Its last words ask you something, so a word may answer it.
+    private var asked: Bool {
+        if case .say(_, let t) = model.rows.last?.kind { t.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "*_`"))).hasSuffix("?") } else { false }
+    }
+
+    private var working: Bool { model.state.atWork || model.starting }
+    /// The decisions that wait on you, which what you write answers.
+    private var waiting: JSON? { working ? nil : model.decisions }
     private var empty: Bool { model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty }
 
     var body: some View {
+        GlassEffectContainer(spacing: 8) { box }
+            .animation(.snappy(duration: 0.25), value: waiting != nil && !empty)
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+    }
+
+    private var box: some View {
         VStack(spacing: 8) {
             if let failure {
                 Notice(text: failure, action: "Dismiss") { self.failure = nil }
                     .padding(10)
-                    .background(Color.codeBackground, in: .rect(cornerRadius: 12))
+                    .glassEffect(.regular, in: .rect(cornerRadius: 18))
             }
+            if let d = waiting, !empty { ReplyingBar(model: model, decisions: d) }
             if !pictures.isEmpty || preparing {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -311,15 +505,33 @@ struct Composer: View {
                     }
                 }
             }
-            HStack(alignment: .bottom, spacing: 0) {
-                PhotosPicker(selection: $picked, maxSelectionCount: 8, matching: .images) {
-                    Image(systemName: "plus").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 44, height: 44)
+            if !quick.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(quick, id: \.self) { q in
+                            Button(q) { model.send(q, pictures: [], steer: false) }
+                                .font(.subheadline).buttonStyle(.plain)
+                                .padding(.horizontal, 14).frame(minHeight: 36)
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                    }
+                }
+                .scrollClipDisabled()
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                Menu {
+                    Button("Photo Library", systemImage: "photo.on.rectangle") { picking = true }
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Take a Photo", systemImage: "camera") { camera = true } }
+                    Button("Paste Picture", systemImage: "doc.on.clipboard", action: paste).disabled(!UIPasteboard.general.hasImages)
+                } label: {
+                    Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 48, height: 48).contentShape(.circle)
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityLabel("Attach images")
-                TextField(working ? "Queue a message" : "Message", text: $model.draft, axis: .vertical)
-                    .lineLimit(1...6)
-                    .padding(.vertical, 11)
+                HStack(alignment: .bottom, spacing: 0) {
+                MessageField(placeholder: working ? "Say what's next" : waiting == nil ? "Reply" : "Or in your own words", text: $model.draft)
+                    .padding(.leading, 18)
                 if working && !empty {
                     Menu("More ways to send", systemImage: "ellipsis") {
                         Button("Send Into This Turn", systemImage: "arrow.turn.right.up") { say(steer: true) }
@@ -327,15 +539,16 @@ struct Composer: View {
                     }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 44)
+                    .frame(width: 36, height: 48)
                 }
                 button
+                }
+                .glassEffect(.regular, in: .rect(cornerRadius: 24))
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: 22))
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 8, matching: .images)
+        .fullScreenCover(isPresented: $camera) { Camera { add([$0]) }.ignoresSafeArea() }
+        .sensoryFeedback(.impact(weight: .light), trigger: model.sentTick)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
@@ -356,21 +569,36 @@ struct Composer: View {
     private var button: some View {
         if working && empty {
             Button(action: stop) {
-                round(.primary) { if stopping { ProgressView().tint(Color.canvas) } else { Image(systemName: "stop.fill").font(.caption).foregroundStyle(Color.canvas) } }
+                round(.accentColor) { if stopping { ProgressView().tint(Color.canvas) } else { Image(systemName: "stop.fill").font(.caption).foregroundStyle(Color.canvas) } }
             }
             .buttonStyle(.plain)
             .disabled(stopping)
             .accessibilityLabel("Stop")
+        } else if empty {
+            // Nothing to send yet: nothing to press.
+            Color.clear.frame(width: 18, height: 48)
         } else {
             Button { say(steer: false) } label: {
-                round(empty ? Color(uiColor: .systemFill) : .accentColor) {
-                    Image(systemName: "arrow.up").font(.subheadline.bold()).foregroundStyle(empty ? AnyShapeStyle(.secondary) : AnyShapeStyle(Rush.onAccent))
+                round(.accentColor) {
+                    Image(systemName: "arrow.up").font(.subheadline.bold()).foregroundStyle(Color.canvas)
                 }
             }
             .buttonStyle(.plain)
-            .disabled(empty || preparing)
-            .accessibilityLabel(working ? "Queue" : "Send")
+            .disabled(preparing)
+            .accessibilityLabel(working ? "Queue" : waiting == nil ? "Send" : model.answersAlong ? "Send with your answers" : "Send just your message")
             .keyboardShortcut(.return, modifiers: .command)
+        }
+    }
+
+    private func paste() { add(UIPasteboard.general.images ?? []) }
+
+    private func add(_ l: [UIImage]) {
+        preparing = true
+        Task {
+            for i in l {
+                if let p = await Task.detached(operation: { i.jpegData(compressionQuality: 0.9).flatMap(ImagePrep.picture) }).value { pictures.append(p) }
+            }
+            preparing = false
         }
     }
 
@@ -383,11 +611,12 @@ struct Composer: View {
     }
 
     private func round(_ c: Color, @ViewBuilder _ mark: () -> some View) -> some View {
-        mark().frame(width: 32, height: 32).background(c, in: .circle).frame(width: 44, height: 44)
+        mark().frame(width: 32, height: 32).background(c, in: .circle).frame(width: 48, height: 48)
     }
 
     private func say(steer: Bool) {
-        model.send(model.draft.trimmingCharacters(in: .whitespacesAndNewlines), pictures: pictures, steer: steer)
+        let text = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let d = waiting { model.reply(text, pictures: pictures, to: d) } else { model.send(text, pictures: pictures, steer: steer) }
         model.draft = ""
         pictures = []
     }
@@ -431,5 +660,42 @@ enum ImagePrep {
         let out = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
         guard let jpg = out.jpegData(compressionQuality: 0.85) else { return nil }
         return Picture(type: "image/jpeg", data: jpg.base64EncodedString(), thumb: thumb(jpg))
+    }
+}
+
+/// What you say most, a tap from being said; yours to change in Settings.
+enum QuickReplies {
+    static let key = "quickReplies"
+    static let usual = "Continue\nYes\nNo"
+
+    static func read(_ s: String) -> [String] {
+        s.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+}
+
+private struct Camera: UIViewControllerRepresentable {
+    let took: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let c = UIImagePickerController()
+        c.sourceType = .camera
+        c.delegate = context.coordinator
+        return c
+    }
+
+    func updateUIViewController(_: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let of: Camera
+        init(_ c: Camera) { of = c }
+
+        func imagePickerController(_: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let i = info[.originalImage] as? UIImage { of.took(i) }
+            of.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_: UIImagePickerController) { of.dismiss() }
     }
 }

@@ -353,7 +353,7 @@ pub fn sections(m: &Model) -> Vec<Section> {
         } else {
             "ask"
         },
-        "What happens once a newer rush is installed (brew, cargo install, or an update): sessions move to it by themselves once between turns, their agents running on; this says whether the view reloads too.",
+        "What happens once a newer rush is installed (brew, cargo install, or an update): sessions move to it by themselves at once, their agents' work running on; this says whether the view reloads too.",
         &[
             (
                 "ask",
@@ -361,10 +361,24 @@ pub fn sections(m: &Model) -> Vec<Section> {
             ),
             (
                 "restart",
-                "the view reloads onto it, and each session moves to it once it's between turns, with nothing queued, asked or running in the background.",
+                "the view reloads onto it, and each session moves to it at once, its turn, queue and background work running on; one waiting on you moves once you've answered.",
             ),
         ],
         set(|m, v| config_mut(m).restart_on_install = v == "restart"),
+    );
+
+    let updates = choice(
+        "When a new rush is out",
+        if c.install_updates { "install" } else { "ask" },
+        "What happens on this machine when rush is released again. Installing by itself is for a machine left on with nobody at it: rush serve does it, so Remote has to be on.",
+        &[
+            ("ask", "rush says so, and its key installs it."),
+            (
+                "install",
+                "rush serve installs it within the hour and moves onto it, sessions too, their agents running on. One that doesn't start is taken out again.",
+            ),
+        ],
+        set(|m, v| config_mut(m).install_updates = v == "install"),
     );
 
     secs.push(Section::new(
@@ -377,6 +391,7 @@ pub fn sections(m: &Model) -> Vec<Section> {
             reopen,
             cleanup,
             orphans,
+            updates,
             on_install,
         ],
     ));

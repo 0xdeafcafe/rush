@@ -1095,3 +1095,26 @@ fn a_past_conversations_spawns_are_looked_for_once_read() {
         Some(true)
     );
 }
+
+/// The steps a worker looked at for the agents they ran aren't looked at
+/// again when the next step lands: only the new one is. The worker's word
+/// is told from a look of our own by being wrong on purpose.
+#[test]
+fn the_workers_look_at_steps_is_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = super::tests_subview::model(&d);
+    m.session.as_mut().unwrap().sess = rush_convo::Session::new();
+    bash(&mut m, "t1", "claude -p 'one'", NOW - 60_000);
+    let s = &m.session.as_ref().unwrap().sess;
+    let first = s.step_by_call("t1").unwrap();
+    let sp = crate::worker::SpawnSteps {
+        of: (s.serial(), s.step_ver()),
+        ids: Vec::new(),
+        seen: [(first, (s.step(first).input_len(), false))].into(),
+    };
+    super::subs::prime_spawns(&mut m, KEY, sp);
+    bash(&mut m, "t2", "claude -p 'two'", NOW - 50_000);
+    super::subs::refresh(&mut m, KEY);
+    let second = m.session.as_ref().unwrap().sess.step_by_call("t2").unwrap();
+    assert_eq!(conn(&mut m, KEY).runs.spawn_steps.1, vec![second]);
+}

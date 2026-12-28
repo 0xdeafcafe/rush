@@ -83,6 +83,8 @@ pub(crate) struct Drawer<'a> {
     pub latest: Option<StepId>,
     /// Whether it's the session's first turn, which draws the hooks.
     pub first: bool,
+    /// The agents' sessions being drawn, outermost first (kid_steps).
+    pub(crate) within: Vec<&'a Session>,
     /// A timer under FAST_UNDER was drawn.
     pub fast: bool,
     pub(crate) named: bool,
@@ -157,6 +159,7 @@ impl<'a> Drawer<'a> {
             lines: Vec::new(),
             latest: None,
             first: false,
+            within: Vec::new(),
             fast: false,
             named: false,
             rule: false,
@@ -5960,7 +5963,9 @@ impl<'a> Drawer<'a> {
         let infos = self.infos.take();
         self.s = s;
         self.latest = None;
+        self.within.push(s);
         f(self);
+        self.within.pop();
         self.s = was;
         self.latest = latest;
         *self.infos.borrow_mut() = infos;
@@ -5968,7 +5973,15 @@ impl<'a> Drawer<'a> {
 
     /// The steps of agent session s under a row at indent, on a rail from
     /// its glyph: only the latest few until r is opened (render.go:2395).
+    /// A forked agent's session starts as a copy of the one that ran it,
+    /// the step that ran it included, which would find the same agent
+    /// again without end: one already being drawn isn't drawn inside
+    /// itself, and none goes deeper than KIDS_DEEP, as each level is a
+    /// good part of the stack.
     fn kid_steps(&mut self, s: &'a Session, r: &str, indent: usize, depth: usize, all: bool) {
+        if self.within.len() >= KIDS_DEEP || self.within.iter().any(|w| std::ptr::eq(*w, s)) {
+            return;
+        }
         let mut kids = super::spawn::shown_steps(s);
         if kids.is_empty() {
             return;
@@ -6091,6 +6104,9 @@ impl<'a> Drawer<'a> {
         self.own(&r, from);
     }
 }
+
+/// How many agents deep, one run by another, steps are drawn.
+const KIDS_DEEP: usize = 4;
 
 /// How much of a relayed agent's task shows until it's opened (briefRows).
 const BRIEF_ROWS: usize = 6;

@@ -84,6 +84,20 @@ final class AppModel {
         return nil
     }
 
+    /// Where a session's question is answered: the run below it that asks,
+    /// or itself.
+    func asker(_ s: Session) -> Session {
+        s.asking.isEmpty ? s : session(s.asking, on: s.machine) ?? s
+    }
+
+    /// Opens what a notification is about, on its machine, whether or not
+    /// its list has come yet.
+    func open(_ t: Alerts.Tap) {
+        let m = machines.first { $0.account.uuidString == t.account && $0.name == t.machine } ?? machines.first { $0.name == t.machine }
+        openSession = m?.sessions.first { $0.id == t.session }
+            ?? Session(raw: ["id": .string(t.session)], machine: t.machine, account: m?.account ?? UUID(uuidString: t.account))
+    }
+
     // MARK: pairing
 
     func add(_ a: Account) {
@@ -105,6 +119,7 @@ final class AppModel {
         accounts.removeAll { $0.id == a.id }
         drop(a.id)
         Saved.forget(a.id)
+        Seal.forget(a.id)
         rebuild(now: true)
     }
 
@@ -143,6 +158,8 @@ final class AppModel {
 
     func stop() {
         running = false
+        fetching?.cancel()
+        fetching = nil
         peerTasks.values.forEach { $0.cancel() }
         peerTasks = [:]
         for (f, t) in feeds.values {
@@ -247,6 +264,7 @@ final class AppModel {
             if let b {
                 self.board = b
                 if self.needsYou != b.needs.count { self.needsYou = b.needs.count }
+                self.ahead(b)
             }
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
@@ -265,7 +283,102 @@ final class AppModel {
         }.value
     }
 
+    /// What was said that holds q, in every conversation of every machine
+    /// shown: each as it's found, and how many machines are still looking.
+    func searchTalk(_ q: String, _ found: @escaping @MainActor (Found) -> Void) async -> [String] {
+        let l = shown.compactMap { m in client(for: m).map { (m.name, $0) } }
+        return await withTaskGroup(of: String?.self) { g in
+            for (name, c) in l {
+                g.addTask {
+                    do {
+                        for try await b in c.events("/search?q=\(c.escape(q))", lastID: nil) {
+                            for f in b where f.type == "found" {
+                                let e = f.json["e"], hits = e["hits"].array.map(Hit.init)
+                                let (id, said, total) = (e["id"].string, e["name"].string, e["total"].int)
+                                await MainActor.run {
+                                    let s = self.session(id, on: name) ?? Session(raw: ["id": .string(id), "name": .string(said)], machine: name, account: c.account.id)
+                                    found(Found(session: s, hits: hits, total: max(total, hits.count)))
+                                }
+                            }
+                            if b.contains(where: { $0.type == "done" }) { return nil }
+                        }
+                        return nil
+                    } catch { return Task.isCancelled ? nil : name }
+                }
+            }
+            var failed: [String] = []
+            for await n in g { if let n { failed.append(n) } }
+            return failed
+        }
+    }
+
+    /// One conversation with what was searched for in it.
+    struct Found: Identifiable, Hashable, Sendable {
+        let session: Session
+        let hits: [Hit]
+        let total: Int
+        var id: String { session.key }
+    }
+
+    /// Marks a session read or unread, put away or brought back: here at
+    /// once, and on its machine, where rush's own list has it too.
+    @discardableResult
+    func mark(_ s: Session, _ m: Mark) async -> String? {
+        set(s, m)
+        guard let c = client(for: s) else { return nil }
+        do {
+            try await c.op(s.id, ["op": .string(m.rawValue)])
+            return nil
+        } catch {
+            set(s, m.undo)
+            return error.localizedDescription
+        }
+    }
+
+    enum Mark: String {
+        case seen, unseen, done, undone
+        var undo: Mark {
+            switch self {
+            case .seen: .unseen
+            case .unseen: .seen
+            case .done: .undone
+            case .undone: .done
+            }
+        }
+    }
+
+    private func set(_ s: Session, _ m: Mark) {
+        guard let i = machines.firstIndex(where: { $0.account == s.account && $0.name == s.machine }),
+            let n = machines[i].sessions.firstIndex(where: { $0.id == s.id })
+        else { return }
+        switch m {
+        case .seen: machines[i].sessions[n].finished = false
+        case .unseen: machines[i].sessions[n].finished = true
+        case .done: machines[i].sessions[n].done = true
+        case .undone: machines[i].sessions[n].done = false
+        }
+        rebuild(now: true)
+    }
+
     // MARK: conversations
+
+    @ObservationIgnored private var fetched: [String: String] = [:]
+    @ObservationIgnored private var fetching: Task<Void, Never>?
+
+    /// Fetches what you'll open next before you do: what asks something of
+    /// you and what has just finished. Each once for each time it changes,
+    /// one at a time, and not on a line you pay for by the byte.
+    private func ahead(_ b: Board) {
+        guard running, fetching == nil, !paths.currentPath.isConstrained else { return }
+        let l = (b.needs + b.finished).prefix(6).map(\.session).filter { fetched[$0.key] != $0.updatedStamp }
+        guard !l.isEmpty else { return }
+        for s in l { fetched[s.key] = s.updatedStamp }
+        let jobs = l.compactMap { s in client(for: s).map { ($0, s.id) } }
+        fetching = Task(priority: .utility) { [weak self] in
+            for (c, id) in jobs where !Task.isCancelled { await ConversationFeed.prefetch(c, id) }
+            self?.fetching = nil
+        }
+    }
 
     /// A session's conversation. The last few stay in memory, so going
     /// back to one is instant and only what's new is fetched.
@@ -279,7 +392,7 @@ final class AppModel {
         }
         let m = ConversationModel(client: c, session: s)
         conversations.append((k, m))
-        if conversations.count > 6 { conversations.removeFirst().model.stop() }
+        if conversations.count > 10 { conversations.removeFirst().model.end() }
         return m
     }
 }

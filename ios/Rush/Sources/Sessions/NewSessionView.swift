@@ -33,65 +33,70 @@ struct NewSessionView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("~/src/project", text: $cwd)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.system(.body, design: .monospaced))
-                    if !folders.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(folders, id: \.self) { f in
-                                    Button(Words.project(f)) { cwd = Words.home(f) }.font(.footnote).buttonStyle(.bordered)
+                Group {
+                    Section {
+                        TextField("What should it do?", text: $prompt, axis: .vertical)
+                            .font(.title3)
+                            .lineLimit(3...12)
+                            .focused($promptFocused)
+                    }
+
+                    Section {
+                        TextField("~/src/project", text: $cwd)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.body, design: .monospaced))
+                        if !folders.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(folders, id: \.self) { f in
+                                        Button(Words.project(f)) { cwd = Words.home(f) }.font(.footnote).buttonStyle(.glass)
+                                    }
                                 }
                             }
                         }
+                    } header: {
+                        Text("Folder on \(app.machineName)")
                     }
-                } header: {
-                    Text("Folder on \(app.machineName)")
-                }
 
-                Section("Agent") {
-                    if app.machines.count > 1 {
-                        Picker("Machine", selection: Binding(get: { app.current?.id }, set: { app.filter = $0 })) {
-                            ForEach(app.machines) { Text($0.name).tag(Optional($0.id)) }
-                        }
-                    }
-                    Picker("Agent", selection: $agent) {
-                        Text("Folder default").tag("")
-                        ForEach(agents, id: \.self) { a in
-                            Text(a["name"].string).tag(a["kind"].string)
-                        }
-                    }
-                    if loadingAgents || loadingModels { ProgressView().frame(maxWidth: .infinity) }
-                    if !agent.isEmpty && !loadingModels {
-                        Picker("Model", selection: $model) {
-                            Text("Default").tag("")
-                            ForEach(models, id: \.self) { m in
-                                Text(m["note"].string.nonEmpty ?? m["id"].string).tag(m["id"].string)
+                    Section("Agent") {
+                        if app.machines.count > 1 {
+                            Picker("Machine", selection: Binding(get: { app.current?.id }, set: { app.filter = $0 })) {
+                                ForEach(app.machines) { Text($0.name).tag(Optional($0.id)) }
                             }
                         }
-                        if !efforts.isEmpty {
-                            Picker("Effort", selection: $effort) {
+                        Picker("Agent", selection: $agent) {
+                            Text("Folder default").tag("")
+                            ForEach(agents, id: \.self) { a in
+                                Text(a["name"].string).tag(a["kind"].string)
+                            }
+                        }
+                        if loadingAgents || loadingModels { ProgressView().frame(maxWidth: .infinity) }
+                        if !agent.isEmpty && !loadingModels {
+                            Picker("Model", selection: $model) {
                                 Text("Default").tag("")
-                                ForEach(efforts, id: \.self) { Text($0).tag($0) }
+                                ForEach(models, id: \.self) { m in
+                                    Text(m["note"].string.nonEmpty ?? m["id"].string).tag(m["id"].string)
+                                }
                             }
-                            .pickerStyle(.segmented)
+                            if !efforts.isEmpty {
+                                Picker("Effort", selection: $effort) {
+                                    Text("Default").tag("")
+                                    ForEach(efforts, id: \.self) { Text($0).tag($0) }
+                                }
+                                .pickerStyle(.segmented)
+                            }
                         }
                     }
-                }
 
-                Section("What to do") {
-                    TextField("Fix the flaky login test…", text: $prompt, axis: .vertical)
-                        .lineLimit(4...12)
-                        .focused($promptFocused)
+                    if let failure {
+                        Section { Label(failure, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                    }
                 }
-
-                if let failure {
-                    Section { Label(failure, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
-                }
+                .listRowBackground(Color.row)
             }
-            .navigationTitle("New session")
+            .screenBackground()
+            .navigationTitle("Start Something New")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -101,10 +106,11 @@ struct NewSessionView: View {
                     Button(action: start) {
                         if busy { ProgressView() } else { Label("Start", systemImage: "arrow.up") }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .disabled(busy || cwd.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
+            .onAppear { promptFocused = true }
             .task(id: app.current?.id) {
                 if let b = beside, let m = app.machines.first(where: { $0.name == b.machine && $0.account == b.account }),
                     app.machines.count > 1, app.current?.id != m.id
@@ -175,27 +181,31 @@ struct OthersView: View {
     var body: some View {
         NavigationStack {
             List {
-                if let failure { Text(failure).foregroundStyle(.red) }
-                ForEach((others ?? []).prefix(most), id: \.self) { o in
-                    Button {
-                        if o["live"].bool { failure = "It runs in a terminal there; carry it on in Rush once it ends." }
-                        else { confirm = o }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(o["name"].string.nonEmpty ?? o["sessionId"].string).font(.headline).lineLimit(1)
-                                Spacer()
-                                Ago(date: o["updatedAt"].date).font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                    ForEach((others ?? []).prefix(most), id: \.self) { o in
+                        Button {
+                            if o["live"].bool { failure = "It runs in a terminal there; carry it on in Rush once it ends." }
+                            else { confirm = o }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(o["name"].string.nonEmpty ?? o["sessionId"].string).font(.headline).lineLimit(1)
+                                    Spacer()
+                                    Ago(date: o["updatedAt"].date).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Text(Words.home(o["cwd"].string)).font(.subheadline).foregroundStyle(.blue)
+                                Text([Words.agent(o["agent"].string), o["account"].string, o["live"].bool ? "in a terminal" : ""]
+                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
-                            Text(Words.home(o["cwd"].string)).font(.subheadline).foregroundStyle(.blue)
-                            Text([Words.agent(o["agent"].string), o["account"].string, o["live"].bool ? "in a terminal" : ""]
-                                .filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    if let n = others?.count, n > most { Button("Show more") { most += 50 }.badge(n - most) }
                 }
-                if let n = others?.count, n > most { Button("Show more") { most += 50 }.badge(n - most) }
+                .listRowBackground(Color.row)
             }
+            .screenBackground()
             .overlay {
                 if others == nil { Skeleton() }
                 else if others?.isEmpty == true && failure == nil { ContentUnavailableView("Nothing Else Found", systemImage: "tray") }

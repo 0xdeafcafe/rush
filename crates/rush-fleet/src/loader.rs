@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use rush_core::adapter::{
-    AdapterRef, Compaction, Profile, Registry, Session, SpendTarget, SubagentRuns,
+    AdapterRef, Compaction, Profile, Registry, RunsNow, Session, SpendTarget, SubagentRuns,
 };
 use rush_core::agent::{Agent, Job, Spend, State, SubagentStats, SubagentTile, Task};
 use rush_core::time::{Ms, now as clock_now};
@@ -242,6 +242,8 @@ struct SubsEntry {
     gone: bool,
     /// Its agent's process seen running, as counted under.
     alive: bool,
+    /// What its host said runs, as counted under.
+    on: Option<Arc<RunsNow>>,
     /// When the session's agent last (re)started, as counted under.
     since: Ms,
     runs: Option<Box<dyn SubagentRuns>>,
@@ -271,6 +273,7 @@ struct PendingSubs {
     transcript: String,
     gone: bool,
     alive: bool,
+    on: Option<Arc<RunsNow>>,
     since: Ms,
     now: Ms,
     dir: Ms,
@@ -962,8 +965,16 @@ impl Loader {
                 {
                     // Its process isn't always known, so it's never taken
                     // as gone.
-                    (a.subs, a.subagents) =
-                        self.subagents(&p.kind, &key, &j.transcript_path, false, false, 0, now);
+                    (a.subs, a.subagents) = self.subagents(
+                        &p.kind,
+                        &key,
+                        &j.transcript_path,
+                        false,
+                        false,
+                        None,
+                        0,
+                        now,
+                    );
                 }
                 for u in &a.spend.prs {
                     // Only PRs its agent linked to a session; a URL merely
@@ -1070,7 +1081,8 @@ impl Loader {
                 (a.repo, a.branch) = git_for(&mut self.git, &dir, now);
                 a.job.cwd = dir;
                 let tp = a.job.transcript_path.clone();
-                (a.subs, a.subagents) = self.subagents(&p.kind, &key, &tp, false, false, 0, now); // listed only while its process runs
+                (a.subs, a.subagents) =
+                    self.subagents(&p.kind, &key, &tp, false, false, None, 0, now); // listed only while its process runs
                 self.sample(tab.as_mut(), &mut a);
                 count(&mut av, &a);
                 snap.agents.push(a);
@@ -1439,6 +1451,7 @@ impl Loader {
                 if let Some(runs) = &mut j.e.runs {
                     runs.set_gone(j.gone);
                     runs.set_alive(j.alive);
+                    runs.set_now(j.on.clone());
                     runs.set_since(j.since);
                     j.e.st = runs.stats(&j.transcript, j.now);
                     j.e.tiles = subagent_tiles(&j.transcript, &runs.running());
@@ -1446,6 +1459,7 @@ impl Loader {
                 let e = &mut j.e;
                 (e.at, e.dir, e.main, e.gone, e.since) = (j.now, j.dir, j.main, j.gone, j.since);
                 e.alive = j.alive;
+                e.on.clone_from(&j.on);
                 j
             },
         );
@@ -1481,6 +1495,7 @@ impl Loader {
         transcript: &str,
         gone: bool,
         alive: bool,
+        on: Option<Arc<RunsNow>>,
         since: Ms,
         now: Ms,
     ) -> (SubagentStats, Vec<SubagentTile>) {
@@ -1564,6 +1579,7 @@ impl Loader {
             && e.main == main
             && e.gone == gone
             && e.alive == alive
+            && e.on == on
             && e.since == since
             && now - e.at < 30 * SECOND
             && (!working || now - e.at < 3 * SECOND)
@@ -1585,6 +1601,7 @@ impl Loader {
                 transcript: transcript.to_string(),
                 gone,
                 alive,
+                on,
                 since,
                 now,
                 dir,
@@ -1596,6 +1613,7 @@ impl Loader {
             Some(runs) => {
                 runs.set_gone(gone);
                 runs.set_alive(alive);
+                runs.set_now(on.clone());
                 runs.set_since(since);
                 e.st = runs.stats(transcript, now);
                 e.tiles = subagent_tiles(transcript, &runs.running());
@@ -1608,6 +1626,7 @@ impl Loader {
         }
         (e.at, e.dir, e.main, e.gone, e.since) = (now, dir, main, gone, since);
         e.alive = alive;
+        e.on = on;
         let r = (e.st, e.tiles.clone());
         self.subs.insert(key.to_string(), e);
         r
@@ -1648,7 +1667,11 @@ impl Loader {
         now: Ms,
     ) -> Agent {
         let mut a = self.hosted_base(p, info, tab, now);
-        overlay(&self.store.overlay, &mut a, info.updated_at, true);
+        // Looked at since it finished, not since its host last wrote: a
+        // finished session's file is written again and again (its spend,
+        // a restart), and each write had it unread once more (Rust-only).
+        let at = a.job.updated_at;
+        overlay(&self.store.overlay, &mut a, at, true);
         a.spend = self.spend_of(&a.key, a.kind.as_str(), &a.job.transcript_path);
         // The host follows its agent's own cwd, which a Bash cd never
         // moves; the transcript sees the cd. Whichever moved last wins
@@ -1733,7 +1756,22 @@ impl Loader {
                 a.job.transcript_path.clone(),
             );
             let alive = alive && !gone;
-            (a.subs, a.subagents) = self.subagents(&k, &key, &tp, gone, alive, since, now);
+            // Its agent's own list of what runs, when its host keeps one.
+            let on = (info.proto >= 3 && self.reg.reads_as_claude(k.as_str()) && !info.is_remote())
+                .then(|| {
+                    Arc::new(RunsNow {
+                        ids: info.background.iter().map(|t| t.id.clone()).collect(),
+                        in_turn: matches!(info.state.as_str(), "working" | "blocked"),
+                        names: Arc::new(info.sub_names.clone()),
+                    })
+                });
+            (a.subs, a.subagents) =
+                self.subagents(&k, &key, &tp, gone, alive, on.clone(), since, now);
+            if let Some(on) = on {
+                for t in &mut a.subagents {
+                    on.rename(&t.id, &mut t.description);
+                }
+            }
         }
         if idle {
             // Read again on its own clock, an idle row's files aren't
@@ -2297,6 +2335,7 @@ impl Loader {
                 &j.transcript_path,
                 s.pid == 0,
                 s.pid > 0,
+                None,
                 s.created_at,
                 now,
             );

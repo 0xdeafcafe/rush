@@ -1571,6 +1571,126 @@ fn a_spawns_spawn_asks_through_the_row_on_top() {
     assert_eq!(got[1].job.state, State::Blocked, "the kid asks for its own");
 }
 
+// A session is at work while any run below it is, however deep and
+// whatever it's doing: in a turn, or between turns with work of its own in
+// the background. One that has given its answer, on decisions or with its
+// host gone, isn't at work any more (Rust-only).
+#[test]
+fn a_session_is_at_work_while_any_run_below_it_is() {
+    let row = |id: &str, state: State| {
+        let mut a = Agent {
+            key: format!("default/a:{id}"),
+            rush: true,
+            pid: 7,
+            ..Agent::default()
+        };
+        a.job.id = id.into();
+        a.job.state = state;
+        a.job.updated_at = now();
+        a
+    };
+    let waits = |id: &str| {
+        let mut a = row(id, State::Done);
+        a.job.in_flight = 1;
+        a.job.background = vec!["shell\x00cargo test".into()];
+        a
+    };
+    let decided = |id: &str, pid: Pid| {
+        let mut a = row(id, State::Blocked);
+        a.decides = true;
+        a.pid = pid;
+        a
+    };
+    // The runs, each with the one that started it; then its direct and
+    // nested counts, and the rows under it.
+    type Case = (
+        &'static str,
+        Vec<(Agent, &'static str)>,
+        (u32, u32),
+        Vec<(&'static str, i64)>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "one between turns while its command runs",
+            vec![(waits("kid"), "top")],
+            (1, 0),
+            vec![("kid", 1)],
+        ),
+        (
+            "a run's own run",
+            vec![
+                (row("kid", State::Done), "top"),
+                (row("grand", State::Working), "kid"),
+            ],
+            (1, 1),
+            vec![("kid", 1), ("grand", 2)],
+        ),
+        (
+            "three deep",
+            vec![
+                (row("kid", State::Done), "top"),
+                (row("grand", State::Done), "kid"),
+                (waits("great"), "grand"),
+            ],
+            (1, 2),
+            vec![("kid", 1), ("grand", 2), ("great", 3)],
+        ),
+        (
+            "one that ended on decisions a while ago",
+            vec![(
+                {
+                    let mut a = decided("kid", 0);
+                    a.job.updated_at -= HOUR;
+                    a
+                },
+                "top",
+            )],
+            (0, 0),
+            vec![],
+        ),
+        (
+            "one that ended on decisions, its host still up",
+            vec![(
+                {
+                    let mut a = decided("kid", 7);
+                    a.job.updated_at -= HOUR;
+                    a
+                },
+                "top",
+            )],
+            (0, 0),
+            vec![],
+        ),
+    ];
+    for (name, runs, counts, tiles) in cases {
+        for back in [false, true] {
+            let mut l = loader();
+            l.ask_inline = true;
+            let mut agents = vec![row("top", State::Done)];
+            for (a, by) in &runs {
+                l.link(&a.key, &format!("default/a:{by}"), "spawnedBy");
+                agents.push(a.clone());
+            }
+            if back {
+                agents.reverse();
+            }
+            let got = l.fold_spawns(None, agents, Vec::new(), &mut HashSet::new());
+            assert_eq!(got.len(), 1, "{name}");
+            let p = &got[0];
+            assert_eq!((p.subs.direct, p.subs.nested), counts, "{name}");
+            assert_eq!(p.busy(), counts != (0, 0), "{name}");
+            assert_eq!(p.your_turn(now()), counts == (0, 0), "{name}");
+            let mut under: Vec<(&str, i64)> = p
+                .subagents
+                .iter()
+                .map(|t| (t.id.as_str(), t.depth))
+                .collect();
+            under.sort_by_key(|t| t.1);
+            assert_eq!(under, tiles, "{name}");
+        }
+    }
+}
+
 // A run folded into the session that ran it is priced with the rows, its
 // transcript's figure counted with its session's rather than its host's
 // (Rust-only: Go never priced one).
@@ -1897,7 +2017,7 @@ fn subagents_follow_rewind() {
     for _ in 0..3 {
         // looked at, told newly watched, trusted
         begin(&mut l, t);
-        l.subagents(&k, "k", &s(&t1), false, false, 0, t);
+        l.subagents(&k, "k", &s(&t1), false, false, None, 0, t);
         let paths = l.sub_watch.clone();
         l.watching
             .as_ref()
@@ -1913,7 +2033,9 @@ fn subagents_follow_rewind() {
     );
     begin(&mut l, t);
     assert_eq!(
-        l.subagents(&k, "k", &s(&t2), false, false, 0, t).0.spawned,
+        l.subagents(&k, "k", &s(&t2), false, false, None, 0, t)
+            .0
+            .spawned,
         1
     );
 }

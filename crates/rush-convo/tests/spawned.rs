@@ -436,3 +436,102 @@ fn against_gos_rows() {
     }
     assert_eq!(got.lines().count(), want.lines().count(), "\n{got}");
 }
+
+/// A forked agent's session starts as a copy of its parent's, the step
+/// that ran it included, so its own steps lead back to it: it's drawn
+/// once, and rush doesn't run out of stack.
+#[test]
+fn a_fork_that_holds_its_own_start_is_drawn_once() {
+    let start = |s: &mut Session| {
+        s.feed(sent("look at it twice"), at(0));
+        s.feed(
+            tool_use(
+                "b1",
+                "Bash",
+                json!({"command": "codex exec \"look again\""}),
+            ),
+            at(1),
+        );
+    };
+    let mut s = Session::new();
+    start(&mut s);
+    let mut fork = Session::new();
+    start(&mut fork);
+    fork.feed(
+        tool_use("r1", "Read", json!({"file_path": "/work/once.go"})),
+        at(2),
+    );
+    let fork = Arc::new(fork);
+    let kid = |id: &str| Child {
+        id: id.into(),
+        spawn: codex("look again"),
+        sess: Some(fork.clone()),
+        live: true,
+        ..Child::default()
+    };
+    for (what, kids) in [
+        ("one", vec![kid("c")]),
+        ("several", vec![kid("c"), kid("d")]),
+    ] {
+        let mut o = Options {
+            width: 100,
+            now: at(9),
+            kind: "claude".into(),
+            verbose: true,
+            ..Options::default()
+        };
+        let n = kids.len();
+        o.ran.insert("b1".into(), codex("look again"));
+        o.kids.insert("b1".into(), kids);
+        let out = draw(&s, &o);
+        assert_eq!(out.matches("once.go").count(), n, "{what}:\n{out}");
+    }
+}
+
+/// Agents that run agents are drawn a few deep and no further.
+#[test]
+fn agents_in_agents_stop_a_few_deep() {
+    let one = |i: usize| {
+        let mut s = Session::new();
+        s.feed(sent("go on"), at(0));
+        s.feed(
+            tool_use(
+                &format!("f{i}"),
+                "Read",
+                json!({"file_path": format!("/work/deep{i}.go")}),
+            ),
+            at(1),
+        );
+        s.feed(
+            tool_use(
+                &format!("b{i}"),
+                "Bash",
+                json!({"command": "codex exec \"go on\""}),
+            ),
+            at(1),
+        );
+        s
+    };
+    let mut o = Options {
+        width: 100,
+        now: at(9),
+        kind: "claude".into(),
+        ..Options::default()
+    };
+    for i in 0..40 {
+        o.ran.insert(format!("b{i}"), codex("go on"));
+        o.kids.insert(
+            format!("b{i}"),
+            vec![Child {
+                id: format!("c{i}"),
+                spawn: codex("go on"),
+                sess: Some(Arc::new(one(i + 1))),
+                live: true,
+                ..Child::default()
+            }],
+        );
+    }
+    let out = draw(&one(0), &o);
+    assert!(out.contains("deep4.go"), "{out}");
+    assert!(!out.contains("deep5.go"), "{out}");
+}

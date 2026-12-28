@@ -484,16 +484,73 @@ fn scratch_hex() -> String {
     format!("{x:08x}")
 }
 
+/// Signs in again to an account of agent kind, by its name here: a
+/// session's card's own way to Accounts' l.
+pub fn sign_in_again(m: &mut Model, kind: &str, name: &str) -> Out {
+    if kind == LOGINS_KIND && !name.is_empty() {
+        return add_login(m, name);
+    }
+    super::keys::add_account(m, kind)
+}
+
+/// The sessions here of agent kind that stopped because their sign-in ran
+/// out carry on, now that account id is signed in to again: each one's
+/// agent starts afresh, as it holds the old sign-in. Claude's are those
+/// on that login; another agent's all run on the one account it's signed
+/// in as. Rust-only: Go left each to be told.
+pub fn continue_signed_out(m: &mut Model, kind: &str, id: &str) {
+    let (kind, id) = (kind.to_string(), id.to_string());
+    m.later(
+        move || {
+            let stopped: Vec<_> = rush_host::client::list()
+                .into_iter()
+                .filter(|i| signed_out_on(i, &kind, &id))
+                .collect();
+            let text = rush_host::server::SIGNED_IN_CONTINUE;
+            stopped
+                .iter()
+                .filter(|i| rush_host::client::restart_agent(&i.id, text).is_ok())
+                .count()
+        },
+        |m, n| {
+            if n == 0 {
+                return Out::Idle;
+            }
+            let s = if n == 1 {
+                "session carries"
+            } else {
+                "sessions carry"
+            };
+            m.flash(&format!("signed in · {n} {s} on"));
+            Out::Draw
+        },
+    );
+}
+
+/// Whether a session waits on account id of agent kind being signed in to.
+pub fn signed_out_on(i: &rush_host::wire::Info, kind: &str, id: &str) -> bool {
+    let its = if i.kind.is_empty() {
+        LOGINS_KIND
+    } else {
+        &i.kind
+    };
+    i.error.starts_with(rush_host::server::AUTH_STOPPED)
+        && its == kind
+        && !i.is_remote()
+        && (kind != LOGINS_KIND || i.login.is_empty() || i.login == id)
+}
+
 /// A login just signed in to from Accounts, kept (onAddedLogin).
 pub fn on_added_login(m: &mut Model, name: &str, r: Result<Login, String>) -> Out {
     let mut l = match r {
         Ok(l) => l,
         Err(e) => {
-            m.fail(&format!("didn't sign in to {name}: {e}"));
+            m.fail(&format!("couldn't add {name}: {e}"));
             return Out::Draw;
         }
     };
     l.name = name.to_string();
+    let id = l.id.clone();
     let c = cfg_mut(m);
     match c.logins.iter().position(|x| x.id == l.id) {
         Some(i) => {
@@ -512,6 +569,7 @@ pub fn on_added_login(m: &mut Model, name: &str, r: Result<Login, String>) -> Ou
     save(m);
     reload_settings(m);
     refresh_logins(m);
+    continue_signed_out(m, LOGINS_KIND, &id);
     read(m);
     Out::Draw
 }
@@ -559,7 +617,13 @@ pub fn carry_on(m: &mut Model, root: &str) -> Out {
             if let Some(k) = k {
                 let _ = k.ready_login(&c); // it logs how that went
             }
-            let (n, _) = relogin_hosts(&root, &c, &BTreeMap::new(), host_spawn);
+            // Only those a limit still holds. Every session was told, once
+            // a minute for as long as one's last words were of a limit.
+            let held = |i: &rush_host::wire::Info| i.limit.is_some();
+            if !rush_host::client::list().iter().any(held) {
+                return 0;
+            }
+            let (n, _) = relogin_some(&root, &c, &BTreeMap::new(), host_spawn, held);
             rush_events::log(
                 "limit-carry-on",
                 obj(json!({"account": root, "resumed": n, "why": "stopped under an account rush switched away from; the one in use has room"})),
@@ -611,6 +675,17 @@ pub fn relogin_hosts(
     roomy: &BTreeMap<String, String>,
     spawn: HostSpawn,
 ) -> (usize, usize) {
+    relogin_some(root, c, roomy, spawn, |_| true)
+}
+
+/// relogin_hosts for the sessions which picks.
+fn relogin_some(
+    root: &str,
+    c: &Config,
+    roomy: &BTreeMap<String, String>,
+    spawn: HostSpawn,
+    which: impl Fn(&rush_host::wire::Info) -> bool,
+) -> (usize, usize) {
     // Each on a thread of its own: told one after another, each taking
     // seconds to stop and start, a switch of four took 18 s to say it had
     // happened, the sessions failing meanwhile. Rust-only.
@@ -618,6 +693,7 @@ pub fn relogin_hosts(
     std::thread::scope(|s| {
         let all: Vec<_> = rush_host::client::list()
             .into_iter()
+            .filter(|i| which(i))
             .map(|info| {
                 let dirs = dirs.clone();
                 s.spawn(move || {

@@ -12,9 +12,10 @@ struct Step: Identifiable, Hashable, Sendable {
 /// One thing said or done, as it's kept.
 struct Item: Identifiable, Sendable {
     enum Kind: Sendable {
-        case you(String, images: Int)
+        case you(String, images: Int, pics: [Pic])
         case note(from: String, String, failed: Bool)
-        case say(String)
+        /// What it said, and the decisions that ended with, when it did.
+        case say(String, Decided?)
         case step(Step)
         case plan([Todo])
         case error(String)
@@ -24,23 +25,43 @@ struct Item: Identifiable, Sendable {
     var kind: Kind
     /// Goes up when a call changes, so its row can tell cheaply.
     var rev = 0
+    /// When it was said, when that's known.
+    var at: Date?
 }
 
 /// One row of the conversation: an item, or a run of tool calls folded
 /// into one line.
 struct Row: Identifiable, Hashable, Sendable {
     enum Kind: Sendable {
-        case you(String, images: Int)
+        case you(String, images: Int, pics: [Pic])
         case note(from: String, String, failed: Bool)
         case say([MDBlock], text: String)
         case steps([Step])
+        /// An agent it put to work, on a row of its own.
+        case agent(Step)
         case plan([Todo])
         case error(String)
     }
 
-    let id: String
-    let rev: Int
+    /// What a row has above it, when it doesn't follow on.
+    enum Mark: Hashable, Sendable {
+        /// Said long after what's before it.
+        case time(Date)
+        /// There's more between that isn't here yet.
+        case missing
+    }
+
+    var id: String
+    var rev: Int
     let kind: Kind
+    var at: Date?
+    /// When the last of it was said.
+    var till: Date?
+    var mark: Mark?
+    /// The decisions it ends with, and how they stand.
+    var block: Decided?
+    /// The answers it gives, when it's yours and gives some.
+    var reply: Reply?
 
     static func == (a: Row, b: Row) -> Bool { a.id == b.id && a.rev == b.rev }
     func hash(into h: inout Hasher) { h.combine(id) }
@@ -108,10 +129,12 @@ struct Transcript: Sendable {
     private var orphans: [String: CallOutput] = [:]
     private var ids: Set<String> = []
     private var count = 0
+    /// When what comes now was said, by the last that told.
+    private var clock: Date?
 
     /// The event types that change what's drawn; the rest needn't be read.
     static let drawn: Set<String> = [
-        "cut", "sent", "delta", "message", "call_updated", "approval", "question", "approval_cancelled", "answered",
+        "stamp", "cut", "sent", "delta", "message", "call_updated", "approval", "question", "approval_cancelled", "answered",
         "task_started", "task_updated", "task_done", "task_progress", "background", "plan", "turn_end", "error", "info",
     ]
 
@@ -122,11 +145,15 @@ struct Transcript: Sendable {
         var i = id.isEmpty ? "n\(count)" : id
         if ids.contains(i) { i += "#\(count)" }
         ids.insert(i)
-        items.append(Item(id: i, kind: k))
+        items.append(Item(id: i, kind: k, at: clock))
     }
 
-    mutating func apply(_ t: String, _ v: JSON, machine: String, account: UUID?) {
+    /// at is when it was said, in ms, as serve tells of what's from before.
+    mutating func apply(_ t: String, _ v: JSON, at: Double = 0, machine: String, account: UUID?) {
+        if at > 0 { clock = Date(timeIntervalSince1970: at / 1000) }
         switch t {
+        case "stamp":
+            clock = v["At"].date ?? clock
         case "cut":
             more = true
             cursor = v["cursor"].string.nonEmpty
@@ -134,7 +161,7 @@ struct Transcript: Sendable {
             live = ""
             let x = v["Exchange"]
             if x.isNull {
-                you(v["Text"].string, images: v["Images"].array.count, id: "")
+                you(v["Text"].string, images: v["Images"].array.count, pics: v["Images"].array.compactMap(Pic.init), id: "")
             } else {
                 note(from: x["Sender"]["Name"].string.nonEmpty ?? Words.agent(x["Sender"]["Kind"].string), v["Text"].string, id: "")
             }
@@ -178,7 +205,11 @@ struct Transcript: Sendable {
         guard v["Parent"].string.isEmpty else { return }
         let mid = v["ID"].string
         let mine = v["Role"].string == "assistant"
-        for (n, p) in v["Parts"].array.enumerated() {
+        let parts = v["Parts"].array
+        // Pictures you sent come beside your words, each its own part.
+        let pics = mine || v["Injected"].bool ? [] : parts.filter { $0["Kind"].int == 4 }.compactMap { Pic($0["Image"]) }
+        var shown = pics.isEmpty
+        for (n, p) in parts.enumerated() {
             let id = mid.isEmpty ? "" : "\(mid):\(n)"
             switch p["Kind"].int {
             case 0:
@@ -186,9 +217,10 @@ struct Transcript: Sendable {
                 if text.isEmpty { continue }
                 if mine {
                     live = ""
-                    put(.say(text), id: id)
+                    put(.say(text, Decided(id: id, p["Decisions"])), id: id)
                 } else if !v["Injected"].bool {
-                    you(text, images: 0, id: id)
+                    you(text, images: shown ? 0 : pics.count, pics: shown ? [] : pics, id: id)
+                    shown = true
                 }
             case 2 where mine && !p["Call"].isNull:
                 let c = Call(raw: p["Call"])
@@ -199,11 +231,12 @@ struct Transcript: Sendable {
             default: break
             }
         }
+        if !shown { you("", images: pics.count, pics: pics, id: mid.isEmpty ? "" : mid + ":pics") }
     }
 
     /// Your message: said once, though the host tells of it when it's sent
     /// and the agent again when it takes it.
-    private mutating func you(_ text: String, images: Int, id: String) {
+    private mutating func you(_ text: String, images: Int, pics: [Pic] = [], id: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty && images == 0 { return }
         // An agent is told everything as a message of yours: each is put as
@@ -212,13 +245,18 @@ struct Transcript: Sendable {
             let id = id.isEmpty || n == 0 ? id : "\(id).\(n)"
             switch s {
             case .you(let t):
-                let had = items.suffix(6).contains {
-                    switch $0.kind {
-                    case .you(let x, _), .note(_, let x, _): x == t
+                let had = items.indices.suffix(6).last {
+                    switch items[$0].kind {
+                    case .you(let x, _, _), .note(_, let x, _): x == t
                     default: false
                     }
                 }
-                if !had { put(.you(t, images: images), id: id) }
+                if let i = had {
+                    // Told again, now with its pictures.
+                    if case .you(let x, _, let was) = items[i].kind, was.isEmpty, !pics.isEmpty {
+                        items[i].kind = .you(x, images: pics.count, pics: pics)
+                    }
+                } else { put(.you(t, images: images, pics: pics), id: id) }
             case .other(let from, let t, let failed): note(from: from, t, failed: failed, id: id)
             }
         }
@@ -231,7 +269,7 @@ struct Transcript: Sendable {
             switch items[i].kind {
             case .note(_, let x, _) where x == t: return
             // Drawn as yours before it was said whose it is.
-            case .you(let x, _) where x == t:
+            case .you(let x, _, _) where x == t:
                 items[i].kind = .note(from: from, t, failed: failed)
                 return
             default: break
@@ -298,6 +336,13 @@ struct Transcript: Sendable {
         tasks[id] = .object(o)
     }
 
+    /// Its first n items, on their own.
+    func first(_ n: Int) -> Transcript {
+        var x = Transcript()
+        x.items = Array(items.prefix(n))
+        return x
+    }
+
     /// Sets a page of older history above, without what's here already.
     mutating func prepend(_ old: Transcript) {
         let has = !items.isEmpty && items.contains { if case .plan = $0.kind { true } else { false } }
@@ -315,7 +360,7 @@ struct Transcript: Sendable {
         // A page numbers what has no id of its own from 1 again.
         count += 1
         let page = count
-        up = up.map { $0.id.hasPrefix("n") ? Item(id: "p\(page)\($0.id)", kind: $0.kind, rev: $0.rev) : $0 }
+        up = up.map { $0.id.hasPrefix("n") ? Item(id: "p\(page)\($0.id)", kind: $0.kind, rev: $0.rev, at: $0.at) : $0 }
         ids.formUnion(up.map(\.id))
         items = up + items
         more = old.more
@@ -330,19 +375,34 @@ struct Transcript: Sendable {
         // Back from the end, only as far as shown: a long session has
         // thousands of items.
         var out: [Row] = [], steps: [Step] = [], rev = Hasher()
+        var began: Date?, till: Date?
+        let (asked, replies) = Answers.find(items)
         var running = atWork
         var n = items.count
         func flush() {
             guard let first = steps.last else { return }
-            out.append(Row(id: "s" + first.id, rev: rev.finalize(), kind: .steps(steps.reversed())))
+            out.append(Row(id: "s" + first.id, rev: rev.finalize(), kind: .steps(steps.reversed()), at: began, till: till))
             steps = []
+            began = nil
+            till = nil
             rev = Hasher()
         }
         while n > 0 {
             let i = items[n - 1]
             if case .step(var s) = i.kind {
                 s.running = running && s.output == nil
+                if s.call.spawns {
+                    flush()
+                    if out.count >= most { break }
+                    var h = Hasher()
+                    h.combine(s.call); h.combine(i.rev); h.combine(s.running)
+                    out.append(Row(id: "a" + s.id, rev: h.finalize(), kind: .agent(s), at: i.at, till: i.at))
+                    n -= 1
+                    continue
+                }
                 steps.append(s)
+                began = i.at ?? began
+                till = till ?? i.at
                 rev.combine(s.call)
                 rev.combine(i.rev)
                 rev.combine(s.running)
@@ -353,44 +413,92 @@ struct Transcript: Sendable {
             flush()
             if out.count >= most { break }
             switch i.kind {
-            case .you(let t, let c):
+            case .you(let t, let c, let p):
                 running = false
-                out.append(Row(id: i.id, rev: t.hashValue, kind: .you(t, images: c)))
+                let r = replies[n - 1]
+                out.append(Row(id: i.id, rev: t.hashValue ^ p.hashValue ^ r.hashValue, kind: .you(t, images: c, pics: p), at: i.at, till: i.at, reply: r))
             case .note(let f, let t, let bad):
                 running = false
-                out.append(Row(id: i.id, rev: t.hashValue ^ f.hashValue, kind: .note(from: f, t, failed: bad)))
-            case .say(let t): out.append(Row(id: i.id, rev: t.hashValue, kind: .say(blocks(t), text: t)))
-            case .plan(let t): out.append(Row(id: i.id, rev: t.hashValue, kind: .plan(t)))
-            case .error(let e): out.append(Row(id: i.id, rev: e.hashValue, kind: .error(e)))
+                out.append(Row(id: i.id, rev: t.hashValue ^ f.hashValue, kind: .note(from: f, t, failed: bad), at: i.at, till: i.at))
+            case .say(let t, _):
+                let d = asked[n - 1]
+                out.append(Row(id: i.id, rev: t.hashValue ^ d.hashValue, kind: .say(blocks(d?.before ?? t), text: t), at: i.at, till: i.at, block: d))
+            case .plan(let t): out.append(Row(id: i.id, rev: t.hashValue, kind: .plan(t), at: i.at, till: i.at))
+            case .error(let e): out.append(Row(id: i.id, rev: e.hashValue, kind: .error(e), at: i.at, till: i.at))
             case .step: break
             }
             n -= 1
         }
         flush()
-        return (out.reversed(), n)
+        return (Self.marked(out.reversed()), n)
+    }
+
+    /// A pause this long is said between the rows it's between.
+    private static let pause: TimeInterval = 30 * 60
+
+    /// Rows with the time above each that came long after the one before,
+    /// and above the first.
+    static func marked(_ rows: [Row]) -> [Row] {
+        var rows = rows, was: Date?
+        for i in rows.indices {
+            guard let at = rows[i].at else { continue }
+            let far = was.map { at.timeIntervalSince($0) > pause || !Calendar.current.isDate(at, inSameDayAs: $0) } ?? true
+            if far, rows[i].mark == nil {
+                rows[i].mark = .time(at)
+                rows[i].rev ^= at.hashValue
+            }
+            was = rows[i].till ?? at
+        }
+        return rows
     }
 
     // MARK: the saved copy
 
+    /// The items the last `rows` rows are made of, at most `most` of them:
+    /// a run of a hundred calls is one row, so counting items alone could
+    /// keep hardly anything to look at.
+    func saved(rows: Int, most: Int) -> [[String: Any]] {
+        saved(last: min(most, items.count - self.rows(last: rows, atWork: false) { _ in [] }.above))
+    }
+
+    /// Long outputs are cut: they're to look at while the rest loads.
+    private static func short(_ v: Any) -> Any {
+        switch v {
+        case let s as String: s.utf8.count > 4000 ? String(s.prefix(4000)) + "…" : s
+        case let l as [Any]: l.map(short)
+        case let o as [String: Any]: o.mapValues(short)
+        default: v
+        }
+    }
+
     func saved(last most: Int) -> [[String: Any]] {
         items.suffix(most).map { i in
-            switch i.kind {
-            case .you(let t, let n): ["id": i.id, "you": t, "images": n]
-            case .note(let f, let t, let bad): ["id": i.id, "note": t, "from": f, "failed": bad]
-            case .say(let t): ["id": i.id, "say": t]
-            case .step(let s): ["id": i.id, "call": s.call.raw.any, "output": s.output?.json.any ?? NSNull()]
-            case .plan(let t): ["id": i.id, "plan": t.map { ["Label": $0.label, "Active": $0.active, "Status": $0.status] }]
-            case .error(let e): ["id": i.id, "error": e]
-            }
+            var o = kept(i)
+            if let at = i.at { o["at"] = at.timeIntervalSince1970 * 1000 }
+            return o
+        }
+    }
+
+    private func kept(_ i: Item) -> [String: Any] {
+        switch i.kind {
+        case .you(let t, let n, let p): ["id": i.id, "you": t, "images": n, "pics": p.map(\.json)]
+        case .note(let f, let t, let bad): ["id": i.id, "note": t, "from": f, "failed": bad]
+        case .say(let t, let d): d.map { ["id": i.id, "say": t, "asks": ["Asks": $0.asks.map(\.any), "Before": $0.before, "After": $0.after] as [String: Any]] } ?? ["id": i.id, "say": t]
+        case .step(let s): ["id": i.id, "call": Self.short(s.call.raw.any), "output": Self.short(s.output?.json.any ?? NSNull())]
+        case .plan(let t): ["id": i.id, "plan": t.map { ["Label": $0.label, "Active": $0.active, "Status": $0.status] }]
+        case .error(let e): ["id": i.id, "error": e]
         }
     }
 
     init(saved l: [[String: Any]]) {
         for o in l {
+            clock = (o["at"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
             let k: Item.Kind
-            if let t = o["you"] as? String { k = .you(t, images: o["images"] as? Int ?? 0) }
+            if let t = o["you"] as? String {
+                k = .you(t, images: o["images"] as? Int ?? 0, pics: (o["pics"] as? [Any] ?? []).compactMap { Pic(JSON(any: $0)) })
+            }
             else if let t = o["note"] as? String { k = .note(from: o["from"] as? String ?? "", t, failed: o["failed"] as? Bool ?? false) }
-            else if let t = o["say"] as? String { k = .say(t) }
+            else if let t = o["say"] as? String { k = .say(t, o["asks"].flatMap { Decided(id: o["id"] as? String ?? "", JSON(any: $0)) }) }
             else if let c = o["call"] {
                 let out = JSON(any: o["output"] ?? NSNull())
                 k = .step(Step(call: Call(raw: JSON(any: c)), output: out.isNull ? nil : CallOutput(raw: out)))

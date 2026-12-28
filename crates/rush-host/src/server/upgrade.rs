@@ -3,57 +3,72 @@
 //! off (see crate::upgrade for the whole of it). Rust-only.
 
 use std::os::fd::{FromRawFd, RawFd};
+use std::time::UNIX_EPOCH;
 
 use rush_core::adapter::{Profile, StartOptions, Upgrade};
 
 use super::*;
-use crate::upgrade::{Kept, dec, enc, state_path};
+use crate::upgrade::{Kept, Mid, dec, enc, state_path};
 
 /// Stands in for the exec (exe, args) that moves the host: what it
 /// returns is why it didn't happen.
 pub type Exec = Arc<dyn Fn(&Path, &[String]) -> std::io::Error + Send + Sync>;
 
 /// How long a move waits to try again when its agent was busy a moment
-/// (adapter::Busy), and how many times it tries before saying it failed.
+/// (adapter::Busy), and after UPGRADE_TRIES of those, as when one of
+/// rush's own tools works for minutes. It never gives up on a busy agent.
 /// Rust-only: one busy moment once left a host on its old rush for good.
 pub const UPGRADE_AGAIN: Duration = Duration::from_secs(2);
 pub const UPGRADE_TRIES: u32 = 30;
+const UPGRADE_LATER: Duration = Duration::from_secs(30);
 
 impl Host {
-    /// Asked to move onto the installed rush: once it's between turns, at
-    /// once when it is. Asked again, it tries again.
+    /// Asked to move onto the installed rush: at once, a turn under way or
+    /// not, unless it waits on you. Asked again, it tries again.
     pub(super) fn want_upgrade(&self, st: &mut State) {
         st.upgrade_due = true;
         st.upgrade_tries = 0;
+        st.upgrade_after = None;
         st.info.upgrade = "due".into();
         self.event(st, "upgrade-asked", json!({"state": st.info.state}));
-        self.publish(st); // which moves it, between turns
+        self.publish(st); // which moves it
     }
 
-    /// Between turns, with nothing the move would lose: no message queued,
-    /// question asked, task running, retry or limit waiting, nor a start
-    /// or stop under way.
+    /// Whether a move would lose nothing now. A turn under way, a queue
+    /// and what runs in the background all go with it (Mid); what's asked
+    /// of you, a retry or a limit waiting, an answer of rush's being
+    /// written, or a start, stop or handover under way don't, so it waits
+    /// for those.
     fn may_move(&self, st: &State) -> bool {
         let i = &st.info;
-        i.state == "idle"
+        matches!(i.state.as_str(), "idle" | "working")
             && !i.sleeping
-            && i.queue.is_empty()
             && i.needs.is_empty()
-            && i.background.is_empty()
-            && i.tasks == 0
             && i.limit.is_none()
             && i.retry.is_none()
-            && i.waking.is_zero()
             && st.pending.is_empty()
             && st.asking == 0
+            && st.limited.is_none()
+            && !st.keeping
+            && st.w.reporting == 0
+            && st.w.unheard.is_none()
+            && st.em.due.is_none()
+            && !st.em.handing
+            && !st.sk.busy
+            && !st.quiet_wait
             && !st.stopping
             && !st.quit
     }
 
-    /// Moves the host, on a thread of its own, once a move is due and it's
-    /// between turns: what publish asks after each change.
+    /// Moves the host, on a thread of its own, once a move is due and
+    /// nothing would be lost: what publish asks after each change. An
+    /// agent that was busy is tried again on the clock, or as its turn
+    /// ends.
     pub(super) fn upgrade_when_due(&self, st: &mut State) {
         if !st.upgrade_due || st.upgrading || !self.may_move(st) {
+            return;
+        }
+        if st.info.state != "idle" && st.upgrade_after.is_some_and(|t| Instant::now() < t) {
             return;
         }
         st.upgrading = true;
@@ -64,7 +79,19 @@ impl Host {
     /// Asks the installed rush whether it can take the agent up, then
     /// passes everything to it and execs it. Returns only when it didn't.
     fn upgrade(&self) {
-        let id = self.lock().cfg.id.clone();
+        let (id, conn) = {
+            let st = self.lock();
+            (st.cfg.id.clone(), st.conn.clone())
+        };
+        // Asked first, as it costs nothing: the installed rush is run only
+        // to move an agent that can be passed.
+        if let Some(u) = conn.as_ref().and_then(|c| c.upgrader())
+            && let Err(b) = u.ready()
+        {
+            let mut st = self.lock();
+            st.upgrading = false;
+            return self.upgrade_again(&mut st, &b.0);
+        }
         let exe = crate::reload::installed_exe().map_err(|e| e.to_string());
         let checked = match (&exe, &self.hooks.exec) {
             (Err(e), _) => Err(e.clone()),
@@ -78,7 +105,7 @@ impl Host {
         }
         let exe = exe.unwrap_or_default();
         if !st.upgrade_due || !self.may_move(&st) {
-            return; // a turn began meanwhile: the next publish tries again
+            return; // it asked something meanwhile: the next publish tries again
         }
         let conn = st.conn.clone();
         let agent = match &conn {
@@ -90,23 +117,8 @@ impl Host {
                 };
                 match u.pass() {
                     Ok(a) => Some(a),
-                    Err(e)
-                        if e.downcast_ref::<rush_core::adapter::Busy>().is_some()
-                            && st.upgrade_tries < UPGRADE_TRIES =>
-                    {
-                        // Busy a moment: still due, tried again shortly.
-                        st.upgrade_tries += 1;
-                        self.event(
-                            &st,
-                            "upgrade-busy",
-                            json!({"why": e.to_string(), "try": st.upgrade_tries}),
-                        );
-                        let h = self.clone();
-                        self.timers.after(UPGRADE_AGAIN, move || {
-                            let mut st = h.lock();
-                            h.upgrade_when_due(&mut st);
-                        });
-                        return;
+                    Err(e) if e.downcast_ref::<rush_core::adapter::Busy>().is_some() => {
+                        return self.upgrade_again(&mut st, &e.to_string());
                     }
                     Err(e) => return self.upgrade_failed(&mut st, &e.to_string()),
                 }
@@ -132,6 +144,7 @@ impl Host {
             ring: st.ring.iter().map(|l| enc(l)).collect(),
             commands: st.commands.as_deref().map(enc).unwrap_or_default(),
             context: st.context.as_deref().map(enc).unwrap_or_default(),
+            mid: mid_of(&st),
         };
         let path = state_path(&id);
         if let Err(e) = k.write(&path) {
@@ -181,6 +194,29 @@ impl Host {
         let _ = std::fs::remove_file(&path);
         keep(&mut st);
         self.upgrade_failed(&mut st, &why);
+    }
+
+    /// Its agent can't be passed this moment, why: the move stays due, and
+    /// is tried again shortly, then less often.
+    fn upgrade_again(&self, st: &mut State, why: &str) {
+        st.upgrade_tries += 1;
+        let wait = if st.upgrade_tries <= UPGRADE_TRIES {
+            self.event(
+                st,
+                "upgrade-busy",
+                json!({"why": why, "try": st.upgrade_tries}),
+            );
+            UPGRADE_AGAIN
+        } else {
+            UPGRADE_LATER
+        };
+        st.upgrade_after = Some(Instant::now() + wait);
+        let h = self.clone();
+        self.timers.after(wait, move || {
+            let mut st = h.lock();
+            st.upgrade_after = None;
+            h.upgrade_when_due(&mut st);
+        });
     }
 
     /// The move couldn't be done: the host stays on the rush it runs, its
@@ -242,6 +278,72 @@ impl Host {
     }
 }
 
+fn ms_of(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// What st remembers of its turn under way, and of what runs beside it.
+fn mid_of(st: &State) -> Mid {
+    Mid {
+        turn_ev: st.turn_ev.clone(),
+        turn_began: st.turn_began,
+        woke: st.woke,
+        waiting: st.waiting.is_some(),
+        in_turn: st.turn_from.is_some(),
+        last_said: st.last_said.clone(),
+        last_step: st.last_step.clone(),
+        healed: st.healed,
+        after_ask: st.after_ask,
+        go_now: st.go_now,
+        pics: st.pics.clone(),
+        task_start: st.task_start.clone(),
+        not_asked: st.not_asked.clone(),
+        open: st.w.open.clone(),
+        waits_on: st
+            .w
+            .waits_on
+            .iter()
+            .map(|(id, w)| (id.clone(), (w.cmd.clone(), ms_of(w.at))))
+            .collect(),
+        nudged: st.w.nudged.clone(),
+        owed: st.w.owed.clone(),
+        check_in_held: st.w.check_in_held.clone(),
+        edited: st.w.edited.clone(),
+    }
+}
+
+/// Puts m back in st.
+fn take_mid(st: &mut State, m: Mid) {
+    let now = Instant::now();
+    st.turn_ev = m.turn_ev;
+    st.turn_began = m.turn_began;
+    st.woke = m.woke;
+    st.waiting = m.waiting.then_some(now);
+    st.turn_from = m.in_turn.then_some(now);
+    st.last_said = m.last_said;
+    st.last_step = m.last_step;
+    st.healed = m.healed;
+    st.after_ask = m.after_ask;
+    st.go_now = m.go_now;
+    st.pics = m.pics;
+    st.task_start = m.task_start;
+    st.not_asked = m.not_asked;
+    st.w.open = m.open;
+    st.w.waits_on = m
+        .waits_on
+        .into_iter()
+        .map(|(id, (cmd, at))| {
+            let at = UNIX_EPOCH + Duration::from_millis(at.max(0) as u64);
+            (id, crate::stuck::Waited { cmd, at })
+        })
+        .collect();
+    st.w.nudged = m.nudged;
+    st.w.owed = m.owed;
+    st.w.check_in_held = m.check_in_held;
+    st.w.edited = m.edited;
+}
+
 /// `rush host adopt <id> <state>`: what a host execs into to move onto
 /// this rush. It takes up where the build before left off.
 pub fn adopt(id: &str, state: &Path) -> Result<(), String> {
@@ -289,6 +391,7 @@ pub fn adopt_with(reg: Registry, hooks: Hooks, id: &str, state: &Path) -> Result
         st.commands = (!k.commands.is_empty()).then(|| dec(&k.commands).into());
         st.context = (!k.context.is_empty()).then(|| dec(&k.context).into());
         st.listen_fd = k.listen;
+        take_mid(&mut st, k.mid.clone());
         let away = st.info.away.clone();
         h.set_away(&mut st, away);
         let pid = k.agent.as_ref().map_or(0, |a| a.pid);
@@ -301,10 +404,22 @@ pub fn adopt_with(reg: Registry, hooks: Hooks, id: &str, state: &Path) -> Result
             // kind finishes what it writes and ends; the next message
             // starts it again on its conversation.
             h.event(&st, "adopt-failed", json!({"err": e, "agentPid": pid}));
+            if st.info.state == "working" {
+                // Its turn went with it: said, not left as working.
+                st.info.state = "idle".into();
+                st.info.error =
+                    format!("this turn was cut off moving onto the new rush: {e} · say continue");
+            }
+            st.info.background.clear();
+            st.info.tasks = 0;
+            take_mid(&mut st, Mid::default());
         }
         if st.info.state == "idle" {
             h.arm_idle(&mut st);
+        } else {
+            h.arm_turn(&mut st);
         }
+        h.arm_long_tasks(&mut st);
         h.publish(&mut st);
     }
     {
@@ -359,12 +474,12 @@ mod tests {
         }
     }
 
-    // Asked mid-turn, the host waits for the turn to end; then it passes
-    // its agent, its info and the replay on, keeps its socket open, and
+    // Asked while it waits on you, the host waits for your answer; then,
+    // still in the turn or just past it, it passes its agent, its info and the replay on, keeps its socket open, and
     // execs the installed rush. An exec that fails leaves it as it was,
     // its agent kept, saying why.
     #[test]
-    fn a_move_waits_for_the_turn_then_passes_everything() {
+    fn a_move_waits_for_your_answer_then_passes_everything() {
         let home = Home::new();
         let id = "up1";
         std::fs::create_dir_all(dir(id)).unwrap();
@@ -405,14 +520,19 @@ mod tests {
             unreachable!()
         };
         assert_eq!(i.state, "blocked");
-        assert!(execs.try_recv().is_err(), "moved mid-turn");
+        assert!(execs.try_recv().is_err(), "moved while it asked");
         c.allow(&ap.id, None, false).unwrap();
         let (args, k) = execs
             .recv_timeout(Duration::from_secs(10))
-            .expect("never moved once the turn ended");
+            .expect("never moved once it was answered");
         assert_eq!(&args[1..4], ["host", "adopt", id]);
         assert_eq!(args[4], state_path(id).to_string_lossy());
-        assert_eq!(k.info.state, "idle");
+        // Whichever came first, the move or the turn's end.
+        assert!(
+            matches!(k.info.state.as_str(), "working" | "idle"),
+            "{}",
+            k.info.state
+        );
         assert_eq!(k.info.session_id, "fake-session");
         assert!(k.began || k.info.turn > 0);
         let a = k.agent.expect("its agent passed on");
@@ -426,7 +546,7 @@ mod tests {
                 String::from_utf8(b).unwrap()
             })
             .collect();
-        assert!(ring.iter().any(|l| l.contains("answered yes")), "{ring:?}");
+        assert!(ring.iter().any(|l| l.contains(&ap.id)), "{ring:?}");
         // Failed, it stays and says so; the state file is gone.
         let Line::Info(i) = next(
             &c,
@@ -444,6 +564,108 @@ mod tests {
         next(&c, |l| matches!(l, Line::Event(Event::Approval(_))));
         c.stop().unwrap();
         server.join().unwrap().unwrap();
+    }
+
+    // In the middle of a turn, with messages queued and work in the
+    // background, it moves at once: nothing is waited for, and all of it is
+    // passed on (Rust-only).
+    #[test]
+    fn it_moves_in_the_middle_of_a_turn() {
+        let home = Home::new();
+        let id = "up4";
+        std::fs::create_dir_all(dir(id)).unwrap();
+        let (tx, execs) = mpsc::channel::<Kept>();
+        let tx = Mutex::new(tx);
+        let mut hooks = Hooks::quiet();
+        hooks.exec = Some(Arc::new(move |_exe: &Path, args: &[String]| {
+            let b = std::fs::read(&args[4]).unwrap();
+            tx.lock()
+                .unwrap()
+                .send(serde_json::from_slice(&b).unwrap())
+                .unwrap();
+            std::io::Error::from(std::io::ErrorKind::NotFound)
+        }));
+        let (h, _rx) = build(registry(), hooks, cfg(&home, id));
+        let began = Time::from_unix(1_700_000_000, 0);
+        {
+            let mut st = h.lock();
+            st.listen_fd = std::os::unix::net::UnixListener::bind(sock_path(id))
+                .unwrap()
+                .into_raw_fd();
+            st.info.state = "working".into();
+            st.info.queue = vec!["next".into()];
+            st.info.tasks = 1;
+            st.info.background = vec![crate::wire::Task {
+                id: "a1".into(),
+                kind: "local_agent".into(),
+                label: "Look around".into(),
+                started_at: began,
+                parent: String::new(),
+            }];
+            st.turn_ev = "ev-1".into();
+            st.turn_began = began;
+            st.waiting = Some(Instant::now());
+            st.turn_from = st.waiting;
+            st.task_start.insert("a1".into(), began);
+            st.w.open.insert("call-1".into(), "m1".into());
+            st.w.waits_on.insert(
+                "call-1".into(),
+                crate::stuck::Waited {
+                    cmd: "cargo test".into(),
+                    at: UNIX_EPOCH + Duration::from_secs(1_700_000_005),
+                },
+            );
+            h.want_upgrade(&mut st);
+        }
+        let k = execs
+            .recv_timeout(Duration::from_secs(10))
+            .expect("it waited for the turn");
+        assert_eq!(k.info.state, "working");
+        assert_eq!((k.info.queue.len(), k.info.background.len()), (1, 1));
+        // The next build remembers the turn as this one did.
+        let (h2, _rx) = build(registry(), Hooks::quiet(), cfg(&home, id));
+        let mut st = h2.lock();
+        take_mid(&mut st, k.mid.clone());
+        assert_eq!((st.turn_ev.as_str(), st.turn_began), ("ev-1", began));
+        assert!(st.waiting.is_some() && st.turn_from.is_some());
+        assert_eq!(st.task_start.get("a1"), Some(&began));
+        assert_eq!(st.w.waits_on["call-1"].cmd, "cargo test");
+        assert_eq!(mid_of(&st), k.mid, "nothing lost on the way");
+    }
+
+    // What waits on you, or would be lost, keeps it where it is.
+    #[test]
+    fn it_waits_for_what_a_move_would_lose() {
+        let home = Home::new();
+        let id = "up5";
+        let (h, _rx) = build(registry(), Hooks::quiet(), cfg(&home, id));
+        type Set = fn(&mut State);
+        let cases: &[(&str, Set, bool)] = &[
+            ("at rest", |st| st.info.state = "idle".into(), true),
+            ("in a turn", |_| {}, true),
+            ("asking you", |st| st.info.state = "blocked".into(), false),
+            ("needing you", |st| st.info.needs = "a yes".into(), false),
+            ("answering rush", |st| st.asking = 1, false),
+            (
+                "retrying",
+                |st| st.info.retry = Some(Default::default()),
+                false,
+            ),
+            (
+                "at its limit",
+                |st| st.info.limit = Some(Default::default()),
+                false,
+            ),
+            ("handing over", |st| st.em.handing = true, false),
+            ("stopping", |st| st.stopping = true, false),
+        ];
+        for (what, set, want) in cases {
+            let (h1, _rx) = build(registry(), Hooks::quiet(), cfg(&home, id));
+            let mut st = h1.lock();
+            st.info.state = "working".into();
+            set(&mut st);
+            assert_eq!(h.may_move(&st), *want, "{what}");
+        }
     }
 
     // An agent busy a moment as the move comes (Busy: Claude's waiting on

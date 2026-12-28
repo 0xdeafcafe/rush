@@ -289,10 +289,28 @@ impl Session {
                     });
                 }
             }
-            if p.has("you") {
-                continue;
-            }
             for it in &t.items {
+                // What you sent while it worked is as much yours.
+                if let Item::Interject(x) = it {
+                    if !steps
+                        && !p.has(WHO_AGENT)
+                        && !p.words.is_empty()
+                        && let Some(sc) = p.score(&x.text)
+                    {
+                        hits.push(Hit {
+                            r#ref: r.clone(),
+                            turn: t.n,
+                            who: "you".into(),
+                            snippet: snippet(&x.text, &p.words),
+                            at: t.start,
+                            score: sc + 20,
+                        });
+                    }
+                    continue;
+                }
+                if p.has("you") {
+                    continue;
+                }
                 match it {
                     Item::Text { text, answer } => {
                         if steps || p.words.is_empty() && !p.has(WHO_AGENT) {

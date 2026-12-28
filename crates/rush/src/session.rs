@@ -48,9 +48,9 @@ pub const USAGE: &str = "rush session: run rush-mode sessions without the view
   rush session interrupt <id>
   rush session stop <id>
   rush session rehost <id>   restarts rush under the session and every agent
-        it spawned, theirs too, onto the rush installed, each once it's
-        between turns; their agents keep running, the same process and
-        conversation
+        it spawned, theirs too, onto the rush installed, at once unless one
+        waits on you; their agents keep running, the same process, turn
+        and conversation
   rush session watch <id> [--json] [--until-idle]   what it says and does, as it
         happens, from the start of the turn under way; --until-idle stops
         when the turn ends
@@ -658,11 +658,11 @@ fn rehost_said(id: &str, r: &rush_host::upgrade::Rehost) -> Result<String, Strin
     );
     out.push_str(&match (r.now, n) {
         (1, 1) => "it moves now · its agent keeps running\n".to_string(),
-        (0, 1) => "it moves once it's between turns · its agent keeps running\n".to_string(),
+        (0, 1) => "it moves once it can · its agent keeps running\n".to_string(),
         (k, n) if k == n => "they move now · their agents keep running\n".to_string(),
-        (0, _) => "each moves once it's between turns · their agents keep running\n".to_string(),
+        (0, _) => "each moves once it can · their agents keep running\n".to_string(),
         (k, _) => format!(
-            "{k} {} now, the rest once they're between turns · their agents keep running\n",
+            "{k} {} now, the rest once they can · their agents keep running\n",
             if k == 1 { "moves" } else { "move" }
         ),
     });
@@ -1239,7 +1239,7 @@ mod tests {
                     left: vec![why("c", "it's asleep")],
                 },
                 Ok(
-                    "asked 3 hosts to move onto the installed rush: p a b\n1 moves now, the rest once they're between turns · their agents keep running\nc stays: it's asleep\n",
+                    "asked 3 hosts to move onto the installed rush: p a b\n1 moves now, the rest once they can · their agents keep running\nc stays: it's asleep\n",
                 ),
             ),
             (
@@ -1249,7 +1249,7 @@ mod tests {
                     left: vec![],
                 },
                 Ok(
-                    "asked 2 hosts to move onto the installed rush: p a\neach moves once it's between turns · their agents keep running\n",
+                    "asked 2 hosts to move onto the installed rush: p a\neach moves once it can · their agents keep running\n",
                 ),
             ),
             (

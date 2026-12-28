@@ -1,7 +1,8 @@
 //! Claude Code's sign-ins: who a config folder is signed in as, the
 //! sign-in itself (in the login keychain on macOS, .credentials.json
-//! elsewhere), and rush's vault of the logins not in use. Port of
-//! internal/adapters/claude/claude/login.go.
+//! elsewhere and where that keychain won't open), and rush's vault of the
+//! logins not in use. Port of internal/adapters/claude/claude/login.go,
+//! which knew only the keychain on macOS.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -88,15 +89,93 @@ pub fn signed_in_as(a: &Account) -> String {
 }
 
 impl Vault {
+    /// The files beside a vault that's in the keychain, for the sign-ins
+    /// the keychain wouldn't take; None when it's all files anyway.
+    fn files(&self) -> Option<Keys> {
+        self.0.service().map(|_| Keys::in_files(self.0.dir.clone()))
+    }
+
+    /// id's sign-in, from the keychain or its file. With one in each, the
+    /// file's, unless the keychain's is newer: a session that couldn't open
+    /// the keychain may have filed an older one.
     pub fn get(&self, id: &str) -> io::Result<Vec<u8>> {
-        self.0.get(id)
+        let Some(file) = self.files().and_then(|f| f.get(id).ok()) else {
+            return self.0.get(id);
+        };
+        match self.0.get(id) {
+            Ok(kept) if newer(&kept, &file) => Ok(kept),
+            _ => Ok(file),
+        }
     }
+
+    /// get, failing as asking about a sign-in does.
+    pub(crate) fn cred(&self, id: &str) -> Result<Vec<u8>, OauthError> {
+        self.get(id).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                OauthError::NotSignedIn
+            } else {
+                OauthError::KeychainShut
+            }
+        })
+    }
+
+    /// Keeps id's sign-in in the keychain, or, when the keychain won't open
+    /// here (over SSH, or locked), in a file only you can read, as Claude
+    /// Code itself does then. One in a file stays in it: moved to the
+    /// keychain by a session that can open it, those that can't would lose
+    /// it.
     pub fn put(&self, id: &str, cred: &[u8]) -> io::Result<()> {
-        self.0.put(id, cred)
+        self.put_as(id, cred, false)
     }
+
+    /// put for the sign-in folder a holds. Claude Code writes its file on
+    /// any failure of the keychain, not only a refusal: one it keeps in a
+    /// file is kept in one here too when the keychain fails.
+    fn put_from(&self, a: &Account, id: &str, cred: &[u8]) -> io::Result<()> {
+        self.put_as(id, cred, creds_file(a).exists())
+    }
+
+    fn put_as(&self, id: &str, cred: &[u8], in_file: bool) -> io::Result<()> {
+        let Some(files) = self.files() else {
+            return self.0.put(id, cred);
+        };
+        if files.get(id).is_ok() {
+            return files.put(id, cred);
+        }
+        match self.0.put(id, cred) {
+            Err(e) if in_file || keychain::is_shut(&e) => {
+                files.put(id, cred)?;
+                rush_sys::events::log(
+                    "signin-in-file",
+                    serde_json::json!({"account": id, "why": e.to_string()}),
+                );
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    /// Drops id's sign-in, from wherever it is. It fails when the keychain
+    /// may still hold one it won't let go of.
     pub fn forget(&self, id: &str) -> io::Result<()> {
-        self.0.forget(id)
+        let file = self.files().is_some_and(|f| f.forget(id).is_ok());
+        match self.0.forget(id) {
+            Err(e) if file && e.kind() == io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        }
     }
+
+    /// Why there's no usable sign-in for the login called name, given what
+    /// getting it said: a keychain that won't open isn't one that has none.
+    pub(crate) fn none_for(name: &str, got: &io::Result<Vec<u8>>) -> io::Error {
+        io::Error::other(match got {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => format!(
+                "rush can't read its sign-in for {name}: {e}; sign in to it again here to use it here"
+            ),
+            _ => format!("rush has no sign-in for {name}; sign in to it again"),
+        })
+    }
+
     pub fn lock(&self) -> io::Result<fs::File> {
         self.0.lock()
     }
@@ -115,6 +194,11 @@ impl Vault {
         if self.get(&l.id).is_ok_and(|old| old == cred) {
             return Ok(Some((l, String::new())));
         }
+        // The vault's is newer: a folder's two copies (the keychain's and
+        // the file's) can part, and an older one mustn't replace it.
+        if self.get(&l.id).is_ok_and(|old| newer(&old, &cred)) {
+            return Ok(Some((l, String::new())));
+        }
         if let Ok(id) = oauth::owner(&cred)
             && id != l.id
         {
@@ -122,12 +206,12 @@ impl Vault {
                 return Ok(Some((l, id)));
             }
             if !keep_dry(a, &id) {
-                self.put(&id, &cred)?;
+                self.put_from(a, &id, &cred)?;
             }
             return Ok(Some((l, id)));
         }
         if !keep_dry(a, &l.id) {
-            self.put(&l.id, &cred)?;
+            self.put_from(a, &l.id, &cred)?;
         }
         Ok(Some((l, String::new())))
     }
@@ -141,12 +225,7 @@ impl Vault {
         let _lock = self.lock()?;
         let cred = match self.get(&to.id) {
             Ok(c) if usable(&c) => c,
-            _ => {
-                return Err(io::Error::other(format!(
-                    "rush has no sign-in for {}; sign in to it again",
-                    to.name
-                )));
-            }
+            got => return Err(Self::none_for(&to.name, &got)),
         };
         let Some(prof) = &to.profile else {
             return Err(io::Error::other(format!(
@@ -178,14 +257,52 @@ impl Vault {
     /// `claude auth login` ran in) into the vault, then removes the folder
     /// and its sign-in: the vault's copy is the only one.
     pub fn adopt(&self, scratch: &Account) -> io::Result<Login> {
-        let Some((l, cred)) = signed(scratch) else {
-            return Err(io::Error::other("not signed in"));
-        };
-        self.put(&l.id, &cred)?;
-        let _ = delete_creds(scratch);
-        let _ = fs::remove_dir_all(&scratch.config_dir);
+        let (l, _) = self.take(scratch)?;
+        clear(scratch);
         Ok(l)
     }
+
+    /// adopt, leaving the folder as it is: for a caller with more to do
+    /// before the sign-in there can go. An error says which step failed,
+    /// and where the sign-in still is when Claude Code did sign in.
+    pub(crate) fn take(&self, scratch: &Account) -> io::Result<(Login, Vec<u8>)> {
+        let Some((l, cred)) = signed(scratch) else {
+            return Err(io::Error::other(
+                match (read_profile(&scratch.state_path()), read_creds(scratch)) {
+                    (None, _) => "Claude Code didn't finish signing in".to_string(),
+                    (Some(_), Ok(_)) => {
+                        "Claude Code saved a sign-in with nothing to renew it with".to_string()
+                    }
+                    (Some(_), Err(e)) => {
+                        format!("Claude Code says it signed in, but its sign-in can't be read: {e}")
+                    }
+                },
+            ));
+        };
+        self.put_from(scratch, &l.id, &cred)
+            .map_err(|e| kept_in(scratch, &e))?;
+        Ok((l, cred))
+    }
+}
+
+/// A sign-in that was made but couldn't be kept, saying where it still is.
+pub(crate) fn kept_in(scratch: &Account, e: &io::Error) -> io::Error {
+    io::Error::other(format!(
+        "signed in, but rush couldn't keep it: {e}. The sign-in is still in {}",
+        scratch.config_dir.display()
+    ))
+}
+
+/// Removes a sign-in's own folder and its sign-in, once it's kept.
+pub(crate) fn clear(scratch: &Account) {
+    let _ = delete_creds(scratch);
+    let _ = fs::remove_dir_all(&scratch.config_dir);
+}
+
+/// Whether sign-in a was made after b, by when their tokens run out.
+/// Without both times it isn't known, and so not.
+fn newer(a: &[u8], b: &[u8]) -> bool {
+    matches!((oauth::expires_at(a), oauth::expires_at(b)), (Some(a), Some(b)) if a > b)
 }
 
 /// Says in a folder's state file that it's signed in as l, for a sign-in
@@ -344,6 +461,9 @@ pub(crate) fn creds_in_files() {
 }
 
 fn in_keychain() -> bool {
+    if cfg!(test) {
+        return keychain::pretend().is_some();
+    }
     cfg!(target_os = "macos") && !cfg!(test) && !CREDS_IN_FILES.load(Ordering::Relaxed)
 }
 
@@ -353,35 +473,83 @@ fn user() -> String {
     std::env::var("USER").unwrap_or_default()
 }
 
-/// The sign-in Claude Code keeps for a config folder: in the login
-/// keychain on macOS, in .credentials.json elsewhere.
+/// Where Claude Code keeps a folder's sign-in when not in the keychain.
+fn creds_file(a: &Account) -> std::path::PathBuf {
+    a.config_dir.join(".credentials.json")
+}
+
+/// The sign-in Claude Code keeps for a config folder, looked for as it
+/// does (measured on 2.1.357): on macOS the login keychain, then
+/// .credentials.json, where it writes when the keychain won't open (over
+/// SSH, or locked); elsewhere always that file. The keychain goes first,
+/// as Claude Code uses its item over a file whenever it can read it.
 pub fn read_creds(a: &Account) -> Result<Vec<u8>, OauthError> {
+    let mut shut = false;
     if in_keychain() {
         let svc = a.keychain_service();
-        if let Ok(c) = keychain::read(&svc, &user()) {
-            return Ok(c);
+        for who in [user().as_str(), ""] {
+            match keychain::read(&svc, who) {
+                Ok(c) => return Ok(c),
+                Err(e) => shut |= e.kind() != io::ErrorKind::NotFound,
+            }
         }
-        if let Ok(c) = keychain::read(&svc, "") {
-            return Ok(c);
-        }
-        return Err(OauthError::NotSignedIn);
     }
-    fs::read(a.config_dir.join(".credentials.json")).map_err(|_| OauthError::NotSignedIn)
+    fs::read(creds_file(a)).map_err(|_| {
+        if shut {
+            OauthError::KeychainShut
+        } else {
+            OauthError::NotSignedIn
+        }
+    })
 }
 
+/// Writes a folder's sign-in where Claude Code will find it, from this
+/// session and, as far as it can be, from the others: in the keychain,
+/// with the file gone, or in the file when the keychain fails, as Claude
+/// Code itself does. One that's only in the file stays there, so a
+/// session that can open the keychain (rush serve's) doesn't take it from
+/// those that can't.
 pub fn write_creds(a: &Account, cred: &[u8]) -> io::Result<()> {
-    if in_keychain() {
-        return keychain::write(&a.keychain_service(), &user(), cred);
+    let file = creds_file(a);
+    if !in_keychain() {
+        return write_file_atomic(&file, cred, 0o600);
     }
-    write_file_atomic(&a.config_dir.join(".credentials.json"), cred, 0o600)
+    let svc = a.keychain_service();
+    let only_in_file = file.exists()
+        && keychain::read(&svc, "").is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    if only_in_file {
+        return write_file_atomic(&file, cred, 0o600);
+    }
+    match keychain::write(&svc, &user(), cred) {
+        Ok(()) => {
+            let _ = fs::remove_file(&file);
+            Ok(())
+        }
+        Err(_) => {
+            write_file_atomic(&file, cred, 0o600)?;
+            // Its old item would be used over the file wherever the
+            // keychain opens; a locked one may not let it go.
+            let _ = keychain::delete(&svc, &user());
+            Ok(())
+        }
+    }
 }
 
+/// Removes a folder's sign-in, from the keychain and the file.
 pub fn delete_creds(a: &Account) -> io::Result<()> {
-    if in_keychain() {
-        return keychain::delete(&a.keychain_service(), &user());
+    let file = fs::remove_file(creds_file(a));
+    if !in_keychain() {
+        return file;
     }
-    fs::remove_file(a.config_dir.join(".credentials.json"))
+    match keychain::delete(&a.keychain_service(), &user()) {
+        Err(e) if file.is_ok() && e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
 }
+
+#[cfg(test)]
+#[path = "login_ssh_tests.rs"]
+mod ssh_tests;
 
 #[cfg(test)]
 mod tests {

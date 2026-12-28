@@ -204,7 +204,7 @@ fn write_file(p: &Path, b: &[u8], perm: u32) -> Result<(), String> {
 }
 
 /// What an update tells the rest of rush: the events log.
-struct UpdateHost;
+pub(crate) struct UpdateHost;
 
 impl rush_update::Host for UpdateHost {
     fn log(&self, kind: &str, fields: serde_json::Value) {

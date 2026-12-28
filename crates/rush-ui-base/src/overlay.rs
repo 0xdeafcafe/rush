@@ -5,6 +5,8 @@
 //! quick changes never save the earlier value over the later one. As
 //! config::save does for config.json.
 
+use rush_fleet::Predicates;
+
 use crate::frame::Out;
 use crate::model::Model;
 
@@ -41,17 +43,68 @@ fn write_waiting() -> Result<(), String> {
     if changes.is_empty() {
         return Ok(()); // an earlier thread wrote this one with its own
     }
-    // A save still on its way to disk is there before it's read again.
-    rush_state::flush().map_err(|e| e.to_string())?;
-    let mut s = rush_state::Store::load();
-    let mut changed = false;
-    for (_, f) in changes {
-        changed |= f(&mut s.overlay);
+    // Under a lock rush serve takes too: the phone marks chats read and
+    // puts them away in the same file.
+    rush_state::store::change_overlay(|o| {
+        let mut changed = false;
+        for (_, f) in changes {
+            changed |= f(o);
+        }
+        changed
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// The chat you're reading: the one opened with the keys, and since when.
+#[derive(Default)]
+struct Reading {
+    key: String,
+    since: rush_core::time::Ms,
+}
+
+/// How long a chat is open before leaving it says you've read it: the
+/// pointer crossing it opens it too.
+const READ_AFTER: rush_core::time::Ms = 1_500;
+
+/// Marks a finished chat seen once you've had it open and left it, for
+/// another or for the list, so it's out of Finished: reading an answer is
+/// enough, where Go wanted a reply. While it's still on screen beside the
+/// list it isn't left. A question stays under Needs you until it's
+/// answered. Runs as the list is grouped (Model::rebuild). Rust-only.
+pub(crate) fn note_read(m: &mut Model) {
+    let open = m.session.as_ref().map(|v| v.key.clone());
+    let beside = m.pane.as_ref().map(|v| v.key.clone());
+    let now = m.now;
+    let r = m.kept::<Reading>();
+    if open.as_deref().unwrap_or_default() == r.key || beside.as_ref() == Some(&r.key) {
+        return;
     }
-    if !changed {
-        return Ok(());
+    let was = std::mem::replace(
+        r,
+        Reading {
+            key: open.unwrap_or_default(),
+            since: now,
+        },
+    );
+    if was.key.is_empty() || now - was.since < READ_AFTER {
+        return;
     }
-    s.save_overlay().map_err(|e| e.to_string())
+    let Some(a) = m.agents.iter_mut().find(|a| a.key == was.key) else {
+        return;
+    };
+    if !a.your_turn(now) {
+        return;
+    }
+    a.seen = true; // out of Finished at once; the file says so from the next reading
+    let key = was.key;
+    save(
+        m,
+        move |o| {
+            o.seen.insert(key, rush_state::Time::now());
+            true
+        },
+        |_, _| Out::Idle,
+    );
 }
 
 /// Changes state.json as f says (f says whether it changed anything),
@@ -114,6 +167,50 @@ mod tests {
         let hidden = rush_state::Store::load().overlay.hidden;
         assert!(hidden.contains_key("overlay-two-a"), "{hidden:?}");
         assert!(hidden.contains_key("overlay-two-b"), "{hidden:?}");
+    }
+
+    /// A finished chat is read once it's been open a while and left; one
+    /// only passed over, still beside the list, or asking you, isn't.
+    #[test]
+    fn a_finished_chat_is_read_when_you_leave_it() {
+        use crate::session::{SessionView, Source};
+        use rush_core::agent::{Agent, State};
+        let row = |key: &str, state: State, at| {
+            let mut a = Agent {
+                key: key.into(),
+                rush: true,
+                pid: 7,
+                ..Agent::default()
+            };
+            a.job.state = state;
+            a.job.updated_at = at;
+            a
+        };
+        let view = |k: &str| Some(SessionView::new(k.into(), Source::Hosted, 1));
+        let t = rush_core::time::now();
+        // Its state, how long it's open, whether it stays beside the list.
+        for (name, state, open, beside, read) in [
+            ("read", State::Done, 5_000, false, true),
+            ("passed over", State::Done, 200, false, false),
+            ("still beside the list", State::Done, 5_000, true, false),
+            ("asks you", State::Blocked, 5_000, false, false),
+        ] {
+            let mut m = Model::bare("t", |_| {});
+            let key = format!("overlay-read/{name}");
+            m.agents = vec![row(&key, state, t - 60_000), row("other", State::Done, t)];
+            m.now = t;
+            m.session = view(&key);
+            note_read(&mut m);
+            assert!(!m.agents[0].seen, "{name}: while it's open");
+            m.now = t + open;
+            m.pane = if beside { m.session.take() } else { None };
+            m.session = None;
+            note_read(&mut m);
+            assert_eq!(m.agents[0].seen, read, "{name}");
+            rush_state::flush().unwrap();
+            let kept = rush_state::Store::load().overlay.seen.contains_key(&key);
+            assert_eq!(kept, read, "{name}: in state.json");
+        }
     }
 
     /// Through the UI's way in: a rename then putting it away, made one

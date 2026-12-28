@@ -36,6 +36,8 @@ pub const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OauthError {
     NotSignedIn,
+    /// There is a sign-in, in a keychain that won't open in this session.
+    KeychainShut,
     /// usage::EXPIRED: one rush may be able to refresh.
     Expired,
     /// A saved sign-in with neither token nor refresh token.
@@ -53,11 +55,14 @@ impl std::fmt::Display for OauthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             OauthError::NotSignedIn => "not signed in",
+            OauthError::KeychainShut => {
+                "its sign-in is in the Keychain, which macOS won't open here (locked, or over SSH) · l signs in again"
+            }
             OauthError::Expired => EXPIRED,
             OauthError::NoToken => "its saved sign-in has no token; sign in again",
             OauthError::Unreadable => "its saved sign-in can't be read; sign in again",
             OauthError::Revoked => "sign-in revoked · l signs in again",
-            OauthError::InUse => "in use by a running Claude Code, which refreshes it itself",
+            OauthError::InUse => "being refreshed by a running Claude Code",
             OauthError::RateLimited(_) => "usage refresh rate-limited",
             OauthError::Other(s) => s,
         })
@@ -138,6 +143,14 @@ pub(crate) fn refresh_token(cred: &[u8]) -> Option<String> {
     serde_json::from_slice::<Creds>(cred)
         .ok()
         .map(|c| c.oauth.refresh)
+}
+
+/// When a sign-in's token runs out; None when it doesn't say.
+pub(crate) fn expires_at(cred: &[u8]) -> Option<i64> {
+    serde_json::from_slice::<Creds>(cred)
+        .ok()
+        .map(|c| c.oauth.expires_at)
+        .filter(|t| *t > 0)
 }
 
 /// A sign-in's token, while it still works. One that has lost its token
@@ -221,7 +234,7 @@ pub(crate) fn owner_at(base: &str, raw: &[u8]) -> Result<String, OauthError> {
 /// Asks Anthropic for an account's plan usage with the account's own
 /// sign-in. The token is read for this request only and never kept.
 pub fn fetch_usage(a: &Account) -> Result<Usage, OauthError> {
-    let raw = read_creds(a).map_err(|_| OauthError::NotSignedIn)?;
+    let raw = read_creds(a)?;
     // Whose reading this is: ~/.claude may be signed in as another account
     // by the time it's looked at, and the sign-in may not be the account
     // the folder names. Unless Anthropic says whose, it's no one's.
@@ -310,51 +323,15 @@ fn retry_after(v: &str) -> Ms {
 
 // ---- Refreshing a sign-in (renew.go) ----
 
-/// Whether a Claude Code running now has a's folder as its config.
-pub fn in_use(a: &Account) -> bool {
-    let snap = rush_sys::proc::snapshot();
-    runs_on(
-        &a.config_dir,
-        snap.procs
-            .values()
-            .filter(|p| {
-                Path::new(&*p.comm)
-                    .file_name()
-                    .is_some_and(|n| n == "claude")
-            })
-            .map(|p| rush_sys::proc::readable_env(p.pid)),
-    )
-}
+/// How long to wait for a Claude Code that's refreshing a sign-in.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 
-/// Whether any of the Claude Codes with these environments runs on dir.
-/// One whose environment the kernel won't give (None) doesn't: that's
-/// another user's process, or one that has exited (a zombie), and neither
-/// refreshes this user's sign-in in dir. Go counted it (renew.go InUse),
-/// which left an idle login's expired sign-in unrefreshed, and its usage
-/// unread, for as long as such a process was around.
-fn runs_on(dir: &Path, envs: impl IntoIterator<Item = Option<Vec<String>>>) -> bool {
-    let want = crate::files::clean(&dir.to_string_lossy());
-    envs.into_iter()
-        .flatten()
-        .any(|e| crate::files::clean(&config_dir_in(&e)) == want)
-}
-
-/// The folder a Claude Code with env runs in.
-fn config_dir_in(env: &[String]) -> String {
-    env.iter()
-        .find_map(|kv| {
-            kv.strip_prefix("CLAUDE_CONFIG_DIR=")
-                .filter(|v| !v.is_empty())
-        })
-        .map(str::to_string)
-        .unwrap_or_else(|| Account::home().config_dir.to_string_lossy().into_owned())
-}
-
-/// Takes Claude Code's own lock on refreshing dir's sign-in: a folder,
-/// stale once a minute old. A Claude Code starting meanwhile waits for it,
-/// then finds the new sign-in rather than refreshing. Dropping what it
-/// gives lets go.
-fn refresh_lock(dir: &Path) -> Result<impl Drop, OauthError> {
+/// Takes Claude Code's own lock on refreshing dir's sign-in, waiting at
+/// most wait for one that has it: a folder, stale once a minute old. A
+/// Claude Code starting meanwhile waits for it, then finds the new sign-in
+/// rather than refreshing. A link there is no one's lock, and would hold
+/// it for good (home.rs, private): it goes. Dropping what it gives lets go.
+fn refresh_lock(dir: &Path, wait: Duration) -> Result<impl Drop + use<>, OauthError> {
     struct Release(std::path::PathBuf);
     impl Drop for Release {
         fn drop(&mut self) {
@@ -362,39 +339,119 @@ fn refresh_lock(dir: &Path) -> Result<impl Drop, OauthError> {
         }
     }
     let p = dir.join(".oauth_refresh.lock");
-    if let Ok(m) = fs::metadata(&p)
-        && m.modified()
-            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(60)))
-    {
-        let _ = fs::remove_dir(&p);
-    }
-    match fs::create_dir(&p) {
-        Ok(()) => Ok(Release(p)),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(OauthError::InUse),
-        Err(e) => Err(e.into()),
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if let Ok(m) = fs::symlink_metadata(&p) {
+            let old = m
+                .modified()
+                .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(60)));
+            if m.is_symlink() {
+                let _ = fs::remove_file(&p);
+            } else if old {
+                let _ = fs::remove_dir(&p);
+            }
+        }
+        match fs::create_dir(&p) {
+            Ok(()) => return Ok(Release(p)),
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+            Err(_) if std::time::Instant::now() >= until => return Err(OauthError::InUse),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
     }
 }
 
 /// Refreshes the sign-in a's folder holds, as Claude Code would there,
-/// unless a Claude Code runs there now: two refreshing one sign-in revoke
-/// each other's. It holds rush's vault lock and Claude Code's own refresh
-/// lock on the folder, and keeps the vault's copy in step.
+/// and keeps the vault's copy in step. It holds Claude Code's own refresh
+/// lock on the folder, which is what makes it safe beside running ones:
+/// two refreshing one sign-in at once revoke each other's, but whoever
+/// has the lock looks again at what's stored first, and one whose token
+/// was replaced meanwhile takes the new one. Go refused while any Claude
+/// Code ran there, trusting it to refresh in time; one that didn't left
+/// every session on the login signed out, and rush looking on.
 pub fn renew(a: &Account) -> Result<(), OauthError> {
-    renew_unless(a, &in_use)
+    renew_in(a, TOKEN_URL, LOCK_WAIT, &the_vault())
 }
 
-pub(crate) fn renew_unless(a: &Account, busy: &dyn Fn(&Account) -> bool) -> Result<(), OauthError> {
-    if busy(a) {
-        return Err(OauthError::InUse);
+pub(crate) fn renew_in(
+    a: &Account,
+    url: &str,
+    wait: Duration,
+    v: &crate::login::Vault,
+) -> Result<(), OauthError> {
+    let was = read_creds(a).ok().and_then(|c| refresh_token(&c));
+    let changed = || {
+        read_creds(a)
+            .ok()
+            .and_then(|c| refresh_token(&c))
+            .is_some_and(|r| !r.is_empty() && Some(&r) != was.as_ref())
+    };
+    let _release = match refresh_lock(&a.config_dir, wait) {
+        Err(OauthError::InUse) if changed() => return Ok(()),
+        r => r?,
+    };
+    if changed() {
+        return Ok(()); // refreshed while this waited its turn
     }
-    let v = the_vault();
     let _unlock = v.lock()?;
-    let _release = refresh_lock(&a.config_dir)?;
-    renew_at(TOKEN_URL, &|| read_creds(a), &|b| {
-        write_creds(a, b).map_err(OauthError::from)
-    })?;
-    let _ = v.keep(a);
-    Ok(())
+    let id = crate::login::signed_in_as(a);
+    // The refresh token just used is spent: what it was exchanged for is
+    // the only sign-in there is now, so it's kept somewhere whatever
+    // becomes of the folder's.
+    let write = |b: &[u8]| {
+        let r = keep_trying(|| write_creds(a, b));
+        if !id.is_empty() {
+            let kept = keep_trying(|| v.put(&id, b));
+            if r.is_err() && kept.is_ok() {
+                rush_sys::events::log(
+                    "signin-kept",
+                    json!({"account": login_key(&id), "why": "its folder couldn't be written"}),
+                );
+            }
+        }
+        r.map_err(OauthError::from)
+    };
+    let r = renew_at(url, &|| read_creds(a), &write);
+    let no_use = matches!(
+        r,
+        Err(OauthError::Revoked | OauthError::NotSignedIn | OauthError::KeychainShut)
+    );
+    if !no_use || id.is_empty() {
+        return r;
+    }
+    // The folder's no longer works, or is gone: the vault's copy may be a
+    // newer one.
+    let kept = || v.cred(&id);
+    match kept().ok().and_then(|c| refresh_token(&c)) {
+        Some(k) if !k.is_empty() && Some(&k) != was.as_ref() => renew_at(url, &kept, &write),
+        _ => r,
+    }
+}
+
+/// f's answer, tried three times: the keychain can be too busy for a
+/// moment.
+fn keep_trying(f: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    f().or_else(|_| f()).or_else(|_| {
+        std::thread::sleep(Duration::from_millis(300));
+        f()
+    })
+}
+
+/// Puts right the sign-in of a session that says it's signed out, so it
+/// can carry on: nothing to do when what a's folder holds works (another
+/// has refreshed it, and the session's Claude Code still holds the old
+/// one), else it's refreshed. An error when only signing in again will
+/// do, or when Anthropic can't be asked. Rust-only.
+pub fn heal(a: &Account) -> Result<(), OauthError> {
+    if let Ok(c) = read_creds(a)
+        && !stale(&c, now())
+    {
+        match owner(&c) {
+            Ok(_) => return Ok(()),
+            Err(OauthError::Expired) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    renew(a)
 }
 
 /// How long a sign-in must have left for sessions to start on it as it is.
@@ -406,11 +463,38 @@ const FRESH_FOR: Ms = 5 * 60_000;
 /// and could not be refreshed" (a switch of login moved four at once).
 /// Whether it refreshed. Rust-only.
 pub fn renew_if_stale(a: &Account) -> Result<bool, OauthError> {
-    let cred = read_creds(a).map_err(|_| OauthError::NotSignedIn)?;
+    let cred = read_creds(a)?;
     if !stale(&cred, now()) {
         return Ok(false);
     }
     renew(a).map(|()| true)
+}
+
+/// How long before a sign-in runs out rush refreshes it itself. Claude
+/// Code does so five minutes before, each session that's running on its
+/// own: done ahead of them all, none has to.
+const AHEAD: Ms = 30 * 60_000;
+
+/// Refreshes a sign-in that runs out within AHEAD, or has, before anything
+/// needs it: every login's, in use or not, each time its usage is due a
+/// look. Only the rush that leads does (renew_while), at most once in ten
+/// minutes for key. Whether it's been refreshed. Rust-only.
+pub fn ahead(key: &str, cred: &[u8], renew: impl FnOnce() -> Result<(), OauthError>) -> bool {
+    ahead_if(renews(), key, cred, renew)
+}
+
+pub(crate) fn ahead_if(
+    leads: bool,
+    key: &str,
+    cred: &[u8],
+    renew: impl FnOnce() -> Result<(), OauthError>,
+) -> bool {
+    leads
+        && stale(cred, now().saturating_add(AHEAD - FRESH_FOR))
+        && matches!(
+            try_renew(key, "it was about to run out", renew),
+            Some(Ok(()))
+        )
 }
 
 /// Whether cred, refreshable, has no token that lasts FRESH_FOR past at.
@@ -428,11 +512,9 @@ fn stale(cred: &[u8], at: Ms) -> bool {
 pub fn renew_kept(id: &str) -> Result<(), OauthError> {
     let v = the_vault();
     let _unlock = v.lock()?;
-    renew_at(
-        TOKEN_URL,
-        &|| v.get(id).map_err(|_| OauthError::NotSignedIn),
-        &|b| v.put(id, b).map_err(OauthError::from),
-    )
+    renew_at(TOKEN_URL, &|| v.cred(id), &|b| {
+        v.put(id, b).map_err(OauthError::from)
+    })
 }
 
 type Read<'a> = &'a dyn Fn() -> Result<Vec<u8>, OauthError>;
@@ -449,7 +531,7 @@ static REFUSED: LazyLock<Mutex<HashSet<[u8; 32]>>> = LazyLock::new(|| Mutex::new
 /// Anthropic has refused already isn't sent again.
 pub(crate) fn renew_at(url: &str, read: Read, write: Write) -> Result<(), OauthError> {
     use sha2::Digest;
-    let cred = read().map_err(|_| OauthError::NotSignedIn)?;
+    let cred = read()?;
     let c: Creds = serde_json::from_slice(&cred).map_err(|_| OauthError::NotSignedIn)?;
     if c.oauth.refresh.is_empty() {
         return Err(OauthError::NotSignedIn);
@@ -637,36 +719,43 @@ pub fn or_renew_if(
     if got != Err(OauthError::Expired) || !leads {
         return got;
     }
+    match try_renew(key, "its sign-in expired", renew) {
+        None => got,
+        Some(Ok(())) => fetch(),
+        Some(Err(e)) => renew_says(&e).map_or(got, Err),
+    }
+}
+
+/// renew, at most once in ten minutes for key and not in a dry run: None
+/// when it isn't tried, what the last try said while that stands.
+fn try_renew(
+    key: &str,
+    why: &str,
+    renew: impl FnOnce() -> Result<(), OauthError>,
+) -> Option<Result<(), OauthError>> {
+    let tried = || RENEWED_AT.lock().unwrap_or_else(|e| e.into_inner());
     {
-        let mut at = RENEWED_AT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut at = tried();
         if let Some((t, said)) = at.get(key)
             && now() - t < 10 * 60_000
         {
-            return said.clone().map_or(got, Err);
+            return said.clone().map(Err);
         }
         at.insert(key.to_string(), (now(), None));
     }
-    if rush_core::dryrun::would("renew sign-in", key, "its sign-in expired") {
-        return got;
+    if rush_core::dryrun::would("renew sign-in", key, why) {
+        return None;
     }
-    let rerr = renew();
-    let mut f = json!({"account": key, "why": "its sign-in expired"});
-    if let Err(e) = &rerr {
+    let r = renew();
+    let mut f = json!({"account": key, "why": why});
+    if let Err(e) = &r {
         f["err"] = json!(e.to_string());
+        if let Some(at) = tried().get_mut(key) {
+            at.1 = renew_says(e);
+        }
     }
     rush_sys::events::log("signin-renewed", f);
-    let Err(e) = rerr else { return fetch() };
-    let Some(said) = renew_says(&e) else {
-        return got;
-    };
-    if let Some(at) = RENEWED_AT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(key)
-    {
-        at.1 = Some(said.clone());
-    }
-    Err(said)
+    Some(r)
 }
 
 /// fetch, the vault's sign-in for id refreshed first when it has expired:
@@ -751,6 +840,38 @@ pub(crate) mod tests {
             }
         });
         (url, asked)
+    }
+
+    /// A server that refuses the refresh token bad and answers any other.
+    fn refusing(bad: String, refuse: &'static str, answer: &'static str) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut c = c;
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut b = vec![0; len];
+                let _ = r.read_exact(&mut b);
+                let no = String::from_utf8_lossy(&b).contains(&bad);
+                let (code, body) = if no { (400, refuse) } else { (200, answer) };
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
     }
 
     const FAKE_CRED: &str = r#"{"claudeAiOauth":{"accessToken":"fake-access-1","refreshToken":"fake-refresh-1","expiresAt":1,"scopes":["user:profile","user:inference"],"subscriptionType":"max"},"mcpOAuth":{"x":{"accessToken":"fake-mcp"}}}"#;
@@ -842,70 +963,100 @@ pub(crate) mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
-    // renew_test.go:96 (TestRenewRefusesFolderInUse): a Claude Code
-    // running on the folder refreshes it itself: rush doesn't.
-    #[test]
-    fn renew_refuses_folder_in_use() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Account::at("", dir.path());
-        assert_eq!(renew_unless(&a, &|_| true), Err(OauthError::InUse));
+    /// A folder signed in as "me" with cred, and a vault of files.
+    fn signed_folder(t: &Path, cred: &str) -> (Account, crate::login::Vault) {
+        let a = Account::at("", t.join("home"));
+        fs::create_dir_all(&a.config_dir).unwrap();
+        fs::write(a.state_path(), r#"{"oauthAccount":{"accountUuid":"me"}}"#).unwrap();
+        write_creds(&a, cred.as_bytes()).unwrap();
+        let v = crate::login::Vault(rush_state::Keys::in_files(t.join("vault")));
+        (a, v)
     }
 
-    // Which Claude Codes run on a folder: one naming it, or naming none
-    // when it's ~/.claude. One whose environment can't be read (another
-    // user's, an exited one) runs on none, so it never keeps an idle
-    // login's expired sign-in from being refreshed.
+    const NEW: &str =
+        r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}"#;
+
+    // Rust-only (Go refused while a Claude Code ran there): the lock says
+    // who refreshes. Held, it's waited for and then left; a link that
+    // leads nowhere, or one left by a crash, is no one's; and what was
+    // refreshed meanwhile isn't refreshed again.
     #[test]
-    fn runs_on_only_a_readable_environment_naming_the_folder() {
-        let home = Account::home().config_dir;
-        let other = std::path::PathBuf::from("/x/rush/homes/abc/.claude");
-        let named = |d: &str| Some(vec![format!("CLAUDE_CONFIG_DIR={d}"), "A=1".into()]);
-        for (what, dir, envs, want) in [
-            ("unreadable", &other, vec![None], false),
-            ("unreadable, home", &home, vec![None], false),
-            (
-                "names it",
-                &other,
-                vec![None, named("/x/rush/homes/abc/.claude/")],
-                true,
-            ),
-            ("names another", &other, vec![named("/x/elsewhere")], false),
-            (
-                "names none, home",
-                &home,
-                vec![Some(vec!["A=1".into()])],
-                true,
-            ),
-            ("empty, home", &home, vec![Some(vec![])], true),
-            ("names none, not home", &other, vec![Some(vec![])], false),
-            ("none running", &other, vec![], false),
+    fn renew_takes_the_lock_claude_code_takes() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, v) = signed_folder(t.path(), FAKE_CRED);
+        let lock = a.config_dir.join(".oauth_refresh.lock");
+        let (url, asked) = server(200, NEW, |_, _, _| {});
+        fs::create_dir(&lock).unwrap();
+        let renew = || renew_in(&a, &url, Duration::ZERO, &v);
+        assert_eq!(renew(), Err(OauthError::InUse));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        fs::remove_dir(&lock).unwrap();
+        std::os::unix::fs::symlink(t.path().join("gone"), &lock).unwrap();
+        renew().unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(fs::symlink_metadata(&lock).is_err(), "the lock is let go");
+        for (what, b) in [
+            ("the folder", read_creds(&a).unwrap()),
+            ("the vault", v.get("me").unwrap()),
         ] {
-            assert_eq!(runs_on(dir, envs), want, "{what}");
+            assert_eq!(refresh_token(&b).as_deref(), Some("new-refresh"), "{what}");
         }
     }
 
-    // An exited Claude Code its parent hasn't reaped yet still lists as
-    // claude, but runs on no folder.
+    // A folder whose sign-in Anthropic refuses, or that has lost it, takes
+    // the vault's when that's another: only when neither works do you have
+    // to sign in again.
     #[test]
-    fn an_exited_claude_is_not_in_use() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("claude");
-        // A copy, not a link: the listed name is the file run, not the link.
-        std::fs::copy("/usr/bin/true", &bin).unwrap();
-        let mut child = std::process::Command::new(&bin).spawn().unwrap();
-        let pid = child.id() as i32;
-        while !rush_sys::proc::zombie(pid) {
-            std::thread::yield_now();
+    fn a_refused_sign_in_falls_back_to_the_vaults() {
+        let refuse = r#"{"error":"invalid_grant"}"#;
+        for (n, kept, gone, want) in [
+            (0, Some("other"), false, Ok(())),
+            (1, None, false, Err(OauthError::Revoked)),
+            (2, Some("other"), true, Ok(())),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let bad = format!("refused-{n}");
+            let cred = FAKE_CRED.replace("fake-refresh-1", &bad);
+            let (a, v) = signed_folder(t.path(), &cred);
+            v.put("me", cred.as_bytes()).unwrap();
+            if let Some(k) = kept {
+                v.put("me", FAKE_CRED.replace("fake-refresh-1", k).as_bytes())
+                    .unwrap();
+            }
+            if gone {
+                crate::login::delete_creds(&a).unwrap();
+            }
+            let url = refusing(bad, refuse, NEW);
+            assert_eq!(renew_in(&a, &url, Duration::ZERO, &v), want, "case {n}");
+            if want.is_ok() {
+                let now = read_creds(&a).unwrap();
+                assert_eq!(refresh_token(&now).as_deref(), Some("new-refresh"));
+            }
         }
-        let a = Account::at("", dir.path());
-        let listed = rush_sys::proc::snapshot()
-            .procs
-            .values()
-            .any(|p| p.pid == pid && &*p.comm == "claude");
-        let busy = in_use(&a);
-        child.wait().unwrap();
-        assert!(listed, "the exited claude isn't listed");
-        assert!(!busy, "an exited claude counted as running on the folder");
+    }
+
+    // Ahead of time, once: a sign-in with an hour left is left alone, one
+    // with ten minutes is refreshed, and only by the rush that leads.
+    #[test]
+    fn refreshed_before_it_runs_out() {
+        for (key, mins, leads, want) in [
+            ("login:ahead-hour", 60, true, false),
+            ("login:ahead-ten", 10, true, true),
+            ("login:ahead-out", -10, true, true),
+            ("login:ahead-follows", 10, false, false),
+        ] {
+            let at = now() + mins * 60_000;
+            let cred = FAKE_CRED.replace(r#""expiresAt":1"#, &format!(r#""expiresAt":{at}"#));
+            let n = AtomicUsize::new(0);
+            for turn in 0..2 {
+                let got = ahead_if(leads, key, cred.as_bytes(), || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                });
+                assert_eq!(got, want && turn == 0, "{key}, look {turn}");
+            }
+            assert_eq!(n.load(Ordering::SeqCst), usize::from(want), "{key}");
+        }
     }
 
     // renew_test.go:107 (TestOrRenewOnceInTenMinutes)

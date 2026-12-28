@@ -1,4 +1,5 @@
-//! Tickets: a run waits only for memory, fairly by agent. It's files and
+//! Tickets: a run waits for memory, fairly by agent, and a heavy one on a
+//! loaded machine for its turn (share::turn_free, Rust-only). It's files and
 //! flock under rush's folder's gate, no daemon: a ticket frees itself when
 //! its holder dies, however it dies. Same files as Go rush, so either's
 //! runs wait on the other's.
@@ -14,12 +15,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::godur;
 use crate::history;
 use crate::rules::{Rule, size};
-use crate::share::{BACKFILL_FOR, Backfill, State, Ticket, admit, backfill, order, room};
+use crate::share::{
+    BACKFILL_FOR, Backfill, State, TURN_CAP, Ticket, admit, backfill, going, order, room, turn_free,
+};
 use crate::sys::{Machine, Real};
 
 /// Set in a gated program's environment: a gate inside it lets everything
@@ -108,10 +111,15 @@ pub struct Ask {
     /// command it expects the rule's figure and leaves no history.
     pub command: String,
     pub project: String,
+    /// The whole command, its program first, and the folder it runs in, as
+    /// heavy::line and history::folder_of have them: how long it takes is
+    /// kept under them (Rust-only).
+    pub line: Vec<String>,
+    pub folder: String,
 }
 
 /// Where a waiter stands, told each time it changes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wait {
     pub ahead: usize,
     /// -1 before anything is known.
@@ -124,6 +132,20 @@ pub struct Wait {
     /// fitting, but the first has waited too long for anything more to
     /// (Rust-only: share::Backfill::Held).
     pub held: bool,
+    /// Set while it's the CPU it waits for (Rust-only).
+    pub turn: Option<Turn>,
+}
+
+/// Why a heavy run waits for its turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Turn {
+    /// The load average, rounded, and the cores it's above.
+    pub load: u64,
+    pub cores: usize,
+    /// What the heavy runs going run.
+    pub behind: String,
+    /// The longest it still waits.
+    pub within: Duration,
 }
 
 /// The gate: where its tickets are, and the machine it shares.
@@ -185,7 +207,16 @@ impl Gate {
         let dir = self.runs();
         mkdir_all(&dir)?;
         let memory = self.expect(&a);
-        let (f, path) = take_ticket(&dir, &a, memory)?;
+        // A run inside another takes no turn, whether or not its
+        // environment still says it's held: it would wait on itself.
+        let command = if a.command.is_empty() || self.inside_a_run() {
+            ""
+        } else {
+            &a.command
+        };
+        // Judged once, here: its ticket says so to the other waiters.
+        let quick = !command.is_empty() && self.quick(&a);
+        let (f, path) = take_ticket(&dir, &a, memory, command, quick)?;
         let mut last = Wait {
             running: -1,
             ..Wait::default()
@@ -205,13 +236,14 @@ impl Gate {
                         memory,
                         w: Mutex::new(WatchState::default()),
                         released: AtomicBool::new(false),
+                        admitted: Instant::now(),
                     }));
                 }
                 Ok(Started::Waits(w)) => {
                     if !same(&w, &last)
                         && let Some(tell) = waiting.as_mut()
                     {
-                        last = w;
+                        last = w.clone();
                         tell(w);
                     }
                 }
@@ -233,6 +265,17 @@ impl Gate {
         crate::share::estimate(a.rule.memory, &peaks)
     }
 
+    /// Whether a's run is quick, by how long its command line has taken.
+    fn quick(&self, a: &Ask) -> bool {
+        match a.line.split_first() {
+            Some((name, args)) => {
+                let times = history::times(&self.root, &a.folder, &a.line.join(" "));
+                crate::share::quick(&times, name, args)
+            }
+            None => false,
+        }
+    }
+
     /// Starts the run when it's next by the fair order and memory lets it,
     /// or, further back, when it may start ahead of the first (Rust-only:
     /// share::backfill); else says where it stands. Starting is done under
@@ -247,8 +290,24 @@ impl Gate {
             .open(dir.join("admit"))?;
         // ponytail: a blocking lock, held only while a waiter decides.
         flock(&lock, libc::LOCK_EX)?;
-        let ts = self.tickets();
+        let mut ts = self.tickets();
         let mine = file_name(path);
+        let now = SystemTime::now();
+        let (load, cores) = (self.machine.load(), self.machine.cores());
+        if let Some(me) = ts.iter().find(|t| t.file == mine)
+            && !turn_free(me, &ts, load, cores, now)
+        {
+            return Ok(Started::Waits(Wait {
+                running: ts.iter().filter(|t| t.running).count() as i64,
+                ahead: order(&ts).iter().take_while(|t| t.file != mine).count(),
+                turn: Some(turn_wait(me, &ts, load, cores, now)),
+                ..Wait::default()
+            }));
+        }
+        // One waiting for its turn is out of the line for memory: nothing
+        // small waits behind it.
+        let busy = ts.clone();
+        ts.retain(|t| t.running || t.file == mine || turn_free(t, &busy, load, cores, now));
         let mut w = Wait {
             running: ts.iter().filter(|t| t.running).count() as i64,
             ahead: order(&ts).iter().take_while(|t| t.file != mine).count(),
@@ -269,7 +328,7 @@ impl Gate {
                 return Ok(Started::Waits(w));
             }
             let reserve = (total as f64 * a.reserve) as u64;
-            match backfill(&me, &ts, avail, reserve, SystemTime::now()) {
+            match backfill(&me, &ts, avail, reserve, now) {
                 Backfill::Go => {}
                 Backfill::Held => {
                     w.held = true;
@@ -296,7 +355,31 @@ impl Gate {
             mine.strip_prefix("ticket-").unwrap_or(&mine)
         ));
         std::fs::rename(path, &running)?;
+        // Its file's time says when it was let in.
+        let _ = OpenOptions::new()
+            .write(true)
+            .open(&running)
+            .and_then(|f| f.set_modified(now));
         Ok(Started::In(running))
+    }
+
+    /// Whether a running ticket's holder is above this process.
+    fn inside_a_run(&self) -> bool {
+        let holders: Vec<i32> = self
+            .tickets()
+            .iter()
+            .filter(|t| t.running)
+            .map(|t| t.pid)
+            .collect();
+        if holders.is_empty() {
+            return false;
+        }
+        let tab = rush_sys::proc::snapshot();
+        under(
+            std::process::id() as i32,
+            |p| tab.procs.get(&p).map(|p| p.ppid),
+            &holders,
+        )
     }
 
     /// Every live ticket, waiting and running, oldest first; dead ones are
@@ -324,6 +407,7 @@ impl Gate {
             t.running = running;
             if running {
                 t.state = read_state(&with_ext(&p, ".state"));
+                t.started = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
             }
             out.push(t);
         }
@@ -361,8 +445,9 @@ impl Gate {
         false
     }
 
-    /// The runs going, oldest first, and the waiters in the order they go,
-    /// with reserve the share of memory kept free.
+    /// The runs going, oldest first, and the waiters in the order they go
+    /// (those waiting for a turn last), with reserve the share of memory
+    /// kept free.
     pub fn status(&self, reserve: f64) -> (Vec<Ticket>, Vec<Waiter>) {
         let ts = self.tickets();
         let running: Vec<Ticket> = ts.iter().filter(|t| t.running).cloned().collect();
@@ -370,7 +455,30 @@ impl Gate {
         let (avail, total) = self.machine.memory();
         let res = (total as f64 * reserve) as u64;
         let now = SystemTime::now();
-        for (i, t) in order(&ts).into_iter().enumerate() {
+        let (load, cores) = (self.machine.load(), self.machine.cores());
+        let (ready, turns): (Vec<Ticket>, Vec<Ticket>) = order(&ts)
+            .into_iter()
+            .partition(|t| turn_free(t, &ts, load, cores, now));
+        let all = ts.clone();
+        let mut ts = ts;
+        ts.retain(|t| t.running || ready.iter().any(|r| r.file == t.file));
+        let first_turn = ready.len();
+        for (i, t) in ready.into_iter().chain(turns).enumerate() {
+            if i >= first_turn {
+                let turn = turn_wait(&t, &all, load, cores, now);
+                waiting.push(Waiter {
+                    place: i + 1,
+                    why: format!(
+                        "for CPU: {}; goes within {} at the latest",
+                        turn_why(&turn),
+                        godur::string(turn.within)
+                    ),
+                    on: On::Cpu,
+                    ticket: t,
+                });
+                continue;
+            }
+            let mut on = On::Line;
             let mut why = format!("behind {i}");
             if i > 0 && !running.is_empty() && total > 0 {
                 // Rust-only: one that may start ahead of the first says so,
@@ -389,6 +497,7 @@ impl Gate {
             if i == 0 {
                 why = "starting".into();
                 if !running.is_empty() && total > 0 && !admit(&t, &ts, avail, res) {
+                    on = On::Memory;
                     why = format!(
                         "for memory: needs {}, there's {} past what's kept free",
                         size(t.memory),
@@ -400,6 +509,7 @@ impl Gate {
                 ticket: t,
                 place: i + 1,
                 why,
+                on,
             });
         }
         (running, waiting)
@@ -426,6 +536,54 @@ pub struct Waiter {
     pub ticket: Ticket,
     pub place: usize,
     pub why: String,
+    pub on: On,
+}
+
+/// What holds a waiter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum On {
+    /// Its place in the order.
+    #[default]
+    Line,
+    Memory,
+    /// Its turn: share::turn_free.
+    Cpu,
+}
+
+fn turn_wait(me: &Ticket, ts: &[Ticket], load: f64, cores: usize, now: SystemTime) -> Turn {
+    let waited = me
+        .since
+        .and_then(|s| now.duration_since(s).ok())
+        .unwrap_or_default();
+    Turn {
+        load: load.round() as u64,
+        cores,
+        behind: going(ts)
+            .map(|t| t.command.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        within: godur::round_secs(TURN_CAP.saturating_sub(waited)),
+    }
+}
+
+/// The load a run waits on and what it's behind, in words.
+pub(crate) fn turn_why(t: &Turn) -> String {
+    format!("load {} on {} cores, behind {}", t.load, t.cores, t.behind)
+}
+
+/// Whether one of holders is among pid's ancestors, as parent has them.
+fn under(pid: i32, parent: impl Fn(i32) -> Option<i32>, holders: &[i32]) -> bool {
+    let mut pid = pid;
+    for _ in 0..64 {
+        match parent(pid) {
+            Some(p) if p > 1 => pid = p,
+            _ => return false,
+        }
+        if holders.contains(&pid) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Where the gate keeps its tickets and shims: rush's folder's gate.
@@ -445,6 +603,7 @@ fn same(w: &Wait, last: &Wait) -> bool {
         && w.running == last.running
         && (w.need > 0) == (last.need > 0)
         && w.held == last.held
+        && w.turn.as_ref().map(|t| &t.behind) == last.turn.as_ref().map(|t| &t.behind)
 }
 
 /// What a holder's watchdog keeps, shared with wake.
@@ -471,6 +630,8 @@ pub struct Run {
     pub(crate) memory: u64,
     pub(crate) w: Mutex<WatchState>,
     released: AtomicBool,
+    /// When it got in: how long it ran is counted from here.
+    admitted: Instant,
 }
 
 impl Run {
@@ -506,7 +667,19 @@ impl Run {
         let _ = std::fs::remove_file(with_ext(&self.path, ".state"));
         let _ = std::fs::remove_file(&self.path);
         self.f.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let peak = self.w.lock().unwrap_or_else(|e| e.into_inner()).peak;
+        let (peak, paused) = {
+            let w = self.w.lock().unwrap_or_else(|e| e.into_inner());
+            (w.peak, w.paused)
+        };
+        if !self.ask.line.is_empty() {
+            let ran = self.admitted.elapsed().saturating_sub(paused);
+            let _ = history::record_time(
+                &self.gate.root,
+                &self.ask.folder,
+                &self.ask.line.join(" "),
+                ran.as_millis() as u64,
+            );
+        }
         if peak > 0 && !self.ask.command.is_empty() {
             let _ = history::record(&self.gate.root, &self.ask.project, &self.ask.command, peak);
         }
@@ -545,7 +718,13 @@ static SEQ: AtomicI64 = AtomicI64::new(0);
 /// Joins the waiters: a file named by when, held with flock so it's seen
 /// as gone the moment its holder is. It's locked under a hidden name
 /// first, so no one sees it unheld. memory is what it's expected to need.
-fn take_ticket(dir: &Path, a: &Ask, memory: u64) -> io::Result<(File, PathBuf)> {
+fn take_ticket(
+    dir: &Path,
+    a: &Ask,
+    memory: u64,
+    command: &str,
+    quick: bool,
+) -> io::Result<(File, PathBuf)> {
     let now = nanos(SystemTime::now());
     let base = format!(
         "{:020}-{}-{}",
@@ -574,6 +753,14 @@ fn take_ticket(dir: &Path, a: &Ask, memory: u64) -> io::Result<(File, PathBuf)> 
         session,
         memory
     );
+    // Rust-only: a sixth line and a seventh, which Go rush's reading
+    // leaves be.
+    if !command.is_empty() {
+        let _ = writeln!(f, "{}", command.replace('\n', " "));
+        if quick {
+            let _ = writeln!(f, "quick");
+        }
+    }
     let path = dir.join(format!("ticket-{base}"));
     if let Err(e) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);
@@ -600,6 +787,8 @@ fn read_ticket(path: &Path) -> Ticket {
         t.session = l[3].to_string();
         t.since = l[2].parse::<i64>().ok().map(from_nanos);
         t.memory = l[4].parse().unwrap_or(0);
+        t.command = l.get(5).map_or_else(String::new, |c| c.to_string());
+        t.quick = l.get(6) == Some(&"quick");
     }
     t
 }
@@ -710,6 +899,8 @@ pub(crate) mod tests {
         pub avail: std::sync::atomic::AtomicU64,
         pub pressure: AtomicI32,
         pub level: AtomicI32,
+        /// The load average, of 10 cores.
+        pub load: std::sync::atomic::AtomicU64,
     }
 
     impl Fake {
@@ -718,6 +909,7 @@ pub(crate) mod tests {
                 avail: avail.into(),
                 pressure: 0.into(),
                 level: (-1).into(),
+                load: 0.into(),
             })
         }
     }
@@ -731,6 +923,12 @@ pub(crate) mod tests {
         }
         fn memory_level(&self) -> i32 {
             self.level.load(Ordering::SeqCst)
+        }
+        fn load(&self) -> f64 {
+            self.load.load(Ordering::SeqCst) as f64
+        }
+        fn cores(&self) -> usize {
+            10
         }
     }
 
@@ -783,6 +981,92 @@ pub(crate) mod tests {
         cancel.cancel();
         assert!(matches!(h.join().unwrap(), Err(AcquireError::Cancelled)));
         a.release();
+    }
+
+    // Rust-only: on a loaded machine a third heavy run waits its turn, and
+    // nothing small waits behind it.
+    #[test]
+    fn heavy_runs_take_turns_under_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new(64 * GIB);
+        fake.load.store(40, Ordering::SeqCst);
+        let g = Gate::at(dir.path(), fake);
+        let heavy = |command: &str, session: &str| Ask {
+            command: command.into(),
+            ..ask("cargo", 2 * GIB, session)
+        };
+        let get = |a: Ask| g.acquire(&Cancel::new(), a, None).unwrap();
+        let a = get(heavy("cargo build", "a"));
+        let b = get(heavy("cargo test", "b"));
+        let (waits_tx, waits) = mpsc::channel();
+        let g2 = g.clone();
+        let third = heavy("cargo clippy", "c");
+        let h = std::thread::spawn(move || {
+            let mut tell = |w: Wait| {
+                let _ = waits_tx.send(w);
+            };
+            g2.acquire(&Cancel::new(), third, Some(&mut tell)).unwrap()
+        });
+        let turn = waits.recv().unwrap().turn.expect("waits for the CPU");
+        assert_eq!((turn.load, turn.cores), (40, 10));
+        assert_eq!(turn.behind, "cargo build, cargo test");
+        // Taken on this thread, so each is let in or the test hangs.
+        let small = get(ask("eslint", GIB, "d"));
+        let (_, waiting) = g.status(0.0);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].on, On::Cpu);
+        assert!(
+            waiting[0]
+                .why
+                .starts_with("for CPU: load 40 on 10 cores, behind cargo build, cargo test;"),
+            "{}",
+            waiting[0].why
+        );
+        // A holder gone frees its place.
+        a.release();
+        h.join().unwrap().release();
+        b.release();
+        small.release();
+    }
+
+    // Rust-only: a command that has been quick here never waits.
+    #[test]
+    fn a_command_known_quick_takes_no_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new(64 * GIB);
+        fake.load.store(40, Ordering::SeqCst);
+        let g = Gate::at(dir.path(), fake);
+        let heavy = |line: &str| Ask {
+            command: "cargo test".into(),
+            line: line.split(' ').map(String::from).collect(),
+            folder: "/w".into(),
+            ..ask("cargo", 2 * GIB, "a")
+        };
+        let get = |a: Ask| g.acquire(&Cancel::new(), a, None).unwrap();
+        // Its first run: nothing known, and it names no package.
+        let first = get(heavy("cargo test"));
+        assert!(!g.tickets()[0].quick);
+        first.release();
+        let _going = (get(heavy("cargo build")), get(heavy("cargo doc")));
+        // Both places are taken; taken on this thread, so it's let in or
+        // the test hangs.
+        let again = get(heavy("cargo test"));
+        assert!(g.tickets().iter().any(|t| t.quick));
+        again.release();
+    }
+
+    #[test]
+    fn under_looks_up_the_tree() {
+        let parent = |p: i32| Some(p - 1);
+        for (pid, holders, want) in [
+            (10, &[9][..], true),
+            (10, &[3][..], true),
+            (10, &[10][..], false),
+            (10, &[11][..], false),
+            (10, &[1][..], false),
+        ] {
+            assert_eq!(under(pid, parent, holders), want, "{pid} {holders:?}");
+        }
     }
 
     // Rust-only: what a command's runs held is what the next expects.

@@ -387,6 +387,78 @@ fn remote_ops_allowlist() {
     }
 }
 
+/// Every conversation searched, over the wire as the app asks for it, and
+/// a session marked read and put away with its host long gone.
+#[test]
+fn conversations_are_searched_and_marked() {
+    let _h = home();
+    let s = paged_server("5ea5c4ed", "plain", 60);
+    let auth = [
+        ("Authorization", bearer(TOKEN)),
+        ("Content-Type", "application/json".into()),
+    ];
+    let auth: Vec<(&str, &str)> = auth.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(call(&s, "GET", "/api/search?q=line", "", &[]).status, 401);
+    for bad in ["", "a", "%20", &"x".repeat(400)] {
+        let r = call(&s, "GET", &format!("/api/search?q={bad}"), "", &auth);
+        assert_eq!(r.status, 400, "{bad}");
+    }
+    let said = |q: &str| -> Vec<Value> {
+        let r = call(&s, "GET", &format!("/api/search?q={q}"), "", &auth);
+        assert_eq!(r.status, 200);
+        stream(r, 1 << 20)
+            .lines()
+            .filter_map(|l| serde_json::from_str(l.strip_prefix("data: ")?).ok())
+            .collect()
+    };
+    let got = said("line%20042");
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0]["e"]["id"], "5ea5c4ed");
+    assert!(
+        got[0]["e"]["hits"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("042"),
+        "{got:?}"
+    );
+    assert_eq!(got[1]["t"], "done");
+    assert_eq!(said("nothinglikeit").len(), 1);
+    // One conversation alone, for more of its hits.
+    let got = said("line&in=5ea5c4ed");
+    assert_eq!(got[0]["e"]["hits"].as_array().unwrap().len(), 60);
+    assert_eq!(said("line&in=other").len(), 1);
+
+    let marked = |op: &str| {
+        let r = call(
+            &s,
+            "POST",
+            "/api/sessions/5ea5c4ed/op",
+            &format!(r#"{{"op":"{op}"}}"#),
+            &auth,
+        );
+        assert_eq!(r.status, 202, "{op}");
+        rush_state::Store::load().overlay
+    };
+    assert!(
+        marked("seen")
+            .seen
+            .keys()
+            .any(|k| k.ends_with("/a:5ea5c4ed"))
+    );
+    assert!(
+        marked("done")
+            .done
+            .keys()
+            .any(|k| k.ends_with("/a:5ea5c4ed"))
+    );
+    assert!(
+        !marked("undone")
+            .done
+            .keys()
+            .any(|k| k.ends_with("/a:5ea5c4ed"))
+    );
+}
+
 #[test]
 fn allowed_cwd() {
     let _h = home();
@@ -1693,17 +1765,63 @@ fn a_sessions_tabs_are_served() {
     let v = page_json(get("/subagents"));
     let subs = v["subagents"].as_array().unwrap();
     assert_eq!(subs.len(), 2, "{v}");
-    assert_eq!(subs[0]["id"], "abc", "{v}");
-    assert_eq!(subs[0]["type"], "Explore");
-    assert_eq!(subs[0]["description"], "find the paging bug");
-    assert_eq!(subs[0]["model"], "sonnet");
-    assert_eq!(subs[0]["toolUseId"], "call080");
-    assert_eq!(subs[0]["depth"], 1);
-    assert_eq!(subs[0]["activity"], "reading server.rs", "{v}");
-    assert_eq!(subs[1]["id"], "def");
-    assert_eq!(subs[1]["activity"], "", "no transcript, nothing said");
+    let of = |v: &Value, id: &str| {
+        let l = v["subagents"].as_array().unwrap();
+        l.iter().find(|s| s["id"] == id).unwrap().clone()
+    };
+    let abc = of(&v, "abc");
+    assert_eq!(abc["type"], "Explore");
+    assert_eq!(abc["description"], "find the paging bug");
+    assert_eq!(abc["model"], "sonnet");
+    assert_eq!(abc["toolUseId"], "call080");
+    assert_eq!(abc["depth"], 1);
+    assert_eq!(abc["activity"], "reading server.rs", "{v}");
+    assert_eq!(of(&v, "def")["activity"], "", "no transcript, nothing said");
+
+    // which of them work is their session's host's word, however their
+    // transcripts look: its list, or a turn waiting on one not ended
+    let text = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#;
+    let tool = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t"}]}}"#;
+    let given = r#"{"type":"user","message":{"content":"and now this"}}"#;
+    let cases: &[(&str, &str, bool, &str, &str)] = &[
+        ("idle, sent a message since", "idle", false, given, "done"),
+        ("idle, cut off in a tool", "idle", false, tool, "done"),
+        ("listed, quiet", "idle", true, text, "working"),
+        ("the turn waits on it", "working", false, tool, "working"),
+        ("answered, the turn goes on", "working", false, text, "done"),
+    ];
+    for &(what, state, listed, line, want) in cases {
+        std::fs::write(sub.join("agent-abc.jsonl"), format!("{text}\n{line}\n")).unwrap();
+        i.host_pid = std::process::id() as i64;
+        i.state = state.into();
+        i.background = if listed {
+            vec![rush_host::Task {
+                id: "abc".into(),
+                ..Default::default()
+            }]
+        } else {
+            vec![]
+        };
+        std::fs::write(&p, serde_json::to_vec(&i).unwrap()).unwrap();
+        let v = page_json(get("/subagents"));
+        assert_eq!(of(&v, "abc")["state"], want, "{what}: {v}");
+        if want == "working" && listed {
+            assert_eq!(v["subagents"][0]["id"], "abc", "at work first: {v}");
+        }
+    }
+
+    // one its lead gave new work goes by that, not by what it began with
+    let p = rush_host::dir("d7d7d7d7").join("info.json");
+    let mut i: rush_host::Info = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    i.sub_names
+        .insert("abc".into(), "The paging tests".to_string());
+    std::fs::write(&p, serde_json::to_vec(&i).unwrap()).unwrap();
+    let v = page_json(get("/subagents"));
+    assert_eq!(of(&v, "abc")["description"], "The paging tests", "{v}");
+    assert_eq!(of(&v, "def")["description"], "map the modules", "{v}");
 
     // a subagent's own history, newest-held like any other
+    std::fs::write(sub.join("agent-abc.jsonl"), format!("{text}\nline 001\n")).unwrap();
     let v = page_json(get("/subagents/abc/events?limit=1"));
     let got = texts(&v);
     assert_eq!(got.len(), 1, "{v}");
@@ -1877,6 +1995,38 @@ fn agents_include_only_this_parents_codex_threads_and_hosted_runs() {
             .contains("Found the cause")
     );
     assert_eq!(get("/other/events").status, 404);
+}
+
+/// The app says how long passed between messages: each comes with when it
+/// was said, in what a conversation opens with. One that asks for the
+/// events as they are gets them as they are.
+#[test]
+fn messages_come_with_when_they_were_said() {
+    let _h = home();
+    let mut replay = Vec::new();
+    for (at, text) in [(1_700_000_000_000, "early"), (1_700_000_900_000, "late")] {
+        replay.extend(rush_host::lines::time_line(at));
+        replay.push(b'\n');
+        let msg = line_message(text.as_bytes());
+        replay.extend(rush_host::lines::event_line(&msg).unwrap());
+        replay.push(b'\n');
+    }
+    let _host = fake_host_with_replay("aa11aa15", "live", "", replay);
+    let s = paged_server("aa11aa16", "plain", 1);
+    for (slim, want) in [("&slim=1", true), ("", false)] {
+        let r = call(
+            &s,
+            "GET",
+            &format!("/api/sessions/aa11aa15/events?resume=1&tail=1{slim}"),
+            "",
+            &[("Authorization", &bearer(TOKEN))],
+        );
+        let got = stream(r, 4);
+        for (at, text) in [("1700000000000", "early"), ("1700000900000", "late")] {
+            let l = got.lines().find(|l| l.contains(text)).unwrap();
+            assert_eq!(l.ends_with(&format!(",\"at\":{at}}}")), want, "{l}");
+        }
+    }
 }
 
 #[test]

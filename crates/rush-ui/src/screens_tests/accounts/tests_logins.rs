@@ -375,8 +375,12 @@ fn adding_and_forgetting() {
     on_added_login(&mut m, "other", Ok(login("id-9")));
     assert_eq!(flash(&m), "signed in to work again (id-9@example.com)");
     assert!(cfg(&m).logins[0].borrowed);
-    on_added_login(&mut m, "x", Err("cancelled".into()));
-    assert_eq!(flash(&m), "didn't sign in to x: cancelled");
+    // One that failed says why, and leaves the accounts there as they are.
+    let before = cfg(&m).logins.clone();
+    let why = "signed in, but rush couldn't keep it: disk full";
+    on_added_login(&mut m, "x", Err(why.into()));
+    assert_eq!(flash(&m), format!("couldn't add x: {why}"));
+    assert_eq!(cfg(&m).logins, before);
     forget_login(&mut m, "id-9");
     assert_eq!(k.asked().last().map(String::as_str), Some("forget id-9"));
 }
@@ -961,4 +965,61 @@ fn the_login_in_use_is_read_too() {
             "{id} not read: {asked:?}"
         );
     }
+}
+
+/// The signed-out card's first account is the one that stopped working:
+/// enter signs in to it again, y tries as it is, and one below it carries
+/// the session on as that.
+#[test]
+fn the_signed_out_card_signs_in_again() {
+    use super::signedout::{Card, Signin, signed_out_rows, signin_choices, signin_key};
+    let (m, _k, _d) = hand_off_model(true);
+    let from = super::setup::start_defaults(&m, "hoa");
+    let chs = signin_choices(&m, &from);
+    let here = chs.iter().position(|c| c.here).expect("one in use");
+    let mut c = Card {
+        pick: here,
+        focus: true,
+        ..Card::default()
+    };
+    let rows = signed_out_rows(&m, "", "token expired", &from, &mut c, 0, 100);
+    let text: String = rows.iter().map(|l| l.plain() + "\n").collect();
+    assert!(text.contains("sign in again"), "{text}");
+    assert!(!text.contains("logged in again"), "it isn't: {text}");
+    let got = signin_key(&m, &from, &mut c, "enter", false);
+    assert!(
+        matches!(&got, Some(Some(Signin::SignInAgain { kind, .. })) if *kind == from.kind),
+        "{got:?}"
+    );
+    let got = signin_key(&m, &from, &mut c, "y", true);
+    assert_eq!(got, Some(Some(Signin::Continue)));
+}
+
+/// Signing in again carries on the sessions that waited on that account,
+/// and no others.
+#[test]
+fn only_the_sessions_waiting_on_the_account_carry_on() {
+    use super::logins::signed_out_on;
+    let info = |kind: &str, login: &str, error: &str| rush_host::wire::Info {
+        kind: kind.into(),
+        login: login.into(),
+        error: error.into(),
+        ..rush_host::wire::Info::default()
+    };
+    let out = format!("{}401", rush_host::server::AUTH_STOPPED);
+    for (what, i, want) in [
+        ("on it", info("claude", "u-1", &out), true),
+        ("from before kinds", info("", "u-1", &out), true),
+        ("on another login", info("claude", "u-2", &out), false),
+        ("another agent's", info("codex", "", &out), false),
+        (
+            "stopped by something else",
+            info("claude", "u-1", "too long"),
+            false,
+        ),
+        ("fine", info("claude", "u-1", ""), false),
+    ] {
+        assert_eq!(signed_out_on(&i, "claude", "u-1"), want, "{what}");
+    }
+    assert!(signed_out_on(&info("codex", "", &out), "codex", "acct-1"));
 }

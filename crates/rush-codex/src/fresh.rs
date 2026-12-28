@@ -82,7 +82,10 @@ pub(crate) fn keep_fresh_in(
         return Ok(false);
     }
     let r = refreshed(url, &cur, &refresh, &a.id).and_then(|next| {
-        v.put(&vault_key(&a.id), &next)
+        let put = || v.put(&vault_key(&a.id), &next);
+        put()
+            .or_else(|_| put())
+            .or_else(|_| put())
             .map_err(|e| err(format!("couldn't keep its new sign-in: {e}")))
     });
     let mut f = rush_events::Fields::new();
@@ -180,8 +183,13 @@ fn refreshed(url: &str, auth: &[u8], refresh: &str, id: &str) -> adapter::Result
     if status != 200 {
         return Err(err(format!("refresh returned {status}")));
     }
-    let id_token = s(&got, "id_token");
-    if id_token.is_empty() {
+    // The refresh token just used is spent: what came back is kept, an id
+    // token among it or not (Codex takes each as optional too).
+    let given = |k: &&str| !s(&got, k).is_empty();
+    if !["id_token", "access_token", "refresh_token"]
+        .iter()
+        .any(given)
+    {
         return Err(err("refresh answered without a token"));
     }
     let mut f: Value =
@@ -190,8 +198,7 @@ fn refreshed(url: &str, auth: &[u8], refresh: &str, id: &str) -> adapter::Result
         .get_mut("tokens")
         .and_then(Value::as_object_mut)
         .ok_or_else(|| err("its sign-in has no tokens"))?;
-    tokens.insert("id_token".into(), id_token.into());
-    for k in ["access_token", "refresh_token"] {
+    for k in ["id_token", "access_token", "refresh_token"] {
         let t = s(&got, k);
         if !t.is_empty() {
             tokens.insert(k.into(), t.into());

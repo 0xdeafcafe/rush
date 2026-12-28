@@ -103,7 +103,8 @@ fn service_of(dir: &Path) -> String {
 /// its logins folder elsewhere, where there's no security(1) to ask.
 pub fn vault() -> Keys {
     let dir = crate::dir();
-    let service = cfg!(target_os = "macos").then(|| service_of(&dir));
+    let service =
+        (cfg!(target_os = "macos") || keychain::pretend().is_some()).then(|| service_of(&dir));
     Keys {
         dir: dir.join("logins"),
         service,
@@ -279,7 +280,82 @@ pub mod keychain {
         io::Error::new(io::ErrorKind::NotFound, "keychain: no such item")
     }
 
+    /// What security(1) ended on, the low byte of the OSStatus: no such
+    /// item (errSecItemNotFound).
+    const NO_ITEM: i32 = 44;
+    /// The keychain is there but not to this session, or there's none: it
+    /// may not ask you (errSecInteractionNotAllowed: a locked one, and any
+    /// over SSH), no default one, no such one, the wrong password, none
+    /// available, no leave to write (errSecWrPerm: what a save over SSH got
+    /// on macOS 27.3).
+    const SHUT: [i32; 6] = [36, 37, 50, 51, 53, 195];
+
+    /// Why security failed, by its exit code: NotFound when there's no such
+    /// item, PermissionDenied when the keychain won't open here (see
+    /// [`shut`]). Nothing security printed is in it.
+    fn failed(what: &str, code: Option<i32>) -> io::Error {
+        match code {
+            Some(NO_ITEM) => not_found(),
+            Some(c) if SHUT.contains(&c) => shut(),
+            Some(c) => io::Error::other(format!("couldn't {what} the keychain (security: {c})")),
+            None => io::Error::other(format!("couldn't {what} the keychain")),
+        }
+    }
+
+    /// The keychain is there, but won't open in this session.
+    fn shut() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "macOS won't open the Keychain in this session (it's locked, or this is over SSH)",
+        )
+    }
+
+    /// Whether e is the keychain refusing to open here, not an item that
+    /// isn't there.
+    pub fn is_shut(e: &io::Error) -> bool {
+        e.kind() == io::ErrorKind::PermissionDenied
+    }
+
     type Items = std::collections::BTreeMap<(String, String), Vec<u8>>;
+
+    /// How the pretend keychain of a test behaves, on the thread that set it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Pretend {
+        /// It opens, on any system.
+        Opens,
+        /// It's there but won't open: a locked one, or any over SSH. What's
+        /// in it can be seen to be there, and neither read nor changed.
+        Refuses,
+        /// It fails some other way: security couldn't reach it at all.
+        Fails,
+    }
+
+    /// What this thread's pretend keychain says to being used, when that's
+    /// no.
+    fn fake_no(what: &str) -> io::Result<()> {
+        match pretend() {
+            Some(Pretend::Refuses) => Err(shut()),
+            Some(Pretend::Fails) => Err(failed(what, Some(154))),
+            Some(Pretend::Opens) | None => Ok(()),
+        }
+    }
+
+    thread_local! {
+        static PRETEND: std::cell::Cell<Option<Pretend>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// For tests: how this thread's pretend keychain behaves; None is as
+    /// the system has it. Nothing outside a test.
+    #[doc(hidden)]
+    pub fn set_pretend(p: Option<Pretend>) {
+        PRETEND.set(p.filter(|_| rush_core::sandbox::active()));
+    }
+
+    /// What [`set_pretend`] set.
+    #[doc(hidden)]
+    pub fn pretend() -> Option<Pretend> {
+        PRETEND.get()
+    }
 
     /// In a test (rush_core::sandbox), the keychain is this process's map
     /// of (service, account) to secret, empty at the start: a test never
@@ -299,12 +375,15 @@ pub mod keychain {
             .find(|((s, a), _)| s == service && (account.is_empty() || a == account))
     }
 
-    /// service's secret for account; an empty account is any.
+    /// service's secret for account; an empty account is any. An item
+    /// that's there but can't be read isn't NotFound: see [`is_shut`].
     pub fn read(service: &str, account: &str) -> io::Result<Vec<u8>> {
         if let Some(f) = fake() {
-            return fake_find(&f, service, account)
-                .map(|(_, v)| v.clone())
-                .ok_or_else(not_found);
+            let found = fake_find(&f, service, account).map(|(_, v)| v.clone());
+            if found.is_some() {
+                fake_no("read")?;
+            }
+            return found.ok_or_else(not_found);
         }
         let mut args = vec!["find-generic-password", "-s", service, "-w"];
         if !account.is_empty() {
@@ -314,9 +393,9 @@ pub mod keychain {
             .args(&args)
             .stderr(Stdio::null())
             .output()
-            .map_err(|_| not_found())?;
+            .map_err(|_| failed("read", None))?;
         if !out.status.success() {
-            return Err(not_found());
+            return Err(failed("read", out.status.code()));
         }
         let mut b = out.stdout;
         while b.last() == Some(&b'\n') {
@@ -366,8 +445,10 @@ pub mod keychain {
     /// it fits, so the secret doesn't show in the process list; a longer
     /// one goes as an argument, which only your own user can read.
     /// security's output echoes the secret back, so it's never passed on.
+    /// One the keychain wouldn't open for is [`is_shut`].
     pub fn write(service: &str, account: &str, secret: &[u8]) -> io::Result<()> {
         if let Some(mut f) = fake() {
+            fake_no("save to")?;
             f.insert((service.to_string(), account.to_string()), secret.to_vec());
             return Ok(());
         }
@@ -403,18 +484,19 @@ pub mod keychain {
                 ])
                 .output()
         };
-        let ok = match out {
-            Ok(o) => {
-                o.status.success()
-                    && !o.stdout.windows(15).any(|w| w == b"unknown command")
-                    && !o.stderr.windows(15).any(|w| w == b"unknown command")
-            }
-            Err(_) => false,
-        };
-        if !ok {
-            return Err(io::Error::other(format!(
-                "couldn't save a sign-in to the keychain ({service})"
-            )));
+        let o = out.map_err(|_| failed("save to", None))?;
+        if !o.status.success() {
+            return Err(match o.status.code() {
+                // Nothing is looked for here: "not found" would mislead.
+                Some(NO_ITEM) => failed("save to", None),
+                c => failed("save to", c),
+            });
+        }
+        if [&o.stdout, &o.stderr]
+            .iter()
+            .any(|b| b.windows(15).any(|w| w == b"unknown command"))
+        {
+            return Err(failed("save to", None));
         }
         Ok(())
     }
@@ -425,6 +507,7 @@ pub mod keychain {
             let k = fake_find(&f, service, account)
                 .map(|(k, _)| k.clone())
                 .ok_or_else(not_found)?;
+            fake_no("change")?;
             f.remove(&k);
             return Ok(());
         }
@@ -432,13 +515,17 @@ pub mod keychain {
         if !account.is_empty() {
             args.extend(["-a", account]);
         }
-        let ok = Command::new(SECURITY)
+        let st = Command::new(SECURITY)
             .args(&args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|s| s.success());
-        if ok { Ok(()) } else { Err(not_found()) }
+            .map_err(|_| failed("change", None))?;
+        if st.success() {
+            Ok(())
+        } else {
+            Err(failed("change", st.code()))
+        }
     }
 
     fn to_hex(b: &[u8]) -> String {
@@ -499,6 +586,25 @@ pub mod keychain {
             assert_eq!(from_hex(b"7b0A7d").unwrap(), b"{\n}");
             assert!(from_hex(b"7g").is_none());
             assert_eq!(go_quote("a\"b"), "\"a\\\"b\"");
+        }
+
+        // security's exit code says whether an item isn't there or the
+        // keychain won't open: only the first is "not found".
+        #[test]
+        fn a_shut_keychain_is_not_a_missing_item() {
+            for (code, kind) in [
+                (Some(44), io::ErrorKind::NotFound),
+                (Some(36), io::ErrorKind::PermissionDenied),
+                (Some(37), io::ErrorKind::PermissionDenied),
+                (Some(50), io::ErrorKind::PermissionDenied),
+                (Some(51), io::ErrorKind::PermissionDenied),
+                (Some(53), io::ErrorKind::PermissionDenied),
+                (Some(195), io::ErrorKind::PermissionDenied),
+                (Some(1), io::ErrorKind::Other),
+                (None, io::ErrorKind::Other),
+            ] {
+                assert_eq!(failed("read", code).kind(), kind, "{code:?}");
+            }
         }
     }
 }

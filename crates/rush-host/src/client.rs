@@ -760,8 +760,8 @@ impl Lister {
     /// set) because they were between turns, and how many can't be moved:
     /// a host from before moves (Info.upgrades), one on another machine,
     /// or one whose move failed. A host is moved in place, its agent
-    /// running on (upgrade.rs); one in a turn is asked too, and moves once
-    /// it ends. None is restarted: a restart would stop its agent. A
+    /// running on (upgrade.rs); one in a turn is asked too, and moves as
+    /// soon as it can. None is restarted: a restart would stop its agent. A
     /// session whose folder is gone is counted gone, never asked. It's
     /// (stale, moved, failed, gone). It reads every session's info and
     /// asks hosts, so never on the UI thread (stale.go:59-101, Rust-only
@@ -863,7 +863,7 @@ fn sweep_over(
             log_event(&i.id, "upgrade-ask-failed", json!({"err": e.to_string()}));
             continue;
         }
-        // Between turns it moves now; in one, once it's over.
+        // Between turns it surely moves now; in one it may have to wait.
         if i.quiet() {
             moved += 1;
             stale -= 1;

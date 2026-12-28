@@ -10,15 +10,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Map, Value, json};
 
-use crate::gate::{AcquireError, Ask, Cancel, Gate, HELD_ENV, Run, Wait, bin_dir};
+use crate::gate::{AcquireError, Ask, Cancel, Gate, HELD_ENV, Run, Wait, bin_dir, turn_why};
 use crate::godur;
 use crate::heavy::{heavy, worker_env_here};
-use crate::history::project_of;
+use crate::history::{folder_of, project_of};
 use crate::hook;
 use crate::host::{Fields, Host};
 use crate::node::{base, node_name};
 use crate::plugin::{self, Plugin};
-use crate::rules::size;
+use crate::rules::{Rule, size};
 use crate::share::{PRESSURE_CRITICAL, PRESSURE_NORMAL, PRESSURE_WARN};
 use crate::watch::Watch;
 
@@ -26,7 +26,8 @@ use crate::watch::Watch;
 pub const GATE_USAGE: &str = r#"rush gate — share the machine between intensive programs your agents run (the gate plugin)
 
   rush gate run [--name N] [--dir D] -- cmd args…
-                    run cmd once there's memory for it, and watch it
+                    run cmd once there's memory for it (a heavy one on a
+                    loaded machine takes turns), and watch it
   rush gate shim <name> args…
                     what the gate's shims run: <name> off PATH, gated
   rush gate hold --ready F --pid P [--dir D] -- script args…
@@ -177,6 +178,28 @@ pub fn gate_run_args(args: &[String]) -> Result<(String, String, Vec<String>), S
     Err("no command".into())
 }
 
+/// name and its args as the words its time is kept under (heavy::line).
+fn line_of(name: &str, args: &[String]) -> Vec<String> {
+    crate::heavy::line(name, args)
+        .split(' ')
+        .map(String::from)
+        .collect()
+}
+
+/// The rule argv is gated by as name; None when it just runs: inside a
+/// gated program, with the gate off, with no rule, or not heavy.
+fn gated_rule(ctx: &Ctx, name: &str, argv: &[String]) -> Option<Rule> {
+    if ctx.held || ctx.gate.held_for(std::process::id() as i32) {
+        return None;
+    }
+    let rule = ctx.plugin.rules()?.get(name).copied()?;
+    // A shim's run is judged by its words; the hook judged a wrapped one.
+    if base(&argv[0]) == name && !heavy(name, &argv[1..]) {
+        return None;
+    }
+    Some(rule)
+}
+
 /// Runs argv once the gate lets it, and is its exit code. Without a rule
 /// for it, with the gate off, or inside a gated program, it just runs.
 fn gate_run(ctx: &Ctx, path_env: &str, name: &str, argv: &[String]) -> i32 {
@@ -193,16 +216,7 @@ fn gate_run(ctx: &Ctx, path_env: &str, name: &str, argv: &[String]) -> i32 {
     } else {
         name.to_string()
     };
-    let mut rule = None;
-    let held = ctx.held;
-    if !held && !ctx.gate.held_for(std::process::id() as i32) {
-        rule = ctx.plugin.rules().and_then(|r| r.get(&name).copied());
-    }
-    // A shim's run is judged by its words; the hook judged a wrapped one.
-    if rule.is_some() && base(&argv[0]) == name && !heavy(&name, &argv[1..]) {
-        rule = None;
-    }
-    let Some(rule) = rule else {
+    let Some(rule) = gated_rule(ctx, &name, argv) else {
         rush_events::flush();
         let e = std::process::Command::new(&path)
             .arg0(&argv[0])
@@ -231,6 +245,10 @@ fn gate_run(ctx: &Ctx, path_env: &str, name: &str, argv: &[String]) -> i32 {
             command: crate::heavy::command(&name, words),
             project: std::env::current_dir()
                 .map(|d| project_of(&d))
+                .unwrap_or_default(),
+            line: line_of(&name, words),
+            folder: std::env::current_dir()
+                .map(|d| folder_of(&d))
                 .unwrap_or_default(),
         },
         true,
@@ -439,6 +457,9 @@ impl Owner {
             if w.held {
                 f.insert("held".into(), Value::Bool(true)); // Rust-only
             }
+            if let Some(t) = &w.turn {
+                f.insert("behind".into(), Value::String(t.behind.clone())); // Rust-only
+            }
             self.log("gate-waiting", f);
             if tell {
                 tell_wait(&mut io::stderr(), &name, &w);
@@ -513,6 +534,16 @@ impl Owner {
 
 /// Says on w why name waits.
 fn tell_wait(w: &mut dyn Write, name: &str, wait: &Wait) {
+    if let Some(t) = &wait.turn {
+        // Rust-only: heavy runs take turns on a loaded machine.
+        let _ = writeln!(
+            w,
+            "rush gate: {name} waiting its turn for the CPU: {}; it starts within {} at the latest…",
+            turn_why(t),
+            godur::string(t.within)
+        );
+        return;
+    }
     if wait.held {
         // Rust-only: it could start ahead of the first, but may not.
         let _ = writeln!(
@@ -607,6 +638,12 @@ pub fn gate_hold(ctx: &Ctx, args: &[String]) -> i32 {
             String::new()
         } else {
             project_of(Path::new(&dir))
+        },
+        line: line_of(&name, &args[2..]),
+        folder: if dir.is_empty() {
+            String::new()
+        } else {
+            folder_of(Path::new(&dir))
         },
     };
     let run = match own.acquire(ctx, &cancel, ask, true) {
@@ -1695,6 +1732,18 @@ mod tests {
         );
     }
 
+    // Rust-only: inside a held run nothing is gated, so nothing waits,
+    // however loaded the machine is.
+    #[test]
+    fn a_run_inside_a_held_one_is_not_gated() {
+        let home = tempfile::tempdir().unwrap();
+        let mut c = ctx(home.path(), Some("cargo"), Arc::new(Fake2::default()));
+        let argv = ["cargo", "build"].map(String::from);
+        assert!(gated_rule(&c, "cargo", &argv).is_some());
+        c.held = true;
+        assert!(gated_rule(&c, "cargo", &argv).is_none());
+    }
+
     // The node preload's holder answers free for a script the gate
     // doesn't queue, and for arguments it can't read.
     #[test]
@@ -1765,6 +1814,7 @@ mod tests {
                 need: 0,
                 room: 0,
                 held: false,
+                turn: None,
             },
         );
         tell_wait(
@@ -1776,6 +1826,7 @@ mod tests {
                 need: 2 * GIB,
                 room: GIB,
                 held: false,
+                turn: None,
             },
         );
         // Rust-only: one that would start ahead of the first but may not.
@@ -1788,6 +1839,21 @@ mod tests {
                 need: GIB,
                 room: 2 * GIB,
                 held: true,
+                turn: None,
+            },
+        );
+        // Rust-only: one waiting for the CPU.
+        tell_wait(
+            &mut w,
+            "cargo",
+            &Wait {
+                turn: Some(crate::gate::Turn {
+                    load: 23,
+                    cores: 10,
+                    behind: "cargo build, tsc".into(),
+                    within: Duration::from_secs(80),
+                }),
+                ..Wait::default()
             },
         );
         assert_eq!(
@@ -1795,7 +1861,8 @@ mod tests {
             "rush gate: tsc waiting its turn: 2 ahead, the agents running least first (3 running)…\n\
              rush gate: go waiting for memory: it needs 2.0 GiB, there's 1.0 GiB past what's kept free (1 running)…\n\
              rush gate: eslint waiting its turn: 1 ahead; it would fit (it needs 1.0 GiB, there's 2.0 GiB past what's kept free), \
-             but the run first in line has waited over 2m0s, so nothing more starts ahead of it (1 running)…\n"
+             but the run first in line has waited over 2m0s, so nothing more starts ahead of it (1 running)…\n\
+             rush gate: cargo waiting its turn for the CPU: load 23 on 10 cores, behind cargo build, tsc; it starts within 1m20s at the latest…\n"
         );
     }
 }

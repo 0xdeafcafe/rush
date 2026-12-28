@@ -216,7 +216,7 @@ pub const FLEET_COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "reload",
-        "run the installed rush in this one's place, where you were; sessions carry on and move onto it between turns; all reloads the other rush views first",
+        "run the installed rush in this one's place, where you were; sessions carry on and move onto it as they work; all reloads the other rush views first",
         "[all]",
     ),
     (

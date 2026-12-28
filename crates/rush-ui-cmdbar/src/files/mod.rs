@@ -3,6 +3,9 @@
 
 mod preview;
 mod scan;
+mod tab;
+
+pub use tab::{Group, lines, open_at, regroup};
 
 use std::sync::Arc;
 
@@ -38,6 +41,11 @@ pub(super) fn command(m: &mut Model, arg: &str) -> Out {
 
 /// None gathers every local agent in the list.
 pub fn open(m: &mut Model, key: Option<&str>) -> Out {
+    open_on(m, key, None)
+}
+
+/// open, on the file at want when it's among them.
+fn open_on(m: &mut Model, key: Option<&str>, want: Option<std::path::PathBuf>) -> Out {
     let title = if let Some(key) = key {
         let Some(a) = m.agents.iter().find(|a| a.key == key) else {
             m.flash_err("agent no longer listed");
@@ -54,6 +62,7 @@ pub fn open(m: &mut Model, key: Option<&str>) -> Out {
     let mut s = Files {
         key: key.map(str::to_owned),
         title,
+        want,
         ..Default::default()
     };
     s.refresh(m);
@@ -68,6 +77,8 @@ struct Files {
     key: Option<String>,
     title: String,
     reading: Option<Arc<()>>,
+    /// The file to pick once they're read.
+    want: Option<std::path::PathBuf>,
     found: Found,
     shown: Vec<usize>,
     tab: usize,
@@ -172,7 +183,10 @@ impl Files {
             return Out::Idle;
         }
         self.reading = None;
-        let selected = self.current().map(|f| f.path.clone());
+        let selected = self
+            .want
+            .take()
+            .or_else(|| self.current().map(|f| f.path.clone()));
         self.found = found;
         self.filter();
         if let Some(path) = selected

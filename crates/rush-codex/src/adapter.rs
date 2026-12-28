@@ -442,14 +442,17 @@ impl Accounts for Codex {
     fn switch(&self, p: &Profile, a: &Account) -> adapter::Result<()> {
         accounts::switch(p, a)
     }
-    fn sign_in(&self, _: &Profile) -> adapter::Result<(Command, SignInDone)> {
-        accounts::sign_in()
+    fn sign_in(&self, p: &Profile) -> adapter::Result<(Command, SignInDone)> {
+        accounts::sign_in(p)
     }
     fn forget(&self, a: &Account) -> adapter::Result<()> {
         accounts::forget(a)
     }
     fn keep_fresh(&self, profiles: &[Profile], a: &Account) -> adapter::Result<bool> {
         crate::fresh::keep_fresh(profiles, a)
+    }
+    fn heal(&self, p: &Profile) -> adapter::Result<bool> {
+        accounts::heal(p)
     }
 }
 

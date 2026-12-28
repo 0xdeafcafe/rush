@@ -44,6 +44,10 @@ pub struct Card {
 pub enum Signin {
     /// Carry on as the login in use (continueSignedIn).
     Continue,
+    /// Sign in again to the account it's on, of agent kind; what it
+    /// stopped carries on by itself after. Rust-only: Go's card had you
+    /// go to Accounts for it, then come back.
+    SignInAgain { kind: String, name: String },
     /// Switch agent kind to account, then carry on.
     SwitchThenContinue { kind: String, account: String },
     /// Hand the conversation to o, with "continue".
@@ -216,7 +220,7 @@ pub fn signed_out_rows(
             notes.push(u);
         }
         if ch.here {
-            notes.push(sp("in use, logged in again", GREEN));
+            notes.push(sp("sign in again", ORANGE));
         } else if ch.o.kind != from.kind {
             notes.push(sp("takes the conversation over", DIM));
         }
@@ -247,10 +251,18 @@ pub fn signed_out_rows(
     let keys = if chs.len() > 1 {
         let mut l = k("↑↓", "pick");
         l.spans.push(plain("   "));
-        join(&mut l, k("enter", "carry on as it"));
+        let here = chs.get(c.pick).is_some_and(|ch| ch.here);
+        let does = if here {
+            "sign in again"
+        } else {
+            "carry on as it"
+        };
+        join(&mut l, k("enter", does));
+        l.spans.push(plain("   "));
+        join(&mut l, k("y", "try again"));
         l
     } else {
-        k("y", "continue")
+        k("y", "try again")
     };
     let mut l = line([edge, plain("   ")]);
     join(&mut l, card_hint(c, keys));
@@ -258,9 +270,10 @@ pub fn signed_out_rows(
     out
 }
 
-/// The signed-out card's keys: ↑↓ through its accounts, and enter (or y)
-/// carries on as the one picked. None when the key isn't the card's: off
-/// its ends ↑↓ go on as any card's (signinKey).
+/// The signed-out card's keys: ↑↓ through its accounts, and enter carries
+/// on as the one picked, signing in to it again when it's the one that
+/// stopped working; y tries again as it is. None when the key isn't the
+/// card's: off its ends ↑↓ go on as any card's (signinKey).
 pub fn signin_key(
     m: &Model,
     from: &StartOver,
@@ -279,9 +292,19 @@ pub fn signin_key(
             Some(None)
         }
         _ if s == "alt+y" || direct && s == "y" || c.focus && s == "enter" => {
-            let Some(ch) = chs.get(c.pick).filter(|ch| !ch.here) else {
+            let Some(ch) = chs.get(c.pick) else {
                 return Some(Some(Signin::Continue));
             };
+            if ch.here {
+                return Some(Some(if s == "enter" {
+                    Signin::SignInAgain {
+                        kind: ch.r.kind.clone(),
+                        name: ch.r.name(m),
+                    }
+                } else {
+                    Signin::Continue
+                }));
+            }
             if ch.o.kind == from.kind {
                 // Its own harness's: the login switches, then it carries on.
                 return Some(Some(Signin::SwitchThenContinue {

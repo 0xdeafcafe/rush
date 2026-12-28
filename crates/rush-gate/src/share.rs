@@ -1,15 +1,17 @@
 //! The gate shares the machine as an OS would, not as a queue: a run's CPU
-//! is never held back, only lowered as it ages; memory is the one thing a
-//! run waits for, and waiters go fairly by agent. The decisions are here,
-//! as pure functions; gate.rs and watch.rs do what they say.
-//! Ported from internal/gate/share.go:1-162; backfill and estimate are
-//! Rust-only.
+//! is lowered as it ages, and runs wait for memory, fairly by agent. Only
+//! heavy builds on a loaded machine also take turns for the CPU. The
+//! decisions are here, as pure functions; gate.rs and watch.rs do what
+//! they say.
+//! Ported from internal/gate/share.go:1-162; backfill, estimate and turns
+//! are Rust-only.
 
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use crate::godur;
-use crate::rules::{Rule, size};
+use crate::heavy::names_one;
+use crate::rules::{GIB, Rule, size};
 
 /// One gated run, waiting or running, as its files have it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,6 +28,15 @@ pub struct Ticket {
     pub memory: u64,
     pub running: bool,
     pub state: State,
+    /// What a heavy run runs, as heavy::command has it; "" for one that
+    /// takes no turns: not said (Go rush's), or inside another run
+    /// (Rust-only).
+    pub command: String,
+    /// Whether it was judged quick as it asked (share::quick), so it takes
+    /// no turns (Rust-only).
+    pub quick: bool,
+    /// When a running one was let in (Rust-only); None of a waiter.
+    pub started: Option<SystemTime>,
 }
 
 /// What a running ticket's holder last said of its run.
@@ -180,6 +191,65 @@ pub fn estimate(rule: u64, peaks: &[u64]) -> u64 {
     }
 }
 
+/// The cores each place for a heavy run stands for (Rust-only).
+pub const CORES_PER_TURN: usize = 4;
+
+/// A heavy run expected to need no more than this is small: it never
+/// waits for a turn, and takes no place (Rust-only). Lint tools' rules
+/// expect this much, and history says which commands hold little.
+pub const SMALL_RUN: u64 = GIB;
+
+/// A command whose usual run is shorter than this is quick: it never waits
+/// for a turn (Rust-only).
+pub const QUICK: Duration = Duration::from_secs(45);
+
+/// The longest a run waits for a turn, from when it took its ticket
+/// (Rust-only). Agents' shell tools give up after 2 minutes, so a longer
+/// wait would end as a cancelled command and a retry that starts over.
+pub const TURN_CAP: Duration = Duration::from_secs(90);
+
+/// Whether a run of name with args is quick (Rust-only): by the median of
+/// times, how long that very command line's recent runs in its folder took
+/// in milliseconds; with none, when it names one package or test file.
+pub fn quick<S: AsRef<str>>(times: &[u64], name: &str, args: &[S]) -> bool {
+    let mut times = times.to_vec();
+    times.sort_unstable();
+    match times.get(times.len() / 2) {
+        Some(&usual) => Duration::from_millis(usual) < QUICK,
+        None => names_one(name, args),
+    }
+}
+
+/// How many heavy runs go at once on a loaded machine of cores.
+pub fn places(cores: usize) -> usize {
+    (cores / CORES_PER_TURN).max(1)
+}
+
+/// Whether t's run is one that takes turns for the CPU.
+pub fn takes_turns(t: &Ticket) -> bool {
+    !t.command.is_empty() && !t.quick && t.memory > SMALL_RUN
+}
+
+/// The runs going that hold a place: the heavy ones not small, and not
+/// paused, as a stopped run uses no CPU.
+pub fn going(ts: &[Ticket]) -> impl Iterator<Item = &Ticket> {
+    ts.iter()
+        .filter(|t| t.running && takes_turns(t) && !t.paused())
+}
+
+/// Whether the CPU lets me, a waiter in ts, start on a machine of cores
+/// at this load average (Rust-only). Memory is judged apart. It does
+/// unless me takes turns, the load is above the cores, [`places`] heavy
+/// runs already go, and it has waited less than [`TURN_CAP`] (a ticket
+/// with no time counts as waited that long).
+pub fn turn_free(me: &Ticket, ts: &[Ticket], load: f64, cores: usize, now: SystemTime) -> bool {
+    if !takes_turns(me) || load <= cores as f64 || going(ts).count() < places(cores) {
+        return true;
+    }
+    me.since
+        .is_none_or(|s| now.duration_since(s).unwrap_or_default() >= TURN_CAP)
+}
+
 /// The nice a run gets once it has run for d: short checks keep the CPU,
 /// and a long run makes way for them, though it keeps the CPU no one else
 /// wants.
@@ -288,7 +358,6 @@ pub fn judge(r: &Rule, l: &Look) -> (Act, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::GIB;
 
     fn ticket(file: &str, session: &str, running: bool) -> Ticket {
         Ticket {
@@ -313,6 +382,116 @@ mod tests {
         ];
         let got: Vec<String> = order(&ts).into_iter().map(|t| t.file).collect();
         assert_eq!(got, ["ticket-6", "ticket-7", "ticket-5", "ticket-3"]);
+    }
+
+    // Rust-only: who waits for a turn.
+    #[test]
+    fn turns() {
+        let now = SystemTime::now();
+        let run = |file: &str, session: &str, running: bool, memory: u64| Ticket {
+            command: "cargo build".into(),
+            memory,
+            since: Some(now),
+            ..ticket(file, session, running)
+        };
+        let two = [run("1", "a", true, 2 * GIB), run("2", "b", true, 2 * GIB)];
+        let me = run("3", "c", false, 2 * GIB);
+        let small = run("3", "c", false, GIB);
+        // What a run inside another says: no command.
+        let nested = Ticket {
+            command: String::new(),
+            ..me.clone()
+        };
+        let waited = |d: Duration| Ticket {
+            since: now.checked_sub(d),
+            ..me.clone()
+        };
+        let quick_one = Ticket {
+            quick: true,
+            ..me.clone()
+        };
+        let mut paused = two.clone();
+        paused[1].state.paused_at = Some(now);
+        let mut little = two.clone();
+        little[1].memory = GIB;
+        type Case<'a> = (&'a str, &'a Ticket, &'a [Ticket], f64, usize, bool);
+        let cases: &[Case] = &[
+            ("idle machine", &me, &two, 1.0, 10, true),
+            ("load at the cores", &me, &two, 10.0, 10, true),
+            ("loaded machine", &me, &two, 10.5, 10, false),
+            ("loaded, a place free", &me, &two[..1], 40.0, 10, true),
+            ("loaded, more cores", &me, &two, 40.0, 16, true),
+            ("few cores, one place", &me, &two[..1], 9.0, 2, false),
+            ("nothing going", &me, &[], 90.0, 1, true),
+            ("small run", &small, &two, 40.0, 10, true),
+            ("quick run", &quick_one, &two, 40.0, 10, true),
+            ("nested run", &nested, &two, 40.0, 10, true),
+            ("a paused run holds no place", &me, &paused, 40.0, 10, true),
+            ("a small one holds no place", &me, &little, 40.0, 10, true),
+            (
+                "cap not reached",
+                &waited(TURN_CAP - Duration::from_secs(1)),
+                &two,
+                40.0,
+                10,
+                false,
+            ),
+            (
+                "cap reached at 90 s",
+                &waited(Duration::from_secs(90)),
+                &two,
+                40.0,
+                10,
+                true,
+            ),
+        ];
+        for (name, me, ts, load, cores, want) in cases {
+            assert_eq!(turn_free(me, ts, *load, *cores, now), *want, "{name}");
+        }
+        // Two agents: the one with nothing going is first for the place
+        // that frees, though it asked later.
+        let ts = [
+            run("1", "busy", true, 2 * GIB),
+            run("2", "busy", false, 2 * GIB),
+            run("3", "calm", false, 2 * GIB),
+        ];
+        assert!(turn_free(&ts[1], &ts, 40.0, 10, now));
+        assert_eq!(order(&ts)[0].session, "calm");
+    }
+
+    // Rust-only: which runs are quick.
+    #[test]
+    fn quick_runs() {
+        let cases: &[(&str, &[u64], &str, bool)] = &[
+            ("quick by history", &[9_000], "cargo test --workspace", true),
+            ("slow by history", &[90_000], "cargo test -p x", false),
+            (
+                "the usual, not one failure",
+                &[200_000, 2_000, 180_000],
+                "cargo build",
+                false,
+            ),
+            ("one package", &[], "cargo test -p rush-gate", true),
+            (
+                "one package, long flag",
+                &[],
+                "cargo check --package=x",
+                true,
+            ),
+            ("one test target", &[], "cargo test --test api", true),
+            ("two packages", &[], "cargo test -p a -p b", false),
+            ("whole workspace", &[], "cargo test --workspace", false),
+            ("no package named", &[], "cargo build", false),
+            ("one go package", &[], "go test ./internal/gate", true),
+            ("every go package", &[], "go test ./...", false),
+            ("one test file", &[], "vitest run src/a.test.ts", true),
+            ("every test", &[], "vitest run", false),
+            ("tsc's -p is a config", &[], "tsc -p tsconfig.json", false),
+        ];
+        for (name, times, cmd, want) in cases {
+            let w: Vec<&str> = cmd.split_whitespace().collect();
+            assert_eq!(quick(times, w[0], &w[1..]), *want, "{name}");
+        }
     }
 
     // share_test.go TestAdmit

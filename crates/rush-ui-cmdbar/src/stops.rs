@@ -534,8 +534,8 @@ pub fn restart(m: &mut Model, a: Agent, text: String) -> Out {
 }
 
 /// #rehost, and u when closing: rush restarts under a rush agent and every
-/// agent it spawned, theirs too, onto the newest rush installed, each once
-/// it's between turns; their programs run on, the same process and
+/// agent it spawned, theirs too, onto the newest rush installed, each as soon
+/// as it can, mid-turn too; their programs run on, the same process and
 /// conversation (Hosts::rehost). Rust-only.
 pub fn rehost(m: &mut Model, a: Agent) -> Out {
     if !a.rush {
@@ -586,9 +586,9 @@ pub fn rehost_said(name: &str, root: &str, r: &crate::host::Rehost) -> Result<St
     if r.now == r.asked.len() {
         s.push_str(" now");
     } else if r.asked.len() == 1 {
-        s.push_str(" · once it's between turns");
+        s.push_str(" · once it can");
     } else {
-        s.push_str(" · each once it's between turns");
+        s.push_str(" · each once it can");
     }
     s.push_str(if r.asked.len() == 1 && root_asked {
         " · its agent runs on"

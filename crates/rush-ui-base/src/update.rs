@@ -146,7 +146,7 @@ pub fn run(m: &mut Model) -> Out {
 }
 
 /// Asks for every session's host to move onto the rush installed now, in
-/// place and each between turns: rush reload's note, which the rush that
+/// place and each as soon as it can: rush reload's note, which the rush that
 /// leads acts on once it runs that rush. Off the UI: it writes a file.
 pub fn want_moves() {
     let _ = rush_host::reload::want_reload(rush_host::wire::BinStamp::exe());

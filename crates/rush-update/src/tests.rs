@@ -956,3 +956,99 @@ fn target_is_this_machines_release() {
         );
     }
 }
+
+/// What the file name in dir says, "" when there is none.
+fn inside(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap_or_default()
+}
+
+// Installed with nobody asking: a newer release is put in place once it
+// starts, and nothing is done when none is newer.
+#[test]
+fn a_release_installs_by_itself() {
+    if target().is_none() {
+        return;
+    }
+    let tgz = tar_gz(&[("rush", b"new rush")]);
+    let name = tarball("0.3.0", target().unwrap_or("none"));
+    let sum = format!("{}  {name}\n", hex(&Sha256::digest(&tgz)));
+    let url = serving_release(tgz, sum);
+    let (bin, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let exe = bin.path().join("rush");
+    std::fs::write(&exe, "old rush").unwrap();
+    let run = |cur: &str| {
+        let ok = |p: &Path| {
+            assert_eq!(p, exe);
+            Ok(())
+        };
+        by_itself_at(&url, cur, &exe, state.path(), &Quiet, now(), &ok)
+    };
+    for cur in ["0.3.0", "0.4.0-beta.1"] {
+        assert!(run(cur).is_none(), "{cur}: not an update");
+    }
+    assert_eq!(inside(bin.path(), "rush"), "old rush");
+    assert_eq!(run("0.2.0").unwrap().unwrap().version, "0.3.0");
+    assert_eq!(inside(bin.path(), "rush"), "new rush");
+}
+
+// A release that doesn't start here is taken out, the rush before put back
+// as it was (its date too, so nothing takes it for another), and that
+// release isn't tried again; the one after it is.
+#[test]
+fn a_release_that_does_not_start_is_undone() {
+    if target().is_none() {
+        return;
+    }
+    let tgz = tar_gz(&[("rush", b"broken rush")]);
+    let name = tarball("0.3.0", target().unwrap_or("none"));
+    let sum = format!("{}  {name}\n", hex(&Sha256::digest(&tgz)));
+    let url = serving_release(tgz, sum);
+    let (bin, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let exe = bin.path().join("rush");
+    std::fs::write(&exe, "old rush").unwrap();
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+    let f = std::fs::File::options().write(true).open(&exe).unwrap();
+    f.set_modified(old).unwrap();
+    drop(f);
+    let bad = |p: &Path| match std::fs::read_to_string(p).unwrap().as_str() {
+        "broken rush" => Err("killed".to_string()),
+        _ => Ok(()),
+    };
+    let run = || by_itself_at(&url, "0.2.0", &exe, state.path(), &Quiet, now(), &bad);
+    let e = run().unwrap().unwrap_err().0;
+    assert_eq!(
+        e,
+        "rush v0.3.0 doesn't start here (killed): the one before is back"
+    );
+    assert_eq!(inside(bin.path(), "rush"), "old rush");
+    let at = std::fs::metadata(&exe).unwrap().modified().unwrap();
+    assert_eq!(at, old);
+    assert!(run().is_none(), "tried again");
+    std::fs::write(state.path().join(UNDONE), "0.2.9").unwrap();
+    assert!(run().is_some(), "a release after the bad one is tried");
+}
+
+// Under Homebrew the new rush is looked at where brew's opt link has it,
+// and an upgrade that leaves none there puts the old one back but may be
+// tried again.
+#[test]
+fn a_brew_upgrade_that_breaks_off_is_put_back() {
+    let (url, _) = serving(Box::new(|p, base| {
+        (p == LATEST).then(|| release_json(base, "v0.3.0", &[]))
+    }));
+    let (prefix, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let exe = prefix.path().join("Cellar/rush/0.2.0/bin/rush");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, "old").unwrap();
+    fake_brew(prefix.path(), 1, None);
+    let looked = std::cell::RefCell::new(Vec::new());
+    let gone = |p: &Path| {
+        looked.borrow_mut().push(p.to_path_buf());
+        Err("no such file".to_string())
+    };
+    let r = by_itself_at(&url, "0.2.0", &exe, state.path(), &Quiet, now(), &gone);
+    assert!(r.unwrap().unwrap_err().0.contains("the one before is back"));
+    assert_eq!(*looked.borrow(), [prefix.path().join("opt/rush/bin/rush")]);
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+    assert!(!state.path().join(UNDONE).exists(), "it may work next time");
+}

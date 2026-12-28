@@ -2,52 +2,78 @@ import SwiftUI
 
 /// The paired machines, iCloud sync and alerts.
 struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var app
     @State private var pairing = false
     @State private var sync = AccountStore.syncsWithICloud
     @State private var alerts = Alerts.enabled
+    @AppStorage(QuickReplies.key) private var replies = QuickReplies.usual
+
+    /// How each paired machine tells this phone.
+    private var how: String {
+        let slow = app.accounts.filter { !Alerts.pushing.contains($0.id.uuidString) }.map(\.name)
+        if !alerts { return "When an agent needs you, finishes or fails." }
+        if slow.isEmpty { return "At once, sealed so that only this phone can read them." }
+        return "\(slow.formatted(.list(type: .and))): checked now and then, when iOS allows it. To hear at once, set up a push key there with rush remote apns."
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    ForEach(app.machines) { m in
-                        if m.peer.isEmpty {
-                            NavigationLink(value: m.id) { MachineRow(machine: m) }
-                        } else {
-                            MachineRow(machine: m)
+                Group {
+                    Section {
+                        ForEach(app.machines) { m in
+                            if m.peer.isEmpty {
+                                NavigationLink(value: m.id) { MachineRow(machine: m) }
+                            } else {
+                                MachineRow(machine: m)
+                            }
                         }
+                        Button("Pair another machine", systemImage: "qrcode.viewfinder") { pairing = true }
+                    } header: {
+                        Text("Machines")
+                    } footer: {
+                        Text("Sessions run on your machines, not on this phone. Keep Tailscale connected to reach them.")
                     }
-                    Button("Pair another machine", systemImage: "qrcode.viewfinder") { pairing = true }
-                } header: {
-                    Text("Machines")
-                } footer: {
-                    Text("Sessions run on your machines, not on this phone. Keep Tailscale connected to reach them.")
-                }
 
-                Section {
-                    Toggle("Tell me when an agent needs me", isOn: $alerts)
-                        .onChange(of: alerts) { _, v in Task { alerts = await Alerts.setEnabled(v) } }
-                } footer: {
-                    Text("Checked now and then while Rush is in the background, whenever iOS allows it.")
-                }
+                    Section {
+                        Toggle("Notifications", isOn: $alerts)
+                            .onChange(of: alerts) { _, v in Task { alerts = await Alerts.setEnabled(v) } }
+                    } footer: {
+                        Text(how)
+                    }
 
-                Section {
-                    Toggle("Sync with iCloud Keychain", isOn: $sync)
-                        .onChange(of: sync) { _, v in
-                            AccountStore.syncsWithICloud = v
-                            AccountStore.resave(app.accounts)
-                        }
-                } footer: {
-                    Text("Your other devices get these machines without pairing. They share this phone's pairing, so unpairing it signs them all out.")
-                }
+                    Section {
+                        TextField("One on each line", text: $replies, axis: .vertical).lineLimit(2...8)
+                    } header: {
+                        Text("Quick Replies")
+                    } footer: {
+                        Text("Buttons over the message box when an agent ends with a question. One on each line.")
+                    }
 
-                Section {
-                    LabeledContent("Version", value: version)
-                    Link("Rush on GitHub", destination: URL(string: "https://github.com/0xdeafcafe/rush")!)
+                    Section {
+                        Toggle("Sync with iCloud Keychain", isOn: $sync)
+                            .onChange(of: sync) { _, v in
+                                AccountStore.syncsWithICloud = v
+                                AccountStore.resave(app.accounts)
+                            }
+                    } footer: {
+                        Text("Your other devices get these machines without pairing. They share this phone's pairing, so unpairing it signs them all out.")
+                    }
+
+                    Section {
+                        LabeledContent("Version", value: version)
+                        Link("Rush on GitHub", destination: URL(string: "https://github.com/0xdeafcafe/rush")!)
+                    }
                 }
+                .listRowBackground(Color.row)
             }
+            .screenBackground()
             .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
+            }
             .navigationDestination(for: String.self) { MachineView(id: $0) }
             .sheet(isPresented: $pairing) { NavigationStack { PairView() } }
         }
@@ -75,8 +101,8 @@ private struct MachineRow: View {
     private var mark: (Color, String) {
         switch machine.link {
         case .live:
-            let n = machine.sessions.count { $0.state.atWork }
-            return (.green, "\(n) working · \(machine.sessions.count.formatted()) sessions")
+            let n = Board.tally(machine.sessions)
+            return (.green, "\(n.working) working · \(n.sessions.formatted()) sessions")
         case .connecting: return (.gray, "Connecting…")
         case .lost: return (.red, machine.heard.map { "Out of reach · seen " + $0.formatted(.relative(presentation: .named)) } ?? "Out of reach")
         case .signedOut: return (.red, "Not paired any more")
@@ -100,29 +126,33 @@ private struct MachineView: View {
 
     var body: some View {
         Form {
-            if let machine, let account {
-                Section {
-                    LabeledContent("Address", value: account.base.host() ?? account.base.absoluteString)
-                    if case .lost(let e, _) = machine.link {
-                        Notice(text: e.localizedDescription, symbol: "wifi.exclamationmark", action: "Retry") { app.retry(machine) }
-                    }
-                }
-                Section("Paired devices") {
-                    if let failure { Notice(text: failure, action: "Retry") { Task { await load() } } }
-                    ForEach(devices ?? []) { d in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(d.id == account.deviceID ? "\(d.name) (this one)" : d.name)
-                            Text(seen(d)).font(.subheadline).foregroundStyle(.secondary)
+            Group {
+                if let machine, let account {
+                    Section {
+                        LabeledContent("Address", value: account.base.host() ?? account.base.absoluteString)
+                        if case .lost(let e, _) = machine.link {
+                            Notice(text: e.localizedDescription, symbol: "wifi.exclamationmark", action: "Retry") { app.retry(machine) }
                         }
-                        .swipeActions { Button("Unpair", role: .destructive) { unpair = d } }
                     }
-                    if devices == nil && failure == nil { ProgressView().frame(maxWidth: .infinity) }
-                }
-                Section {
-                    Button("Unpair and Forget \(machine.name)", role: .destructive) { forgetting = true }.disabled(busy)
+                    Section("Paired devices") {
+                        if let failure { Notice(text: failure, action: "Retry") { Task { await load() } } }
+                        ForEach(devices ?? []) { d in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(d.id == account.deviceID ? "\(d.name) (this one)" : d.name)
+                                Text(seen(d)).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            .swipeActions { Button("Unpair", role: .destructive) { unpair = d } }
+                        }
+                        if devices == nil && failure == nil { ProgressView().frame(maxWidth: .infinity) }
+                    }
+                    Section {
+                        Button("Unpair and Forget \(machine.name)", role: .destructive) { forgetting = true }.disabled(busy)
+                    }
                 }
             }
+            .listRowBackground(Color.row)
         }
+        .screenBackground()
         .navigationTitle(machine?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }

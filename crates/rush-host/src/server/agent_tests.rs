@@ -1042,6 +1042,7 @@ fn a_limit_said_before_isnt_a_sign_in() {
         with_conn(&h, conn.clone());
         let mut st = h.lock();
         st.info.state = "working".into();
+        st.healed = true; // putting it right has been tried
         if before {
             st.limited = Some(event::Limited {
                 window: "seven_day".into(),
@@ -1194,4 +1195,60 @@ fn an_answered_interrupt_keeps_the_agent() {
         "an agent that answered was closed"
     );
     assert!(h.lock().conn.is_some());
+}
+
+// Rust-only: a session whose sign-in ran out has it put right and carries
+// on by itself, its agent started again; once. Failing again before
+// anything was answered, or with nothing to put right, it stops for you.
+#[test]
+fn a_signed_out_session_heals_itself_once() {
+    let _home = Home::new();
+    for (name, heals, tries) in [("heals", true, 1), ("cant", false, 1)] {
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let seen = asked.clone();
+        let hooks = super::super::Hooks {
+            heal: Arc::new(move |_, kind, dir| {
+                seen.lock().unwrap().push(format!("{kind} {dir}"));
+                let _ = tx.send(());
+                heals
+            }),
+            ..super::super::Hooks::quiet()
+        };
+        let (h, _rx) = super::super::build(crate::fake::registry(), hooks, cfg(name));
+        let conn = Arc::new(Kept::default());
+        with_conn(&h, conn.clone());
+        let fail = event::TurnEnd {
+            reason: "done".into(),
+            err: "Failed to authenticate. API Error: 401 OAuth access token has expired.".into(),
+            ..Default::default()
+        };
+        {
+            let mut st = h.lock();
+            st.info.home = "/x/home".into();
+            assert!(h.stalled(&mut st, &fail));
+            assert!(st.info.error.is_empty(), "{name}: {}", st.info.error);
+            assert!(st.info.retry.is_some(), "{name}: it says it's trying");
+        }
+        rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        // What the try does next is under the lock: its end shows as the
+        // retry gone.
+        let mut st = h.lock();
+        while st.info.retry.is_some() {
+            drop(st);
+            std::thread::yield_now();
+            st = h.lock();
+        }
+        assert_eq!(st.conn.is_none(), heals, "{name}: its agent starts again");
+        let stopped = st.info.error.starts_with(crate::server::AUTH_STOPPED);
+        assert_eq!(stopped, !heals, "{name}: {}", st.info.error);
+        // The next failure is yours.
+        drop(st);
+        with_conn(&h, conn);
+        let mut st = h.lock();
+        assert!(h.stalled(&mut st, &fail));
+        assert!(st.info.error.starts_with(crate::server::AUTH_STOPPED));
+        assert_eq!(asked.lock().unwrap().len(), tries, "{name}");
+        assert_eq!(asked.lock().unwrap()[0], "claude /x/home");
+    }
 }

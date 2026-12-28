@@ -258,6 +258,7 @@ pub fn host_info(i: &Info) -> HostInfo {
         successor: i.successor.clone(),
         queue_stuck: ms(i.queue_stuck),
         meta: i.meta.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        sub_names: i.sub_names.clone(),
         background: i
             .background
             .iter()

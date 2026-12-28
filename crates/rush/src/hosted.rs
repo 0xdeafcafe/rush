@@ -1369,6 +1369,8 @@ fn info(i: &rush_host::Info) -> Info {
         inbox: i.inbox,
         model: i.model.clone(),
         agent_pid: i.claude_pid,
+        background: Arc::new(i.background.iter().map(|t| t.id.clone()).collect()),
+        sub_names: Arc::new(i.sub_names.clone()),
         proto: i.proto,
         error: i.error.clone(),
         sleeping: i.sleeping,

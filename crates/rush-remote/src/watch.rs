@@ -6,7 +6,7 @@
 //! rule that a turn leaving work running in the background isn't finished
 //! :46; Watch :57) and stream.go (sessionsStream :17).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::time::Duration;
 
@@ -55,6 +55,32 @@ pub struct Seen {
     first: bool,
 }
 
+/// The sessions with a run below them, however deep, that's at work.
+fn busy(l: &[Session]) -> HashSet<&str> {
+    let above: HashMap<&str, &str> = l
+        .iter()
+        .filter_map(|s| {
+            let by = s.info.meta.get("spawnedBy").filter(|b| !b.is_empty())?;
+            Some((s.info.id.as_str(), by.as_str()))
+        })
+        .collect();
+    let mut out = HashSet::new();
+    for s in l {
+        if !s.alive || !matches!(s.info.state.as_str(), "working" | "starting") {
+            continue;
+        }
+        let mut at = s.info.id.as_str();
+        // Each once: ones that say they started each other end here too.
+        while let Some(up) = above.get(at) {
+            if !out.insert(*up) {
+                break;
+            }
+            at = up;
+        }
+    }
+    out
+}
+
 impl Seen {
     pub fn new() -> Seen {
         Seen {
@@ -68,6 +94,7 @@ impl Seen {
     pub fn look(&mut self, lists: &[(String, Vec<Session>)]) -> Vec<Notice> {
         let mut out = Vec::new();
         for (m, l) in lists {
+            let busy = busy(l);
             for s in l {
                 // A run's end is told to the session that started it. All
                 // it can want of you is an answer.
@@ -76,7 +103,11 @@ impl Seen {
                 let a = match run {
                     Some(_) if s.alive && !s.info.needs.is_empty() => "needs you",
                     Some(_) => "",
-                    None => attention(&s.info),
+                    // Its own turn is over, not what it put others to.
+                    None => match attention(&s.info) {
+                        "finished" if busy.contains(s.info.id.as_str()) => "",
+                        a => a,
+                    },
                 };
                 let key = format!("{m}/{}", s.info.id);
                 let mut mark = a.to_string();
@@ -101,6 +132,9 @@ impl Seen {
                     body: format!("{m} · {a}"),
                     url: format!("/#/s/{}/{}", path_escape(m), s.info.id),
                     tag: key,
+                    machine: m.clone(),
+                    session: s.info.id.clone(),
+                    about: a.into(),
                 });
             }
         }

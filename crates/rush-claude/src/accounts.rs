@@ -132,6 +132,11 @@ impl Accounts for Claude {
     fn forget(&self, a: &adapter::Account) -> adapter::Result<()> {
         home::forget_login(&a.id).map_err(boxed)
     }
+
+    /// Refreshes p's sign-in when it needs it (oauth::heal).
+    fn heal(&self, p: &Profile) -> adapter::Result<bool> {
+        oauth::heal(&account(p)).map(|()| true).map_err(boxed)
+    }
 }
 
 impl QuotaSource for Claude {
@@ -141,9 +146,9 @@ impl QuotaSource for Claude {
     fn quota(&self, _p: &Profile, acct: &adapter::Account) -> adapter::Result<Quota> {
         let key = acct.key.strip_prefix(KEY_PREFIX).unwrap_or(&acct.key);
         let id = key.strip_prefix("login:").unwrap_or(key);
-        let cred = rush_state::vault()
-            .get(id)
-            .map_err(|_| Box::new(OauthError::NotSignedIn) as adapter::Error)?;
+        let cred = the_vault()
+            .cred(id)
+            .map_err(|e| Box::new(e) as adapter::Error)?;
         let u = oauth::fetch_usage_as(&cred, id).map_err(|e| Box::new(e) as adapter::Error)?;
         let mut q = u.quota(&acct.key);
         q.source = rusage::Source::Fetched;
@@ -330,6 +335,9 @@ impl Claude {
     pub fn refresh_login(&self, path: &str, cfg: &Config, lg: &Login, offline: bool) -> Reading {
         let path = Path::new(path);
         let root = active(cfg);
+        if !offline && oauth::renews() {
+            self.freshen(&root, lg);
+        }
         if signed_in_as(&root) == lg.id {
             return usage::refresh_usage(path, &root, offline).reading();
         }
@@ -340,13 +348,30 @@ impl Claude {
         let id = lg.id.clone();
         usage::refresh_usage_for(path, &lg.usage_key(), offline, move || {
             oauth::renew_kept_on_expiry(&id, || {
-                let cred = rush_state::vault()
-                    .get(&id)
-                    .map_err(|_| OauthError::NotSignedIn)?;
+                let cred = the_vault().cred(&id)?;
                 oauth::fetch_usage_as(&cred, &id)
             })
         })
         .reading()
+    }
+
+    /// Refreshes a login's sign-in before it runs out, wherever it's kept,
+    /// in use or not (oauth::ahead).
+    fn freshen(&self, root: &Account, lg: &Login) {
+        let h = home_of(&lg.id);
+        let a = if signed_in_as(root) == lg.id {
+            root
+        } else if has_home(&h) {
+            &h
+        } else {
+            if let Ok(c) = the_vault().get(&lg.id) {
+                oauth::ahead(&lg.usage_key(), &c, || oauth::renew_kept(&lg.id));
+            }
+            return;
+        };
+        if let Ok(c) = login::read_creds(a) {
+            oauth::ahead(&lg.usage_key(), &c, || oauth::renew(a));
+        }
     }
 
     /// Refreshes a login's freshest sign-in, where refresh_login reads it:

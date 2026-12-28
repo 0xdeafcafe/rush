@@ -111,6 +111,13 @@ struct RushClient: Sendable {
         return data.isEmpty ? .null : (try? JSON.parse(data)) ?? .null
     }
 
+    /// Something that isn't JSON: a picture, a file.
+    func data(_ path: String) async throws -> Data {
+        var r = try request(path)
+        r.timeoutInterval = 60
+        return try await raw(r)
+    }
+
     private func raw(_ r: URLRequest) async throws -> Data {
         let (data, resp): (Data, URLResponse)
         do {

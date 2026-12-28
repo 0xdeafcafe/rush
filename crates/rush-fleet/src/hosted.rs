@@ -6,7 +6,7 @@
 //! path helpers of host/host.go:359 (Root), host/tmp.go (TempRoot,
 //! TempDir, IsTempDir, IsTemp) and host/decisions.go:458 (NeedsDecisions).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -133,6 +133,9 @@ pub struct HostInfo {
     /// The config's, as it started with: spawnedBy and the like.
     pub meta: HashMap<String, String>,
     pub background: Vec<HostTask>,
+    /// The work each subagent has now, by its id, once its lead has sent
+    /// it more (info.json's subNames, Rust-only).
+    pub sub_names: BTreeMap<String, String>,
     pub away: Option<Away>,
     pub workspace: Option<Workspace>,
     /// The headings of the decisions its last turn ended with, as a

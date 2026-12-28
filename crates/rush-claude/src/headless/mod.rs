@@ -915,6 +915,13 @@ impl Session {
         self.unpause_writes();
     }
 
+    /// Whether something said to it hasn't been written: said since it was
+    /// held by pause.
+    pub fn unsent(&self) -> bool {
+        let q = lock(&self.sh.w);
+        q.inflight || !q.buf.is_empty()
+    }
+
     fn unpause_writes(&self) {
         lock(&self.sh.w).paused = false;
         self.sh.wsig.notify_all();

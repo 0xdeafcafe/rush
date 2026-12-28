@@ -70,7 +70,11 @@ pub fn key(m: &mut Model, key: &str, i: &HostInfo, c: &mut Conn, s: &str, direct
                 c.card_again = c.card_shown.clone();
             }
             c.card_focus = false;
-            c.signin_sent = i.error.clone();
+            // Signing in again can be left half way: the card stays until
+            // the session carries on.
+            if !matches!(sig, Signin::SignInAgain { .. }) {
+                c.signin_sent = i.error.clone();
+            }
             carry_on(m, key, sig)
         }
     }
@@ -82,6 +86,9 @@ pub fn key(m: &mut Model, key: &str, i: &HostInfo, c: &mut Conn, s: &str, direct
 fn carry_on(m: &mut Model, key: &str, sig: Signin) -> Out {
     match sig {
         Signin::Continue => continue_signed_in(m, key),
+        Signin::SignInAgain { kind, name } => {
+            rush_ui_accounts::logins::sign_in_again(m, &kind, &name)
+        }
         Signin::SwitchThenContinue { kind, account } => {
             let o = StartOver {
                 kind,

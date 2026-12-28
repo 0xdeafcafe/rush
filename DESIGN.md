@@ -82,7 +82,7 @@ speed or memory claim has a number behind it.
 | `rush-copilot` | Copilot: the CLI run over ACP (rush-acp's `Agent`), its profile, gh's accounts, premium requests, the coding agent's sessions on GitHub and their logs | `internal/adapters/copilot` |
 | `rush-providers` | the APIs you add yourself (`apis`: `look` asks an address its styles and models, `sync` makes it a provider in the registry; Rust-only); DeepSeek's dsh (run over ACP by rush-acp's `Agent`; its balance), and one provider's models in another's harness (DeepSeek and GLM in Claude Code; Anthropic, OpenAI, DeepSeek and GLM in Pi); a pair's transcript parts are its harness's, said in the pair's own profile, so a finished pair session's history is located and read back like the harness's own (Rust-only: Go said History No, "not for a provider in another's harness yet", and a done pair session's conversation left the list with its last turn). GLM's pairs are on its Coding Plan's endpoints: their key is the plan's, and they read its limits (rush's own) Apple's on-device model in Pi (`apple`, new in the port): rush starts `fm serve` on 127.0.0.1:1976 and runs Pi on it for chat only, tools off (fm returns tool calls as text), with a short system prompt and no contextWindow in models.json (Pi keeps 4,096 tokens spare, the model's whole window). | `internal/adapters/deepseek`, `cross` |
 | `rush-sys`, `rush-state`, `rush-events`, `rush-gh`, `rush-net`, `rush-keymap`, `rush-update`, `rush-harnessup` | wave A: the machine (processes, file watching), state, the events log, GitHub, the network, keys, updates, agent program updates | `internal/proc`, `fswait`, `state`, … |
-| `rush-update` | whether a newer rush is out (GitHub's latest release, asked once an hour and kept in `rust-update.json`; asked again at once when you press r on Settings › Updates) and installing it (brew, or the release's tar.gz); new in the port, what's new (notes.rs): the notes of the releases after one version up to another, by semver's order (a nightly before its release; the rolling `nightly` release's version read from its title), kept in `rust-notes.json` for an hour (five minutes for a version GitHub didn't have), GitHub's boilerplate left out (Full Changelog, New Contributors, the install lines, sha256s, the nightly's warning) and a merge's `merge: ` dropped, for the Updates page's sheet and the terminal (`rush update` prints at most 20 lines of what it skipped over, each release with its page; `rush changelog [version]` the running or named release's). The notes are what release.yml writes: main's first-parent subjects since the nightly before (else the last `v*` tag), for a release since the last `v*` tag, then GitHub's generated notes | `internal/update` |
+| `rush-update` | whether a newer rush is out (GitHub's latest release, asked once an hour and kept in `rust-update.json`; asked again at once when you press r on Settings › Updates) and installing it (brew, or the release's tar.gz), by itself from rush serve where `installUpdates` is set, a release that doesn't start undone (docs/remote.md); new in the port, what's new (notes.rs): the notes of the releases after one version up to another, by semver's order (a nightly before its release; the rolling `nightly` release's version read from its title), kept in `rust-notes.json` for an hour (five minutes for a version GitHub didn't have), GitHub's boilerplate left out (Full Changelog, New Contributors, the install lines, sha256s, the nightly's warning) and a merge's `merge: ` dropped, for the Updates page's sheet and the terminal (`rush update` prints at most 20 lines of what it skipped over, each release with its page; `rush changelog [version]` the running or named release's). The notes are what release.yml writes: main's first-parent subjects since the nightly before (else the last `v*` tag), for a release since the last `v*` tag, then GitHub's generated notes | `internal/update` |
 | `rush-watch`  | `rush watch pr`: waiting on a PR's checks for an agent (exit 0/1/2/3 as Go); a failed check's lines that say why (`log_errors`, keywords as Go; with config.json's `linetagPicks` on, `log_causes` in causes.rs, new in the port: [linetag](https://github.com/0xdeafcafe/linetag)'s hand-weighted net, usually 3–5 lines instead of about 11, falling back to the keywords where it recognises nothing); `rush watch run` (run.rs, new in the port): the same for a GitHub Actions run with no PR (a branch's or commit's newest run per workflow, or a run id), through the Actions REST API; a branch's runs cancelled with the branch at another commit end as cancelled, saying where the branch is and whether that commit has the one watched (GitHub's compare), so the agent decides whether to wait on it; the gh answers every watcher shares (ETag, flock, `watch/gh`) and the rate limit every watcher sees (`watch/gh/ratelimit.json`: each answer's X-RateLimit-Remaining and Reset, so all slow down together as it runs low (Rust-only: `interval` asks half as often under 2500 left and a quarter as often under 1000, before Go's floors of 2 min under 500 and 5 min under 100; and a run still going has its jobs asked for at most every 45 s, `JOBS_FRESH`, as they were half of what a run watch spent), and once it's spent or GitHub says slow down, the time nobody asks before: Retry-After, else the reset, else `gh api rate_limit`'s, else a backoff of 1, 2, 4, 8 then 10 min (`strikes` in the same file), at most 1 h; limit.rs, new in the port: a spent limit is recognised however GitHub says it, REST's 403 or 429 with X-RateLimit-Remaining 0, Retry-After, a secondary limit, or GraphQL's "API rate limit already exceeded" that gh prints with no HTTP status, and a watch, `pr` or `run`, or the resolving of its branch or PR before it starts (`Patience`), waits it out instead of ending 3: one line, `GitHub's rate limit is spent; waiting until 14:32 (resets in 6m)`, then it carries on; the wait isn't taken out of `--timeout`, but a reset after it ends 2 (timed out) saying so; every waiter reads the same file, so none asks while it's spent, and its live record says `limited`; the clock and gh's answers are injected in the tests, nothing sleeps; exit 3 stays for closed, cancelled, not found and sign-in); a watch's live record (`watch/live/<task>.json`, kept by a pr or run watch run as a background task; Rust adds `what`, a run watch's runs, and `expectEnd`: when what it waits on should be done, from the median of its workflows' last 10 successful runs (eta.rs), asked once for the runs it waits on and shared for an hour); the hook that turns polling (`gh pr checks --watch`, `gh run watch`, sleep loops) into them | `internal/watch`, `cmd/rush/watch.go` |
 | `rush-prdrive`| `rush pr`: what's left before merge in order, trusted reviewers, reply/resolve guards, the detached follower that wakes a session only with news | `internal/prdrive`, `cmd/rush/pr.go`, `prfollow.go` |
 | `rush-remind` | reminders agents set: a file each under rush's folder, a detached waiter (`rush remind run`) that sleeps until due and sends it through the session's host, waking it; `when` read as a wait, a time of day or a date | `internal/remind`, `cmd/rush/remind.go` |
@@ -100,6 +100,15 @@ profile for account-specific models. Codex offers the configured model even
 without a cache, while leaving typed ids open. Kimi lists its configured
 default first. GLM and DeepSeek expose the same provider ids in Pi as in
 Claude Code. Only the GLM pair in Claude Code advertises its 1M window.
+
+Where a session stands is worked out once for every screen: a session is at
+work while any run below it is, however deep (`spawn.rs`, `rows.rs`
+`roll_up`), and a run's question shows on the session that started it. One
+that finished is news until you've had it open and left it (`note_read`, after
+1.5 s), or opened it on the phone; both write the same overlay in
+`state.json`, changed under a lock (`Store::change_overlay`) as rush and
+`rush serve` are two processes. What you send an agent mid-turn is searched
+like any message (`rush-pieces 2`).
 
 An app opts into SSE checkpoints. Each completed message, sent prompt
 and turn end extends an ordered digest. A reconnect with a matching
@@ -468,6 +477,17 @@ Claude, fleet, the other adapters) builds on these.
   that is only half there gets a default rather than a stub:
   `RunFollower::subagent_runs` is `Option`, None while an adapter only
   counts its subagents.
+- **What runs is the agent's own word (Rust-only).** A session rush hosts
+  has Claude Code's list of what runs in the background
+  (`Info.background`), which goes over what the transcripts say of a run
+  (`RunsNow`, `SubagentRuns::set_now`, in the list and the open session
+  alike; serve's list for the phone goes by it too). The transcripts alone got it wrong both ways: a run whose end was
+  never written, or that was sent a message it never took up, read as
+  running for as long as its session's process lived, and one ended once
+  and woken since could read as ended (on 2026-12-27 a session's 14 running
+  agents had all been said to end). A run in the list runs, however quiet;
+  one that isn't doesn't, unless the turn under way waits on it or it wrote
+  in the last 90 s.
 - **Who reads an agent.** Only its adapter. The binary registers each
   adapter with `rush_core::adapter::global()` as it starts
   (`rush_claude::Claude::new()`); everything after asks the registry.
@@ -591,12 +611,6 @@ Claude, fleet, the other adapters) builds on these.
   still picks the account, auto-switch doesn't count it out (it moves
   to an account with plan room when there is one), and its meter says
   "credits" in yellow rather than "out".
-  A claude process whose environment the kernel won't give (another
-  user's, or one exited and not yet reaped) runs on no folder, where Go
-  counted it as in use on every folder: that kept an idle login's
-  expired sign-in from being refreshed, so its usage went unread and it
-  stopped being a switch target (`oauth::runs_on`,
-  `rush_sys::proc::readable_env`).
   efficiency.rs reads transcripts into a
   `Figures` trait, which the efficiency module's File will be. Its
   features are Go's (claude.go:62): Compact and btw through the host's
@@ -675,8 +689,34 @@ Claude, fleet, the other adapters) builds on these.
   sign-in is in the keyring or unreadable, because a refresh of rush's
   copy would revoke the one in use. A refused refresh token isn't sent
   again, and a failed try waits an hour. Each try is logged as
-  `signin-renewed`, with why "kept unused for a week". Claude's logins
-  needed no such pass: each reading refreshes an expired one.
+  `signin-renewed`, with why "kept unused for a week". Signing in again
+  to the account Codex's home is signed in as writes that home too, and a
+  switch never puts an older copy over a newer one in the vault
+  (`accounts::took`, `newer`, by `last_refresh`).
+- **Claude's logins are refreshed before they run out (Rust-only).** Each
+  read of the limits refreshes a saved login with under 30 minutes left,
+  in use or not (`oauth::ahead`), at most one try in ten minutes. A
+  refresh token works once, so two that use it at a time sign the account
+  out: rush takes the lock Claude Code takes, the folder
+  `.oauth_refresh.lock` in that login's home, waits for it, and reads the
+  sign-in again before it asks. (Before, rush refused while any Claude
+  Code ran on the account, which left a busy one to run out.) A login's
+  home links to ~/.claude, but never its locks, sign-in files or the
+  daemon's sign-in state (`home::private`): a link to a lock that had
+  since gone could be neither taken nor removed, so nothing on that
+  account could refresh again. Each start removes such links that an
+  older rush made. New tokens go to the home and the vault, each retried.
+- **A session signed out puts itself right (Rust-only).** When a turn
+  ends for want of a sign-in, the host asks the agent's
+  `Accounts::heal(profile)`: Claude's refreshes it, or takes the vault's
+  copy when that one works; Codex's takes the newer of the home's and the
+  vault's. If it worked the agent restarts and carries on by itself,
+  once until a turn is answered (`State::healed`), logged as
+  `signin-heal`. If not, the signed-out card shows: enter signs in to
+  that account again, `y` tries as it is, and signing in carries on every
+  session that waited on it (`logins::continue_signed_out`). rush tells
+  hosts to log in again only for a real limit: it used to tell each
+  signed-out one every minute.
 - **Shared types.** `SubagentStats` is `rush_core::agent`'s (the adapter
   module re-exports it). Processes are read by `rush_sys::proc` (a table
   with `snapshot`, filled only for the trees asked; `Sampler` for one
@@ -940,14 +980,23 @@ on every frame. Go retains about 22 MiB for the same.
    its watcher with its loader the same way, and reads rush's config and
    state only when they change.
 
-On macOS the UI and terminal reader threads run in the user-interactive
-class (rush-draw `qos`), as an app's main thread does: a CLI's threads
-otherwise share the default class with every compiler an agent starts,
-and with ten builds going a frame waited 250 ms to 3 s for CPU
-(stalls.log, load 160 on 10 cores). A program takes on the class of the
-thread that starts it, so what rush starts to keep running (hosts, the
-plugin broker, reminders, ollama, prdrive, pushlater, the sshd
-shell) goes back to the default in its pre_exec (`rush_sys::qos::plain`).
+On macOS the UI and terminal reader threads run at an app's main
+thread's priority, 47 (rush-draw `qos`): a CLI's threads otherwise share
+31 with every compiler an agent starts, and with ten builds going a
+frame waited 250 ms to 3 s for CPU (load 160 on 10 cores). It's set as a
+priority, not a class: macOS takes the user-interactive class from a
+program that isn't an app and leaves it at 31, which is what rush did
+until December 2026. Against 40 busy programs on 10 cores, 8 ms of work
+every 16 ms: p95 111 ms with the class, 9 ms with the priority. In rush
+itself (a letter typed in the Agents box to the letter on screen, 214×60,
+40 short-lived compiler-like processes going, 10 cores, 3 × 100 keys
+each): p95 55–84 ms and worst 136 ms with the class, p95 2.8 ms and
+worst 3.8 ms with the priority; 1.5 ms on a quiet machine. A
+program started from a raised thread starts at the default, but a thread
+made by one is raised too, so a thread-start hook puts each new thread
+back in the default class; housekeeping then lowers itself further
+(`rush_sys::qos::background`). What rush starts to keep running still
+calls `rush_sys::qos::plain` in its pre_exec.
 
 4. **netwatch** (rush-net): whether the API can be reached. It checks
    once at start, when the network changes, and when a job fails on what
@@ -1233,8 +1282,12 @@ isn't listed.
 
 A host moves onto a newly installed rush in place, its agent running on
 (`rush-host/src/upgrade.rs`, `server/upgrade.rs`). Asked by the `upgrade`
-op, it waits until it's between turns (idle, nothing queued, asked,
-retried or running in the background, no start or stop under way), then:
+op, it moves at once, in the middle of a turn or not, unless a move would
+lose something: a question or approval waiting on you, a retry or a usage
+limit waiting, an answer of the host's being written, a start, stop or
+handover under way (`may_move`). A turn, a queue, subagents and background
+commands don't hold it up: they once did, so a session with work
+always running in the background never moved at all. Then:
 
 1. asks the installed rush `rush host can-upgrade <id>`: a rush from
    before this answers with its usage, one whose adapter can't take its
@@ -1243,16 +1296,20 @@ retried or running in the background, no start or stop under way), then:
    what's queued for the agent, stops writing, and stops its reader
    between two reads (Claude's reader, and Codex's on its app-server, poll
    stdout and a wake pipe), so nothing the agent says is lost: what was
-   read of a line so far is handed on as `unread`. It refuses while the
-   agent waits on an answer. Codex's also refuses mid-turn, while a
+   read of a line so far is handed on as `unread`. It says it's busy while
+   the agent waits on an answer, or while one of rush's own tools works for
+   it (a call that came in as it was held counts: `serving`, `served`), as
+   the reply would have no one left to write it. Codex's also refuses mid-turn, while a
    subagent or command of its runs, or while a request of rush's waits on
    the app-server's answer (it waits up to 5s for those): nothing is in
    flight, so the next build's request ids, going on from the last one
    used, never meet an answer meant for the old.
 3. writes `sessions/<id>/upgrade.json` (0600): its info, the replay ring,
-   the session's commands and context lines, its listener's fd, and the
+   the session's commands and context lines, its listener's fd, what it
+   remembers of the turn under way (`Mid`: when it began, the calls open,
+   the commands waited on, tasks, answers owed), and the
    agent's `Upgrade` (pid, fds by name, unread, the adapter's own state:
-   for Claude its session id, sign-in, account and control request count;
+   for Claude its session id, the kinds of the calls without a result, sign-in, account and control request count;
    for Codex its thread, the last turn to end, model, account and version,
    what the next turn applies (model, effort, mode), its sandbox's
    writable roots, the threads it spawned and the calls that spawned them,
@@ -1280,8 +1337,9 @@ removed, the adapter is told to `keep` (its reader and writer carry on)
 and `Info.upgrade` says `failed: why`. Nothing is ever stopped to move.
 An agent busy a moment as it's passed (`adapter::Busy`: Claude Code
 awaiting the reply to one of rush's control requests, or asking as it's
-paused) isn't a failure: the move stays due and is tried again every
-`UPGRADE_AGAIN` (2 s), up to `UPGRADE_TRIES` (30), each an `upgrade-busy`
+paused; Codex mid-turn) isn't a failure: the move stays due and is tried
+again every `UPGRADE_AGAIN` (2 s), after `UPGRADE_TRIES` (30) of those
+every 30 s, and as its turn ends, the first 30 each an `upgrade-busy`
 event (Rust-only: a busy orchestrator's rehost once failed on the first
 such moment and left it on its old rush).
 
@@ -1301,7 +1359,8 @@ Who asks: the leading rush's look at the hosts (Settings › Updates,
 install (a move stops nothing); enter on Settings › Updates › Sessions and
 `#upgrade` (asked: a failed move is tried again); and `rush reload`. The
 sweep (`client::sweep_over`) asks every movable host on an older build,
-mid-turn ones too, which move once their turn ends; hosts that can't
+mid-turn ones too (one whose own build is from before mid-turn moves still
+waits for its turn to end, that once); hosts that can't
 move are counted and said, never restarted. A row whose host's
 `exe` is older than the installed rush shows a faint `old` (`old build`
 in full) beside its badge.
@@ -1312,7 +1371,7 @@ question (restart rush, keep the agent running), `#rehost`, and
 every session it spawned, theirs too (`Meta spawnedBy`, walked a
 generation at a time, each once; sessions started beside it with
 `startedFrom` are left out, as they have rows of their own), sending each
-movable one the `upgrade` op. Each moves once it's between turns, as
+movable one the `upgrade` op. Each moves as
 above, onto the installed rush even when it's the build it already runs:
 rush restarts under the agent, which keeps its pid, pipes and
 conversation. One that can't move (another machine's, stopped, asleep,
@@ -2389,6 +2448,14 @@ An overwritten image is read afresh on refresh. Enter opens the original
 in its app, space opens Quick Look, f reveals it and c copies its path.
 Closing the sheet leaves no watcher running.
 
+A session's Files tab (`files/tab.rs`) lists the same files in groups: by
+type (pictures, documents, code and so on), by folder or by when; a key
+turns through them, and enter opens the sheet at that file. The Session
+files that were at the foot of Overview are there now; a session without
+the tab (another machine's, or one rush doesn't host) keeps them in
+Overview. On the phone it's a gallery, from serve's
+`GET /api/sessions/{id}/files`.
+
 ## One answer for a memory (Rust-only)
 
 The host keeps how you answered a Write or Edit into the session's own
@@ -3230,6 +3297,18 @@ draws two parts. What's left per frame is a working run's: its turn is
 walked again each tick, its finished parts copied, not drawn. `cargo
 bench -p rush-convo --bench subrun` has the four; `rush events -k
 ui-stall` the live UI's.
+
+What the worker reads ahead is kept whole (2026-12-27). It read every
+command for the files it wrote and every step for the agent it ran, but
+the first was kept for its own thread and the second without which steps
+it had looked at, so the first step to land after a conversation opened
+had the drawing thread read them all again: 45 ms of a frame at 457
+turns and 4,870 steps. Commands read are every thread's
+(`shell_run_kept`), and the steps looked at come with the answer
+(`SpawnSteps::seen`): 4.4 ms, the edits summed again. A load of the
+list copies no agent (`look`) and asks the disk where /tmp is once, not
+for each row. `RUSH_BENCH_TRANSCRIPT=<file> cargo bench -p
+rush-ui-session-core --bench real` has the two on a transcript.
 
 A long run isn't read whole once its end shows (2026-11-09): a run is
 one turn, laid out whole, and one subagent's transcript here is 1 GB. Its
@@ -5643,7 +5722,45 @@ under `<home>/logins` elsewhere. Every provider goes through it
   ends the other copy, which is what this keeps from happening.
 - In a test (`rush_core::sandbox` active) `vault::keychain` is a map in
   the process, so tests exercise the keychain path without the real
-  keychain.
+  keychain. `keychain::set_pretend` has it refuse to open, as over SSH.
+
+### A Mac whose Keychain won't open (Rust-only)
+
+Over SSH, or on a Mac nobody has unlocked, macOS refuses programs the
+login keychain (security(1) ends on 36, or 195 for a save). Claude Code then keeps a sign-in
+in `<config dir>/.credentials.json`; rush looked only in the keychain, so
+an account signed in to there was "not signed in" and never added.
+
+- Measured on Claude Code 2.1.357: it writes to the keychain and removes
+  the file, or writes the file when the keychain refuses; it reads the
+  keychain's item over the file whenever it can read it. `login.rs`
+  `read_creds`/`write_creds` keep to that order, except that a sign-in
+  that's only in the file stays in it: rush serve can often open the
+  keychain where an SSH session can't, and its refresh would take the
+  sign-in out of the session's reach.
+- The vault keeps a Claude sign-in the keychain refuses in
+  `<home>/logins/<id>.json` (0600, folder 0700), and goes on keeping it
+  there, so every session reads the same one. With a copy in each, the
+  one whose token runs out later counts; `keep` never replaces a newer
+  one with an older. Where the keychain opens nothing is written to a
+  file. Another failure than a refusal does this only for a sign-in
+  Claude Code has in a file itself, as it writes its file on any.
+- Claude Code run where the keychain opens still moves its folder's file
+  into it when it refreshes. SSH sessions get the sign-in back from the
+  vault at the next switch or renewal.
+- "Won't open" is said as such (`keychain::is_shut`,
+  `OauthError::KeychainShut`), not as "rush has no sign-in": signing in
+  again there is what puts it right. A sign-in Claude Code made but rush
+  couldn't keep leaves its `signin-<hex>` folder, which the error names.
+- API keys, machines' tokens and Codex's accounts go through `Keys` itself
+  and aren't kept in files this way.
+
+## Several rushes, one config.json (Rust-only)
+
+A save writes the settings this rush changed (`Store::changes`), not its
+whole copy, and another's change stays "from outside" until it's taken in,
+whoever here reads the file first. Before, one rush saving its settings
+could drop the account another had just added.
 
 ## Tests never reach the real home
 
@@ -5902,8 +6019,13 @@ Go rush is gone from the tree; its last version is the `go-final` tag
   logged to rush's events log as kind `ui-stall`, with `phase`
   (key/mouse/msg/tick/draw), `what` (the key's name, a letter typed being
   `char`; the message's kind; `frame`), `piece` (the function whose
-  `Model::later` apply or `Model::after` timer took longest that turn),
-  `open` (the session open) and `ms`. Ten lines in a burst, then one
+  `Model::later` apply or `Model::after` timer took longest that turn, or
+  the part of the frame that did: header, list, conversation, dock, runs,
+  changes…; one inside another is counted out of it) and `pieceMs`,
+  `open` (the session open), `ms`, and `cpu`: how many of those ms the
+  thread worked, the rest being a wait for a core or the disk (it was a
+  wait in most of them until the screen had a priority of its own, see
+  "Threads"). Ten lines in a burst, then one
   each 6 s; the stalls not logged are counted in the next line's
   `dropped`. The live UI's numbers: `rush events -k ui-stall --since 1h`.
   The Network sheet counts them and names the longest.
@@ -6009,10 +6131,46 @@ left to strip. Where the memory goes, and what the host module does about it:
   a keychain login, `CLAUDE_CODE_DISABLE_CFC_PROMPT` saves no tokens under
   `-p`, and `idleCompaction` applies only to interactive sessions.
 
+## The gate: heavy builds take turns (Rust-only)
+
+Agents used to warn each other on the feed ("starting a full typecheck,
+the machine will crawl"). Now rush shows what keeps the machine busy and
+paces it, and the feed prompt (`COMMUNITY_PROMPT`) tells agents not to
+announce builds.
+
+The rule is `share::turn_free`. A waiter may start, as far as CPU goes,
+unless all of: it takes turns (a heavy run with a command on its ticket,
+expected to need more than `SMALL_RUN`, 1 GiB, and not quick); the 1-minute load average
+is above the core count; `places(cores)` = `max(cores / 4, 1)` such runs
+already go, paused ones not counted; and it has waited less than
+`TURN_CAP`, 90 seconds (agents' shell tools give up after 2 minutes, and
+a cancelled command retried would start its wait over). Memory is then judged as below, among the waiters
+not held for a turn, in the same fair order, so no small run queues behind
+one that waits for the CPU. A holder that dies frees its place with its
+ticket. A run inside a gated one never waits (`RUSH_GATE_HELD`, or a
+running ticket's holder among its ancestors). The load average lags, so
+runs asked together on an idle machine all start.
+
+Quick is judged by time (`share::quick`): the median of the last 5 runs of
+that very command line, in that folder, is under `QUICK`, 45 s. With no
+run of it yet, it is quick when it names one package or test file (`cargo
+-p`/`--test`, one go package, one JavaScript source file). `took.json`
+won't do: it keeps only commands of 30 s or more, by the agent's whole
+shell string, so quick and never run look alike. The gate keeps its own,
+`times` beside `history` (`heavy::line` drops `-j`, `--color`, `-q`, `-v`;
+a worktree's folder counts as its repository's; 256 lines, 512 characters
+each). It is read once, as a run asks, and the ticket's seventh line says
+`quick`.
+
+The UI shows it above the feed (`rush-ui-social/src/busy.rs`): the gate is
+read on a worker every 2 s and kept, so a draw never touches the disk. A
+running ticket's file time is set when it is let in, which is where "how
+long" counts from.
+
 ## The gate: backfilling and what a run expects (Rust-only)
 
 The gate (rush-gate; `docs/gate-sharing.md`) queues builds, checks and
-test runs and starts them by memory. Go rush (`internal/gate/share.go`,
+test runs and starts them by memory (and, for heavy ones, turns, above). Go rush (`internal/gate/share.go`,
 `gate.go` at `go-final`) starts waiters strictly in the fair order: by
 how few runs their agent has going, then by ticket. So while the first
 waits for memory, everything behind it waits too, a 1 GiB lint behind a
@@ -6149,7 +6307,8 @@ been renamed meanwhile. A long session drifts from that. Now
 - `send` counts a message of yours: not another agent's (an exchange),
   not rush's own notes to carry on after a restart
   (`revive::is_rush_note`), not the first message again. After every 4
-  (`RETITLE_EVERY`), `Hooks::retitler` (a second hook of the titler's
+  (`RETITLE_EVERY`; a subagent's lead's message counts too, and asks at
+  once: docs/subagents.md), `Hooks::retitler` (a second hook of the titler's
   shape, None in tests' quiet hooks) is asked with the title it has, the
   first message and the latest ones under a second system prompt: reply
   with the SAME title unless the direction has changed or widened, else a

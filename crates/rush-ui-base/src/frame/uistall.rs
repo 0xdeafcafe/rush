@@ -128,21 +128,24 @@ pub fn watch_ui() {
 
 thread_local! {
     /// The longest named piece run in this turn (a later's apply, a
-    /// timer): what a stall is put down to.
+    /// timer, a part of the frame): what a stall is put down to.
     static PIECE: Cell<Option<(&'static str, Duration)>> = const { Cell::new(None) };
+    /// How long the pieces run inside the one running now have taken.
+    static INNER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
 /// Runs f as a named piece of the turn: the turn's stall, if it is one,
-/// names the longest piece rather than the message that carried it.
+/// names the longest piece rather than the message that carried it. One
+/// run inside another is counted out of it: each is what it did itself.
 pub fn piece<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    let beside = INNER.replace(Duration::ZERO);
     let t = Instant::now();
     let r = f();
     let d = t.elapsed();
-    PIECE.with(|p| {
-        if p.get().is_none_or(|(_, pd)| d > pd) {
-            p.set(Some((name, d)));
-        }
-    });
+    let own = d.saturating_sub(INNER.replace(beside + d));
+    if PIECE.get().is_none_or(|(_, longest)| own > longest) {
+        PIECE.set(Some((name, own)));
+    }
     r
 }
 
@@ -164,37 +167,62 @@ pub fn name_of<F>(_: &F) -> &'static str {
     }
 }
 
-/// A turn begun: its start, and the piece slate wiped.
-pub fn begin() -> Instant {
-    PIECE.with(|p| p.set(None));
-    Instant::now()
+/// A turn begun: when, and what CPU the thread had used by then.
+#[derive(Clone, Copy, Debug)]
+pub struct Began {
+    at: Instant,
+    cpu: Duration,
+}
+
+/// The CPU this thread has used.
+fn thread_cpu() -> Duration {
+    // SAFETY: t is written before it's read.
+    unsafe {
+        let mut t = std::mem::zeroed::<libc::timespec>();
+        libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t);
+        Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+}
+
+/// A turn begun, the piece slate wiped.
+pub fn begin() -> Began {
+    PIECE.set(None);
+    INNER.set(Duration::ZERO);
+    Began {
+        cpu: thread_cpu(),
+        at: Instant::now(),
+    }
 }
 
 /// A turn ended: logged when it held the thread past STALL_AFTER. The
 /// session open, when there is one, is asked for only then.
-pub fn end<'a>(
-    began: Instant,
-    phase: Phase,
-    what: What,
-    session: impl FnOnce() -> Option<&'a str>,
-) {
-    let took = began.elapsed();
+pub fn end<'a>(began: Began, phase: Phase, what: What, session: impl FnOnce() -> Option<&'a str>) {
+    let took = began.at.elapsed();
     if took < STALL_AFTER {
         return;
     }
-    let piece = PIECE.with(|p| p.take());
-    note(phase, what, piece.map(|p| p.0), session(), took);
+    let piece = PIECE.take();
+    let cpu = thread_cpu().saturating_sub(began.cpu);
+    note(phase, what, piece, session(), took, cpu);
 }
 
 /// Counts a turn that held the thread for took and logs it, at most
-/// BURST at once and one each REFILL after.
-pub fn note(phase: Phase, what: What, piece: Option<&str>, session: Option<&str>, took: Duration) {
+/// BURST at once and one each REFILL after. cpu is how much of took the
+/// thread worked: the rest it waited, for a core or for the disk.
+pub fn note(
+    phase: Phase,
+    what: What,
+    piece: Option<(&str, Duration)>,
+    session: Option<&str>,
+    took: Duration,
+    cpu: Duration,
+) {
     if took < STALL_AFTER {
         return;
     }
     let name = what.text();
     let label = match piece {
-        Some(p) => format!("{} {name} ({p})", phase.as_str()),
+        Some((p, _)) => format!("{} {name} ({p})", phase.as_str()),
         None => format!("{} {name}", phase.as_str()),
     };
     let now = Instant::now();
@@ -231,13 +259,15 @@ pub fn note(phase: Phase, what: What, piece: Option<&str>, session: Option<&str>
     let mut f = rush_events::Fields::new();
     f.insert("phase".into(), Value::from(phase.as_str()));
     f.insert("what".into(), Value::from(name));
-    if let Some(p) = piece {
+    if let Some((p, d)) = piece {
         f.insert("piece".into(), Value::from(p));
+        f.insert("pieceMs".into(), Value::from(d.as_millis() as u64));
     }
     if let Some(s) = session.filter(|s| !s.is_empty()) {
         f.insert("open".into(), Value::from(s));
     }
     f.insert("ms".into(), Value::from(took.as_millis() as u64));
+    f.insert("cpu".into(), Value::from(cpu.as_millis() as u64));
     if dropped > 0 {
         f.insert("dropped".into(), Value::from(dropped));
     }
@@ -267,6 +297,29 @@ mod tests {
         assert!(!n.contains("{{closure}}"), "{n}");
     }
 
+    /// A piece that ran another is put down for its own time only: the
+    /// one that took it is named, whichever holds which.
+    #[test]
+    fn a_piece_is_what_it_did_itself() {
+        let work = |ms| {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(ms) {
+                std::hint::spin_loop();
+            }
+        };
+        for (inner, outer, want) in [(20, 2, "in"), (2, 20, "out")] {
+            begin();
+            piece("out", || {
+                piece("in", || work(inner));
+                work(outer);
+            });
+            piece("after", || work(1));
+            let (name, own) = PIECE.take().unwrap();
+            assert_eq!(name, want);
+            assert!(own >= Duration::from_millis(20), "{own:?}");
+        }
+    }
+
     #[test]
     fn counts_only_stalls() {
         let before = report().0;
@@ -277,13 +330,15 @@ mod tests {
             None,
             None,
             Duration::from_millis(1),
+            Duration::ZERO,
         );
         note(
             Phase::Key,
             What::Key(Key::Char('x'), KeyMods::NONE),
-            Some("cmdbar::rebuild"),
+            Some(("cmdbar::rebuild", Duration::from_millis(70))),
             Some("s1"),
             Duration::from_millis(80),
+            Duration::from_millis(70),
         );
         let (n, longest, _) = report();
         assert!(n > before);

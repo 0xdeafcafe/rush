@@ -3,12 +3,12 @@ import UIKit
 
 @main
 struct RushApp: App {
+    @UIApplicationDelegateAdaptor(Starter.self) private var starter
     @State private var app = AppModel()
     @Environment(\.scenePhase) private var phase
 
     init() {
         RushClient.deviceWord = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-        Alerts.register()
     }
 
     var body: some Scene {
@@ -31,6 +31,7 @@ struct RushApp: App {
                 app.stop()
                 Alerts.remember(app.machines.flatMap(\.sessions))
                 Alerts.schedule()
+                Alerts.badge(app.needsYou)
             default: break
             }
         }
@@ -40,9 +41,20 @@ struct RushApp: App {
     }
 }
 
+/// Told by iOS of this phone's address for notifications.
+final class Starter: NSObject, UIApplicationDelegate {
+    func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        Alerts.register()
+        return true
+    }
+
+    func application(_: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        Task { await Alerts.subscribe(token) }
+    }
+}
+
 struct RootView: View {
     @Environment(AppModel.self) private var app
-    @State private var tab = "sessions"
 
     var body: some View {
         @Bindable var app = app
@@ -50,19 +62,13 @@ struct RootView: View {
             if app.accounts.isEmpty {
                 NavigationStack { PairView(welcome: true) }
             } else {
-                TabView(selection: $tab) {
-                    Tab("Sessions", systemImage: "rectangle.stack", value: "sessions") {
-                        SessionsView()
-                    }
-                    .badge(app.needsYou)
-                    Tab("Feed", systemImage: "text.bubble", value: "feed") {
-                        FeedView()
-                    }
-                    Tab("Settings", systemImage: "gearshape", value: "settings") {
-                        SettingsView()
-                    }
-                }
+                SessionsView()
             }
+        }
+        .onChange(of: Alerts.Tapped.shared.tap, initial: true) { _, t in
+            guard let t else { return }
+            Alerts.Tapped.shared.tap = nil
+            app.open(t)
         }
         .sheet(item: $app.pendingPair) { l in
             NavigationStack { PairView(link: l) }
@@ -75,15 +81,15 @@ struct RootView: View {
     #if DEBUG
         /// Drives the app from the launch environment, for screenshots in
         /// the simulator (which has no camera to scan with and no taps from
-        /// a script): RUSH_PAIR a pairing link, RUSH_TAB a tab, RUSH_OPEN a
-        /// session id, RUSH_FORGET to start with no machine.
+        /// a script): RUSH_PAIR a pairing link, RUSH_TAB feed or settings, RUSH_OPEN a
+        /// session id, RUSH_SHOW one of its screens or a new session,
+        /// RUSH_SEARCH what to look for, RUSH_FORGET to start with no machine.
         private func debugLaunch() async {
             let env = ProcessInfo.processInfo.environment
             if env["RUSH_FORGET"] != nil { app.accounts.forEach(app.remove) }
             if let l = env["RUSH_PAIR"].flatMap(Pairing.parse), let a = try? await Pairing.signIn(base: l.base, code: l.code) {
                 app.add(a)
             }
-            if let t = env["RUSH_TAB"] { tab = t }
             if let id = env["RUSH_OPEN"] {
                 for _ in 0..<50 where app.session(id) == nil {
                     try? await Task.sleep(for: .milliseconds(100))

@@ -47,6 +47,7 @@ use rush_hl::State as HlState;
 use super::conn;
 use super::paint::{dim, faint, plural, row, section, text};
 use crate::frame::Out;
+use crate::frame::uistall::piece;
 use crate::model::Model;
 use crate::style::*;
 
@@ -101,7 +102,7 @@ pub fn of_open(m: &mut Model) -> Arc<Vec<FileChange>> {
         return Arc::default();
     };
     let began = Instant::now();
-    let c = Arc::new(changes_with(&v.sess, &v.o.kids));
+    let c = piece("changes", || Arc::new(changes_with(&v.sess, &v.o.kids)));
     let t = m.kept::<Trees>();
     t.memo = Some((at, c.clone()));
     t.memo_cost = Some((Instant::now(), began.elapsed()));

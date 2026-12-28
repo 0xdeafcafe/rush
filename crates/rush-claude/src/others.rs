@@ -133,6 +133,7 @@ impl Native {
         let call = DelegateCall {
             agent: ty.to_string(),
             prompt: ti["prompt"].as_str().unwrap_or_default().to_string(),
+            task: ti["description"].as_str().unwrap_or_default().to_string(),
             background: ti["run_in_background"].as_bool().unwrap_or(false),
             step: id.to_string(),
         };
@@ -313,14 +314,19 @@ mod tests {
             e.0.lock()
                 .unwrap()
                 .iter()
-                .map(|c| format!("{} {} {} {}", c.agent, c.prompt, c.background, c.step))
+                .map(|c| {
+                    format!(
+                        "{} {} {} {} {}",
+                        c.agent, c.prompt, c.task, c.background, c.step
+                    )
+                })
                 .collect();
         assert_eq!(
             got,
             [
-                "kimi review main.rs false tu-kimi",
-                "top design it true tu-top",
-                "kimi fail false tu-kimi",
+                "kimi review main.rs x false tu-kimi",
+                "top design it x true tu-top",
+                "kimi fail x false tu-kimi",
             ]
         );
     }

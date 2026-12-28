@@ -114,6 +114,11 @@ pub struct Config {
     /// name you set is never this, so it stays. Rust-only.
     #[serde(rename = "autoTitle", skip_serializing_if = "String::is_empty")]
     pub auto_title: String,
+    /// Its agent's own subagents by the work they were last given (Info's
+    /// sub_names), kept so a restart doesn't put the old names back.
+    /// Rust-only.
+    #[serde(rename = "subNames", skip_serializing_if = "BTreeMap::is_empty")]
+    pub sub_names: BTreeMap<String, String>,
     /// The message that named it, for one started without a prompt
     /// (name_first): what naming it again is told it began with.
     #[serde(rename = "titleFirst", skip_serializing_if = "String::is_empty")]
@@ -620,6 +625,12 @@ pub struct Info {
     /// (Rust-only; server/subkeep.rs).
     #[serde(rename = "subKept", skip_serializing_if = "BTreeMap::is_empty")]
     pub sub_kept: BTreeMap<String, String>,
+    /// What each of its agent's own subagents given new work since it
+    /// started is doing now, by the subagent's id: its name wherever it's
+    /// listed, over the one it was started with (Rust-only; Config's
+    /// sub_names).
+    #[serde(rename = "subNames", skip_serializing_if = "BTreeMap::is_empty")]
+    pub sub_names: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
     #[serde(rename = "startedAt")]
@@ -725,7 +736,7 @@ pub struct Info {
     #[serde(skip_serializing_if = "zero")]
     pub upgrades: bool,
     /// Where a move onto a newer rush stands: "due" once asked for, until
-    /// it's between turns; "failed: why" when it couldn't be done, and the
+    /// nothing would be lost by it; "failed: why" when it couldn't be done, and the
     /// host stays on the rush it runs. Rust-only.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub upgrade: String,

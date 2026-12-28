@@ -389,7 +389,7 @@ pub fn release(token: u64) {
 pub const OTHERS_NOTE: &str = "Besides your own subagents, every model rush runs is one of yours: start any of them with rush's spawn_agent tool as you would one of your own subagents, named by its model (\"kimi\", \"astra\", \"opus\") or by a tier (top, workhorse or quick, optionally with long-context, vision or cheap, as \"quick long-context\"). It works in your folder, returns that model's final answer, and with background returns at once and sends the answer as a message when it's done. Start one when the user asks (\"use every agent\" means one of each model listed, each named) or when the work wants another model: a cheaper one for routine work, another provider for a second opinion. An agent the user wants as a session of its own in the list, not your subagent (\"start a new session to…\"), is started with rush's start_agent tool.";
 
 /// Tells a Claude Code session its subagent types are every model.
-pub const CLAUDE_NOTE: &str = "Every model rush runs is one of your subagent types: your own (opus, sonnet, haiku…), other providers' (kimi, astra, glm…), and the tiers top, workhorse and quick, where rush picks a model that's signed in with quota left. Start any with the Agent tool as you would any subagent, in the background too; the user asking for one by name (\"have kimi do it\", \"use every agent\" for one of each) means that type. rush's spawn_agent tool is for a model by a version or effort the types don't name. An agent the user wants as a session of its own in the list, not your subagent (\"start a new session to…\"), is started with rush's start_agent tool.";
+pub const CLAUDE_NOTE: &str = "Every model rush runs is one of your subagent types: your own (opus, sonnet, haiku…), other providers' (kimi, astra, glm…), and the tiers top, workhorse and quick, where rush picks a model that's signed in with quota left. Start any with the Agent tool as you would any subagent, in the background too; the user asking for one by name (\"have kimi do it\", \"use every agent\" for one of each) means that type. rush's spawn_agent tool is for a model by a version or effort the types don't name. When a SendMessage does give a subagent new work, put \"Next: \" and that work in 3 to 6 words in its summary: rush names the subagent by it. An agent the user wants as a session of its own in the list, not your subagent (\"start a new session to…\"), is started with rush's start_agent tool.";
 
 /// Tells a Codex session its run_agent tool (rush-codex's others.rs) runs
 /// every model.
@@ -432,6 +432,7 @@ impl Delegate for SessionDelegate {
         s.spawn(&crate::subtool::SpawnInput {
             agent: call.agent,
             prompt: call.prompt,
+            task: call.task,
             background: call.background,
             step: call.step,
             ..crate::subtool::SpawnInput::default()

@@ -4,7 +4,7 @@
 //! :210, looksLikeFile :241, commandLines :252, shellSegs :280).
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use regex::Regex;
 
@@ -45,14 +45,18 @@ const NOT_A_PATH: &[char] = &['$', '*', '?', '`', '(', ')', '{', '}', '<', '>', 
 type Run = (Vec<ShellWrite>, Vec<String>, String);
 
 /// Kept runs, by a hash of command and folder, with the two they're of.
-type Runs = HashMap<u64, (Box<str>, Box<str>, std::rc::Rc<Run>)>;
+type Runs = HashMap<u64, (Box<str>, Box<str>, Arc<Run>)>;
 
-thread_local! {
-    /// Each command's run as last read, by it and its folder: a session's
-    /// Changes reads every command again as each step lands (Go's
-    /// textMemo for commands' text, cards.go:180). Starts again past a
-    /// few thousand.
-    static RUNS: std::cell::RefCell<Runs> = Default::default();
+/// Each command's run as last read, by it and its folder: a session's
+/// Changes reads every command again as each step lands (Go's textMemo
+/// for commands' text, cards.go:180). Every thread's: the worker that
+/// reads a conversation reads its commands before the thread that draws
+/// asks for them, which else read thousands again at the first new step
+/// (17 ms of a frame). Starts again past a few thousand.
+static RUNS: LazyLock<Mutex<Runs>> = LazyLock::new(Default::default);
+
+fn runs() -> MutexGuard<'static, Runs> {
+    RUNS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 const RUNS_KEPT: usize = 8192;
@@ -68,25 +72,22 @@ fn run_key(cmd: &str, cwd: &str) -> u64 {
 }
 
 /// shell_run, worked out once a command and folder (a kept answer).
-pub fn shell_run_kept(cmd: &str, cwd: &str) -> std::rc::Rc<Run> {
+pub fn shell_run_kept(cmd: &str, cwd: &str) -> Arc<Run> {
     let k = run_key(cmd, cwd);
-    let hit = RUNS.with(|m| {
-        m.borrow()
-            .get(&k)
-            .filter(|(c, d, _)| **c == *cmd && **d == *cwd)
-            .map(|(_, _, r)| r.clone())
-    });
+    let hit = runs()
+        .get(&k)
+        .filter(|(c, d, _)| **c == *cmd && **d == *cwd)
+        .map(|(_, _, r)| r.clone());
     if let Some(r) = hit {
         return r;
     }
-    let r = std::rc::Rc::new(shell_run(cmd, cwd));
-    RUNS.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() >= RUNS_KEPT {
-            m.clear();
-        }
-        m.insert(k, (cmd.into(), cwd.into(), r.clone()));
-    });
+    // Read with the lock let go: a long script holds nobody up.
+    let r = Arc::new(shell_run(cmd, cwd));
+    let mut m = runs();
+    if m.len() >= RUNS_KEPT {
+        m.clear();
+    }
+    m.insert(k, (cmd.into(), cwd.into(), r.clone()));
     r
 }
 
@@ -495,6 +496,17 @@ mod tests {
         assert_eq!(w.len(), 1);
         assert_eq!(gone, ["/w/sub/a.txt", "/w/sub/b.txt"]);
         assert_eq!(end, "/w/sub");
+    }
+
+    /// What one thread read of a command, another has: the drawing thread
+    /// finds the worker's.
+    #[test]
+    fn a_kept_run_is_every_threads() {
+        let (cmd, cwd) = ("cp kept-by-a-worker.txt there.txt", "/w/shared");
+        let theirs = std::thread::spawn(move || shell_run_kept(cmd, cwd))
+            .join()
+            .unwrap();
+        assert!(Arc::ptr_eq(&theirs, &shell_run_kept(cmd, cwd)));
     }
 
     #[test]

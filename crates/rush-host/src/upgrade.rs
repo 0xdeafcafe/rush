@@ -1,8 +1,8 @@
 //! Moving a host onto a newer rush without stopping its agent. Rust-only:
 //! Go's host restarted, and its agent with it.
 //!
-//! The host, between turns, holds its agent's session between two of its
-//! lines (the adapter's [`rush_core::adapter::Upgrader`]), writes what
+//! The host, in the middle of a turn or not, holds its agent's session
+//! between two of its lines (the adapter's [`rush_core::adapter::Upgrader`]), writes what
 //! the next build needs to take it up ([`Kept`]: its info, the replay, the
 //! agent's files and process) beside the session, keeps its socket and the
 //! agent's pipes open across an exec, and execs the installed rush as
@@ -24,13 +24,14 @@
 //! theirs too, move the same way onto the installed rush, stale or not:
 //! rush restarts under them and their agents run on.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use rush_core::adapter::{Registry, Upgrade};
+use rush_state::Time;
 use serde::{Deserialize, Serialize};
 
 use crate::events::log_event;
@@ -61,6 +62,39 @@ pub struct Kept {
     /// The session's slash commands and its context, as last said.
     pub commands: String,
     pub context: String,
+    /// The turn under way, and what runs beside it.
+    pub mid: Mid,
+}
+
+/// What a host remembers of a turn under way and of what its agent runs
+/// beside it, so a move in the middle of them loses none of it. A rush from
+/// before this passes none, and moves only between turns.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mid {
+    pub turn_ev: String,
+    pub turn_began: Time,
+    /// The agent took the turn up on its own.
+    pub woke: bool,
+    /// Something sent hasn't been answered; and a turn runs.
+    pub waiting: bool,
+    pub in_turn: bool,
+    pub last_said: String,
+    pub last_step: String,
+    pub healed: bool,
+    pub after_ask: bool,
+    pub go_now: usize,
+    pub pics: HashMap<String, String>,
+    pub task_start: HashMap<String, Time>,
+    pub not_asked: HashSet<String>,
+    /// The tool calls open, with the message that made each; and the
+    /// commands the turn waits on, with when each began.
+    pub open: HashMap<String, String>,
+    pub waits_on: HashMap<String, (String, i64)>,
+    pub nudged: HashMap<String, Time>,
+    pub owed: String,
+    pub check_in_held: String,
+    pub edited: Vec<String>,
 }
 
 /// Where a host writes what it passes on: in the session's own folder,
@@ -145,8 +179,8 @@ pub fn can_adopt(exe: &Path, id: &str) -> Result<(), String> {
     Err(out.err_text())
 }
 
-/// Asks session id's host to move onto the installed rush, once it's
-/// between turns: at once when it is.
+/// Asks session id's host to move onto the installed rush, as soon as
+/// nothing would be lost by it, in the middle of a turn too.
 pub fn ask(id: &str) -> crate::client::Result<()> {
     let c = crate::client::Client::dial(id)?;
     c.send_op(Op::named("upgrade"))?;
@@ -210,8 +244,8 @@ pub struct Rehost {
 }
 
 /// Asks session id's host and those of every agent it spawned, theirs
-/// too, to move onto the installed rush in place, stale or not: each once
-/// it's between turns, its agent running on (the same process, pipes and
+/// too, to move onto the installed rush in place, stale or not: each as
+/// soon as it can, its agent running on (the same process, pipes and
 /// conversation). by says who asked, for the events. Rust-only.
 pub fn ask_tree(id: &str, by: &str) -> Result<Rehost, String> {
     let infos = crate::client::list();
@@ -375,6 +409,11 @@ mod tests {
             ring: vec![enc(b"\x00line one"), enc(b"{\"type\":\"x\"}")],
             commands: enc(b"{\"type\":\"commands\"}"),
             context: String::new(),
+            mid: Mid {
+                turn_ev: "ev".into(),
+                waits_on: HashMap::from([("c1".into(), ("cargo test".into(), 5))]),
+                ..Mid::default()
+            },
         };
         k.write(&p).unwrap();
         use std::os::unix::fs::PermissionsExt;

@@ -86,6 +86,72 @@ pub fn command<S: AsRef<str>>(name: &str, args: &[S]) -> String {
     }
 }
 
+/// name run with args as one line, for how long runs of it take: the
+/// words that don't change the work left out.
+pub fn line<S: AsRef<str>>(name: &str, args: &[S]) -> String {
+    let mut out = vec![name];
+    let mut it = args.iter().map(AsRef::as_ref);
+    while let Some(a) = it.next() {
+        match a {
+            "-j" | "--jobs" | "--color" => {
+                it.next();
+            }
+            "" | "-q" | "--quiet" | "-v" | "--verbose" => {}
+            a if a.starts_with("--color=") || a.starts_with("--jobs=") => {}
+            a => out.push(a),
+        }
+    }
+    out.join(" ")
+}
+
+/// Whether args name just one package or test file: cargo's one -p or
+/// --test, one go package, or one source file of a JavaScript tool.
+pub fn names_one<S: AsRef<str>>(name: &str, args: &[S]) -> bool {
+    let args: Vec<&str> = args
+        .iter()
+        .map(AsRef::as_ref)
+        .take_while(|a| *a != "--")
+        .collect();
+    match name {
+        "cargo" => {
+            let count = |short: &str, long: &str| {
+                args.iter()
+                    .filter(|a| {
+                        **a == long
+                            || a.starts_with(&format!("{long}="))
+                            || (!short.is_empty() && a.starts_with(short))
+                    })
+                    .count()
+            };
+            let whole = args.iter().any(|a| matches!(*a, "--workspace" | "--all"));
+            !whole && (count("-p", "--package") == 1 || count("", "--test") == 1)
+        }
+        "go" => {
+            let sub = subcommand(&args);
+            let packages: Vec<&str> = args
+                .iter()
+                .skip_while(|a| **a != sub)
+                .skip(1)
+                .filter(|a| *a == &"." || a.starts_with("./") || a.ends_with(".go"))
+                .copied()
+                .collect();
+            packages.len() == 1 && !packages[0].contains("...")
+        }
+        "vitest" | "jest" | "playwright" | "eslint" | "oxlint" | "biome" => {
+            let source = |a: &&&str| {
+                !a.starts_with('-')
+                    && !a.contains('*')
+                    && [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cjs"]
+                        .iter()
+                        .any(|e| a.ends_with(e))
+                    && !a.contains(".config.")
+            };
+            args.iter().filter(source).count() == 1
+        }
+        _ => false,
+    }
+}
+
 /// args' first word that isn't a flag, a flag's value or a toolchain
 /// (cargo +nightly build), or "".
 fn subcommand<S: AsRef<str>>(args: &[S]) -> &str {

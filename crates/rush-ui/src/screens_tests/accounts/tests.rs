@@ -1680,3 +1680,30 @@ fn usage_tab_lists_every_account() {
         assert!(f.contains(want), "no {want:?} in\n{f}");
     }
 }
+
+/// Over SSH the browser a sign-in opens is on the machine rush runs on:
+/// the sheet leads to a link you can open where you are, and doesn't offer
+/// to open one there.
+#[test]
+fn a_sign_in_over_ssh_offers_a_link_to_open_here() {
+    let m = crate::new_model("t");
+    let start: super::signin::Start = std::sync::Arc::new(|| Err("not run".into()));
+    let mut s = super::signin::SignInSheet::new("Test", start);
+    s.took("Visit https://example.com/authorize?x=1\nPaste code here if prompted > ");
+    let mut said = |over_ssh| {
+        s.over_ssh = over_ssh;
+        let lines = crate::frame::sheet::Sheet::body(&mut s, &m, 96, 30);
+        lines
+            .iter()
+            .map(|l| l.plain())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let here = said(false);
+    assert!(here.contains("finish in the browser it opened"), "{here}");
+    assert!(here.contains("open the link"), "{here}");
+    let ssh = said(true);
+    assert!(ssh.contains("ctrl+t shows a link to open"), "{ssh}");
+    assert!(!ssh.contains("the browser it opened"), "{ssh}");
+    assert!(!ssh.contains("ctrl+o"), "{ssh}");
+}

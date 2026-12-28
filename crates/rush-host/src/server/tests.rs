@@ -818,6 +818,126 @@ fn retitling_counts_only_your_messages() {
     assert_eq!(h.lock().cfg.title_since, 0, "counted from here again");
 }
 
+// Rust-only: a helper is named by the job it has now. Its lead's message
+// has the name looked at straight away, told it's a helper; another
+// session's message, or the same one's answer to a question, doesn't.
+#[test]
+fn a_leads_message_names_its_helper_again() {
+    const OLD: &str = "Tag Lists";
+    const NEW: &str = "Devices Page";
+    // (id, who it works for, the exchange's phase, asked)
+    let cases = [
+        ("hn-lead", "source", "message", true),
+        ("hn-other", "someone", "message", false),
+        ("hn-answer", "source", "result", false),
+        ("hn-own", "", "message", false),
+    ];
+    let _home = Home::new();
+    for (id, lead, phase, want) in cases {
+        let mut cfg = Config {
+            id: id.into(),
+            name: OLD.into(),
+            auto_title: OLD.into(),
+            prompt: "list the tags".into(),
+            ..Config::default()
+        };
+        if !lead.is_empty() {
+            cfg.meta.insert("spawnedBy".into(), lead.into());
+        }
+        std::fs::create_dir_all(dir(&cfg.id)).unwrap();
+        let (hooks, asked) = retitling(NEW);
+        let (h, _rx) = build(registry(), hooks, cfg);
+        with_conn(&h, Arc::new(Kept::default()));
+        h.lock().info.state = "working".into();
+        let mut e = exchange("e1", "Next, redo the devices page", "claude");
+        e.phase = phase.into();
+        let text = e.text.clone();
+        h.send_exchange(&text, &[], false, Some(Box::new(e)), "")
+            .unwrap();
+        if !want {
+            assert!(asked.try_recv().is_err(), "{id}");
+            assert_eq!(h.lock().cfg.title_recent.len(), 0, "{id}");
+            continue;
+        }
+        let told = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(told.contains("<helper/>"), "{told}");
+        assert!(told.contains("redo the devices page"), "{told}");
+    }
+}
+
+// Rust-only: Claude Code keeps a subagent's first name however often it's
+// sent on; the host takes the new work from the message's summary, over
+// the list Claude Code keeps, and it survives a restart.
+#[test]
+fn a_subagent_sent_new_work_goes_by_it() {
+    let _home = Home::new();
+    let h = host(Config {
+        id: "sn".into(),
+        kind: "fake".into(),
+        ..Config::default()
+    });
+    std::fs::create_dir_all(dir("sn")).unwrap();
+    let send = |to: &str, summary: &str| event::Message {
+        role: "assistant".into(),
+        parts: vec![event::Part {
+            kind: event::PartKind::ToolCall,
+            call: Some(Box::new(tool::Call {
+                id: "t1".into(),
+                name: "SendMessage".into(),
+                raw: Some(
+                    RawJson::new(
+                        &serde_json::json!({"to": to, "summary": summary, "message": "x"})
+                            .to_string(),
+                    )
+                    .unwrap(),
+                ),
+                ..tool::Call::default()
+            })),
+            ..event::Part::default()
+        }],
+        ..event::Message::default()
+    };
+    let listed = |id: &str| crate::wire::Task {
+        id: id.into(),
+        label: "Tag lists".into(),
+        ..Default::default()
+    };
+    let mut st = h.lock();
+    st.info.background = vec![listed("a1"), listed("b2")];
+    // (to, the summary, a1's name after, b2's)
+    for (to, summary, a1, b2) in [
+        ("a1", "Thanks, that's merged", "Tag lists", "Tag lists"),
+        (
+            "a1",
+            "Merged; next: the Devices page",
+            "The Devices page",
+            "Tag lists",
+        ),
+        ("a1", "Yes, go on", "The Devices page", "Tag lists"),
+        (
+            "b2 [3fa9c1]",
+            "New: the VR page",
+            "The Devices page",
+            "The VR page",
+        ),
+        ("main", "Next: nothing", "The Devices page", "The VR page"),
+    ] {
+        h.on_message(&mut st, &send(to, summary));
+        let got: Vec<&str> = st
+            .info
+            .background
+            .iter()
+            .map(|t| t.label.as_str())
+            .collect();
+        assert_eq!(got, [a1, b2], "{summary}");
+    }
+    assert_eq!(st.info.sub_names.len(), 2);
+    let saved: Config =
+        serde_json::from_str(&std::fs::read_to_string(dir("sn").join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved.sub_names, st.info.sub_names);
+}
+
 // A config saved before sessions were named again still loads, and what's
 // kept for it is written only once there is some.
 #[test]

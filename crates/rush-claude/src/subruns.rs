@@ -13,9 +13,10 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use memchr::memmem;
-use rush_core::adapter::{self, RunState, SubagentRun, SubagentStats};
+use rush_core::adapter::{self, RunState, RunsNow, SubagentRun, SubagentStats};
 use rush_core::time::{Ms, now, parse_rfc3339};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -61,6 +62,9 @@ pub struct SubagentRuns {
     /// writes nothing for minutes. RUN_STALE is only for when that can't
     /// be told (Rust-only).
     pub alive: bool,
+    /// What the session's host says runs now, when it can say: its word
+    /// goes over the transcripts' (Rust-only).
+    pub now: Option<Arc<RunsNow>>,
 
     path: String,
     /// How far each transcript has been read; None until reset.
@@ -73,6 +77,8 @@ pub struct SubagentRuns {
     woken: HashMap<String, u64>,
     /// Lines read, which orders what they say.
     seq: u64,
+    /// The transcript being read is a run's, not the session's.
+    in_run: bool,
     /// Calls still without their result: only then are results looked at.
     unmet: usize,
     dir_mod: Option<std::time::SystemTime>,
@@ -112,6 +118,9 @@ struct AgentCall {
     /// and the agent id its launch said (Rust-only).
     name: String,
     agent: String,
+    /// A run made it, not the session itself: read in that run's
+    /// transcript.
+    nested: bool,
 }
 
 #[derive(Clone, Default)]
@@ -151,6 +160,7 @@ impl SubagentRuns {
             gone: self.gone,
             since: self.since,
             alive: self.alive,
+            now: self.now.clone(),
             path: path.to_string(),
             files: Some(HashMap::new()),
             ..SubagentRuns::default()
@@ -226,6 +236,7 @@ impl SubagentRuns {
             gone: self.gone,
             since: self.since,
             alive: self.alive,
+            now: self.now.clone(),
             path: self.path.clone(),
             seq: self.seq,
             calls: self.calls.clone(),
@@ -376,6 +387,7 @@ impl SubagentRuns {
         }
         let mut br = BufReader::with_capacity(64 << 10, f);
         let mut buf = std::mem::take(&mut self.buf);
+        self.in_run = path != Path::new(&self.path);
         loop {
             buf.clear();
             match br.read_until(b'\n', &mut buf) {
@@ -385,6 +397,7 @@ impl SubagentRuns {
             off += buf.len() as u64;
             self.line(&buf);
         }
+        self.in_run = false;
         if buf.capacity() <= 1 << 20 {
             self.buf = buf;
         }
@@ -411,6 +424,7 @@ impl SubagentRuns {
                             AgentCall {
                                 seq: self.seq,
                                 name: input_name(bl.input),
+                                nested: self.in_run,
                                 ..AgentCall::default()
                             },
                         );
@@ -596,10 +610,26 @@ impl SubagentRuns {
     /// off), or, when that can't be told, it's been silent past RUN_STALE
     /// (it died with its process); one they call done is, unless it's
     /// written since (a message sent to it woke it). With no word, it's
-    /// running while it writes.
+    /// running while it writes. Over all of that goes the session's host,
+    /// when it can say (RunsNow): a run in its list runs, however quiet and
+    /// whatever was said of an end before; one that isn't doesn't, unless
+    /// the turn under way waits on it, or it has just written.
     pub fn going(&self, id: &str, tool_use_id: &str, mod_time: Ms, now: Ms) -> (bool, String) {
         let (st, status, at) = self.state(id, tool_use_id);
         let recent = mod_time != 0 && now - mod_time < RUN_QUIET;
+        if let Some(on) = self.now.as_ref().filter(|_| !self.gone) {
+            if on.ids.contains(id) {
+                return (true, String::new());
+            }
+            if st == RunState::Running && !recent {
+                let call = self.calls.get(tool_use_id).filter(|c| !c.result);
+                let waited_on = on.in_turn
+                    && call.is_some_and(|c| !c.nested || now - mod_time < RUN_STALE)
+                    && !self.cut(mod_time);
+                let word = if waited_on { "" } else { "ended" };
+                return (waited_on, word.into());
+            }
+        }
         match st {
             RunState::Running => {
                 if self.gone {
@@ -634,14 +664,17 @@ impl SubagentRuns {
             workflow: self.workflow_mod(now),
             ..SubagentStats::default()
         };
-        // Only a run written in the last RUN_STALE can be working: when
+        // Only a run written in the last RUN_STALE, or one the session's
+        // host lists, can be working: when
         // none has been, what the transcripts say needn't be read, nor its
         // runs' meta files. An old session's can be tens of megabytes, and
         // every one was read as rush started.
-        if !runs
-            .iter()
-            .any(|x| x.mod_time == 0 || now - x.mod_time < RUN_STALE)
-        {
+        let on = self.now.clone().filter(|_| !self.gone);
+        if !runs.iter().any(|x| {
+            x.mod_time == 0
+                || now - x.mod_time < RUN_STALE
+                || on.as_ref().is_some_and(|n| n.ids.contains(&x.id))
+        }) {
             self.running.clear();
             return st;
         }
@@ -653,7 +686,8 @@ impl SubagentRuns {
         self.running.clear();
         for x in runs {
             // A run its meta says finished is never working again.
-            if x.finished || !self.going(&x.id, &x.tool_use_id, x.mod_time, now).0 {
+            let listed = on.as_ref().is_some_and(|n| n.ids.contains(&x.id));
+            if x.finished && !listed || !self.going(&x.id, &x.tool_use_id, x.mod_time, now).0 {
                 continue;
             }
             if x.depth <= 1 {
@@ -739,6 +773,12 @@ impl adapter::SubagentRuns for SubagentRuns {
     }
     fn set_alive(&mut self, alive: bool) {
         self.alive = alive;
+    }
+    fn set_now(&mut self, now: Option<Arc<RunsNow>>) {
+        self.now = now;
+    }
+    fn runs_now(&self) -> Option<&RunsNow> {
+        self.now.as_deref()
     }
     fn cut(&self, mod_time: Ms) -> bool {
         SubagentRuns::cut(self, mod_time)
@@ -1243,6 +1283,99 @@ mod tests {
                 result("t1", text, extra),
             ]);
             assert_eq!(r.state("", "t1").0, want, "{text:?} {extra:?}");
+        }
+    }
+
+    // Rust-only: what the session's host says runs goes over the
+    // transcripts: a run whose end was never written, or that a message was
+    // sent to and never took up, isn't running for ever; one called ended
+    // and woken since is.
+    #[test]
+    fn the_hosts_word_goes_over_the_transcripts() {
+        let t = now();
+        let min = 60_000;
+        let call = |bg: bool| {
+            use_(
+                "t1",
+                "Agent",
+                &format!(r#"{{"description":"build","run_in_background":{bg}}}"#),
+            )
+        };
+        let waited = vec![call(false)];
+        let left = vec![call(true), launched("t1", "a1")];
+        let done: Vec<String> = [left.clone(), vec![notice("a1", "t1", "completed")]].concat();
+        let sent = use_("t2", "SendMessage", r#"{"to":"a1","message":"more"}"#);
+        let woken: Vec<String> = [done.clone(), vec![sent]].concat();
+        // The transcript, whether the host lists it, whether a turn is
+        // under way, how long it's quiet, then whether it runs.
+        type Case<'a> = (&'a str, &'a [String], bool, bool, Ms, bool);
+        let cases: &[Case] = &[
+            ("never said to end", &left, false, false, 600 * min, false),
+            (
+                "never said to end, in a turn",
+                &left,
+                false,
+                true,
+                600 * min,
+                false,
+            ),
+            (
+                "just launched, not listed yet",
+                &left,
+                false,
+                true,
+                5_000,
+                true,
+            ),
+            ("quiet, on a long build", &left, true, false, 60 * min, true),
+            (
+                "said to have ended, then listed",
+                &done,
+                true,
+                false,
+                0,
+                true,
+            ),
+            ("ended", &done, false, false, 5 * min, false),
+            (
+                "sent a message it never took",
+                &woken,
+                false,
+                false,
+                600 * min,
+                false,
+            ),
+            ("woken", &woken, true, false, min, true),
+            ("the turn waits on it", &waited, false, true, 60 * min, true),
+            (
+                "the turn that waited is over",
+                &waited,
+                false,
+                false,
+                60 * min,
+                false,
+            ),
+        ];
+        for &(what, lines, on, in_turn, quiet, want) in cases {
+            let mut r = fed(lines);
+            r.alive = true;
+            let ids = on.then(|| "a1".to_string()).into_iter().collect();
+            adapter::SubagentRuns::set_now(
+                &mut r,
+                Some(Arc::new(RunsNow {
+                    ids,
+                    in_turn,
+                    ..RunsNow::default()
+                })),
+            );
+            let got = r.going("a1", "t1", t - quiet, t).0;
+            assert_eq!(got, want, "{what}");
+            // As the open session asks it.
+            assert_eq!(
+                r.clone_state().going("a1", "t1", t - quiet, t).0,
+                want,
+                "{what}"
+            );
         }
     }
 

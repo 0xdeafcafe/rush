@@ -248,6 +248,11 @@ pub trait Upgrader {
     /// after, but through [`Upgrader::keep`]. An agent waiting on an
     /// answer can't be passed: that's an error, and nothing changes.
     fn pass(&self) -> Result<Upgrade>;
+    /// Whether it could be passed now, as far as can be told without
+    /// holding it: why not, else (Rust-only).
+    fn ready(&self) -> std::result::Result<(), super::Busy> {
+        Ok(())
+    }
     /// The exec didn't happen: carry on as before pass.
     fn keep(&self);
 }

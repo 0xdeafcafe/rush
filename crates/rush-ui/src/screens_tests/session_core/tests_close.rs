@@ -81,7 +81,7 @@ fn u_restarts_rush_under_the_agent() {
     assert!(fake.restarted.lock().unwrap().is_empty());
     assert_eq!(
         flash(&m),
-        "rush restarts for tidy the parser · once it's between turns · its agent runs on"
+        "rush restarts for tidy the parser · once it can · its agent runs on"
     );
 }
 
@@ -110,9 +110,7 @@ fn rehost_says_what_it_asked() {
                 now: 1,
                 left: vec![],
             },
-            Ok(
-                "rush restarts for P and its 3 agents · each once it's between turns · their agents run on",
-            ),
+            Ok("rush restarts for P and its 3 agents · each once it can · their agents run on"),
         ),
         (
             Rehost {
@@ -121,7 +119,7 @@ fn rehost_says_what_it_asked() {
                 left: l(&[("b", "it's asleep")]),
             },
             Ok(
-                "rush restarts for P and the agent it spawned · each once it's between turns · their agents run on · 1 agent stays: it's asleep",
+                "rush restarts for P and the agent it spawned · each once it can · their agents run on · 1 agent stays: it's asleep",
             ),
         ),
         (

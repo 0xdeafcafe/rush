@@ -14,6 +14,15 @@ pub trait Machine: Send + Sync {
     fn pressure_level(&self) -> i32;
     /// The share of memory available, 0 to 100; -1 when it can't be read.
     fn memory_level(&self) -> i32;
+    /// The load average over the last minute; 0 when it can't be read,
+    /// which holds no run back.
+    fn load(&self) -> f64 {
+        0.0
+    }
+    /// The cores there are to run on.
+    fn cores(&self) -> usize {
+        1
+    }
 }
 
 /// This machine, as its kernel says.
@@ -29,6 +38,15 @@ impl Machine for Real {
     }
     fn memory_level(&self) -> i32 {
         os::mem_level()
+    }
+    fn load(&self) -> f64 {
+        let mut l = [0f64; 1];
+        // SAFETY: getloadavg writes at most the one value asked for.
+        let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 1) };
+        if n == 1 { l[0] } else { 0.0 }
+    }
+    fn cores(&self) -> usize {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
     }
 }
 

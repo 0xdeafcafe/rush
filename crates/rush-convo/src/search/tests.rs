@@ -466,3 +466,37 @@ fn score_parts_is_score_of_the_joined_text() {
         }
     }
 }
+
+/// What you sent while it worked is found, with is:you too, and by the
+/// pieces as by the session.
+#[test]
+fn what_you_sent_mid_turn_is_found() {
+    use rush_core::event::{Event, Message, Part, PartKind};
+    let mut s = crate::Session::new();
+    for (i, text) in ["start the oven", "add the waffles too"].iter().enumerate() {
+        s.apply(
+            &Event::Message(Message {
+                role: "user".into(),
+                id: format!("u{i}"),
+                parts: vec![Part {
+                    kind: PartKind::Text,
+                    text: text.to_string(),
+                    ..Part::default()
+                }],
+                ..Message::default()
+            }),
+            1000 + i as i64,
+        );
+    }
+    assert_eq!(s.turns.len(), 1, "both in one turn");
+    for q in ["waffles", "waffles is:you"] {
+        let h = s.search(q);
+        assert_eq!((h.len(), h[0].who.as_str()), (1, "you"), "{q}");
+    }
+    assert!(s.search("waffles is:agent").is_empty());
+    let ix = pieces::build(&s, Stat::default());
+    assert_eq!(
+        ix.search(&parse_query("waffles"), 9).hits,
+        s.search("waffles")
+    );
+}

@@ -20,6 +20,7 @@ use crate::services::ModelSqueeze;
 use crate::services::ModelUpdates;
 use crate::stream::ModelStream;
 
+pub mod busy;
 pub mod dictation;
 pub mod dock;
 pub mod feed;
@@ -77,6 +78,7 @@ fn on_fleet(m: &mut Model) {
         // the API (model.go:556 Init, :1096 leads).
         return;
     }
+    busy::watch(m);
     match m.kept::<stream::Stream>().on {
         Some(true) => m.load_stream(),
         Some(false) => {}

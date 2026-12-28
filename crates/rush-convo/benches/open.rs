@@ -285,6 +285,7 @@ fn main() {
     report("last 2 MB, read", &end);
     report("whole file, fetch+apply", &fetched);
     let s = last.unwrap();
+    first_screens(&s);
     let items: usize = s.turns.iter().map(|t| t.items.len()).sum();
     let texts: usize = s
         .turns
@@ -461,4 +462,53 @@ fn main() {
         "whole file, dropped        {:>7.1} ms",
         t.elapsed().as_secs_f64() * 1e3
     );
+}
+
+/// Drawing it for the first time, which rush does between two frames: its
+/// last screen (what opening it shows), and the slowest turns to lay out
+/// (what scrolling up meets), at the width of a wide terminal's pane.
+fn first_screens(s: &Session) {
+    let now = rush_core::time::now();
+    let o = rush_convo::Options {
+        width: 140,
+        now,
+        ..Default::default()
+    };
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let mut open: Vec<f64> = (0..5)
+        .map(|_| {
+            let mut r = rush_convo::Renderer::new();
+            let t = Instant::now();
+            r.tail(s, &o, 55);
+            ms(t)
+        })
+        .collect();
+    open.sort_by(f64::total_cmp);
+    let mut r = rush_convo::Renderer::new();
+    r.count(s, &o);
+    let mut turns: Vec<(f64, usize, usize, usize)> = (0..s.turns.len())
+        .map(|i| {
+            let at = r.turn_top(i);
+            let t = Instant::now();
+            r.window(s, &o, at, at + 1);
+            let (lo, hi) = r.window_turns();
+            (
+                ms(t),
+                lo,
+                r.rows().len(),
+                s.turns[lo..hi].iter().map(|t| t.items.len()).sum(),
+            )
+        })
+        .collect();
+    turns.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!(
+        "first screen {:.1} ms (worst of 5 {:.1}) · turns over 8 ms: {} of {}",
+        open[2],
+        open[4],
+        turns.iter().filter(|t| t.0 > 8.0).count(),
+        turns.len()
+    );
+    for (ms, i, rows, items) in turns.iter().take(5) {
+        println!("  turn {i}: {ms:.1} ms, {rows} rows, {items} items");
+    }
 }

@@ -54,6 +54,8 @@ pub struct SpawnInput {
     pub model: String,
     pub effort: String,
     pub prompt: String,
+    /// The work in a few words: the name it goes by.
+    pub task: String,
     pub background: bool,
     /// The call that asked: the UI draws it there.
     pub step: String,
@@ -199,6 +201,12 @@ impl SubAgents {
         if hold.is_some() {
             // The card, the list and the board say the model it ran.
             cfg.meta.insert("spawnLabel".into(), p.name.clone());
+        }
+        let task = one_name(&input.task);
+        if !task.is_empty() {
+            // Named by its lead, and named again as its lead sends it on.
+            cfg.name = task.clone();
+            cfg.auto_title = task;
         }
         if !input.step.is_empty() {
             cfg.meta.insert("spawnStep".into(), input.step.clone()); // the call that asked: the UI draws it there
@@ -779,6 +787,16 @@ pub fn fail_report(reg: &Registry, kind: &str, err: &str, step: &str, retries: i
         out += &format!(". To sign in again, {}", login_hint(reg, &migrated(kind).0));
     }
     out
+}
+
+/// A name a lead gave its agent, on one line and no longer than a list
+/// has room for.
+fn one_name(s: &str) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    match s.char_indices().nth(60) {
+        Some((i, _)) => format!("{}…", s[..i].trim_end()),
+        None => s,
+    }
 }
 
 /// The first line of s, cut to 200 characters (host.go's firstLine).

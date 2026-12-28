@@ -49,7 +49,8 @@ pub use scratch::{
     set_thread_system_tmp, set_thread_volume, system_tmp, volume_mount, volume_ready, volume_root,
 };
 pub use store::{
-    Overlay, Store, config_on_disk, keep_before, set_on_save, write_bytes, write_json,
+    Overlay, Store, config_on_disk, forget_config, keep_before, set_on_save, write_bytes,
+    write_json,
 };
 pub use time::Time;
 pub use vault::{Keys, api_key, put_api_key, vault};

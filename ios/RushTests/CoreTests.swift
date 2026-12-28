@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -97,11 +98,36 @@ struct ListTests {
             s("e", "working"), at(s("f", "idle", at: "2026-12-20T09:00:00Z"), "/Users/x/src/blog"),
         ]])
         #expect(b.needs.map(\.session.id) == ["b"])
-        #expect(b.working.map(\.session.id) == ["e"])
+        #expect(b.working.map(\.session.id) == ["a", "e"])
         let l = b.sections[0].projects
         #expect(b.sections.count == 1 && l.map(\.name) == ["shop", "blog"])
-        #expect(l[0].rows.map(\.session.id) == ["a", "d"])
-        #expect(l[0].rows[0].runsWorking == 1)
+        #expect(l[0].rows.map(\.session.id) == ["d"])
+        #expect(b.working[0].runsWorking == 1)
+    }
+
+    /// Each session once, where it belongs: serve says what's finished, how
+    /// many runs work below one, and which of them asks.
+    @Test func eachSessionIsWhereItBelongs() {
+        func x(_ id: String, _ state: String, _ more: [String: Any] = [:]) -> Session {
+            Session(fields: ["id": id, "state": state, "alive": true, "cwd": "/w/shop", "updatedAt": "2026-12-21T10:00:00Z"].merging(more) { $1 },
+                    machine: "mac", account: nil)
+        }
+        let b = Board.build([[
+            x("finished", "idle", ["finished": true]), x("read", "idle"),
+            x("away", "idle", ["done": true, "finished": false]),
+            x("away-asks", "blocked", ["done": true, "needs": "approval"]),
+            x("parent", "working", ["workingRuns": 2, "alive": false]), x("run", "working", ["parent": "parent"]),
+            x("asks-for", "blocked", ["needs": "Fix it asks: Bash", "asking": "asker"]),
+            x("asker", "blocked", ["parent": "asks-for", "needs": "Bash"]),
+            // An older serve says nothing of a run on its parent.
+            x("old", "idle"), x("old-run", "working", ["parent": "old"]),
+            x("old2", "idle"), x("old2-run", "blocked", ["parent": "old2", "needs": "approval"]),
+        ]])
+        #expect(b.needs.map(\.session.id) == ["asks-for", "away-asks", "old2-run"])
+        #expect(b.working.map { "\($0.session.id) \($0.runsWorking)" } == ["old 1", "parent 2"])
+        #expect(b.finished.map(\.session.id) == ["finished"])
+        #expect(b.sections.flatMap(\.projects).flatMap(\.rows).map(\.session.id) == ["read", "old2"])
+        #expect(b.away.map(\.session.id) == ["away"])
     }
 
     /// The same project on two machines: one group that names both, or one
@@ -256,7 +282,7 @@ struct TranscriptTests {
         ])
         let l = t.items.map { i -> String in
             switch i.kind {
-            case .you(let t, _): "you: \(t)"
+            case .you(let t, _, _): "you: \(t)"
             case .note(let f, let t, let bad): "\(f)\(bad ? "!" : ""): \(t.prefix(20))"
             default: "?"
             }
@@ -309,5 +335,204 @@ struct TranscriptTests {
         #expect(t.approvals.count == 1)
         t.apply("answered", ["ID": "q1"], machine: "mac", account: nil)
         #expect(t.approvals.isEmpty)
+    }
+}
+
+struct ShowingTests {
+    private func play(_ l: [(String, JSON)]) -> Transcript {
+        var t = Transcript()
+        for (k, v) in l { t.apply(k, v, machine: "mac", account: nil) }
+        return t
+    }
+
+    private let shot: JSON = ["MediaType": "image/png", "Ref": "abc.png", "Width": 640, "Height": 480]
+
+    @Test func picturesComeWithWhatTheyreIn() {
+        let t = play([
+            ("sent", ["Text": "look", "Images": ["/tmp/a.png"]]),
+            ("message", ["Role": "user", "ID": "u", "Parts": [["Kind": 0, "Text": "look"], ["Kind": 4, "Image": shot]]]),
+            ("message", ["Role": "user", "ID": "v", "Parts": [["Kind": 4, "Image": shot]]]),
+            ("message", ["Role": "assistant", "Parts": [["Kind": 2, "Call": ["ID": "c", "Kind": 2, "Name": "Read", "Input": ["Path": "/a/b.png"]]]]]),
+            ("message", ["Role": "user", "Parts": [["Kind": 3, "Output": ["CallID": "c", "Text": "", "Images": [shot]]]]]),
+        ])
+        #expect(t.items.count == 3, "told twice, once with its picture; one with only a picture; the read")
+        for i in t.items.prefix(2) {
+            guard case .you(_, _, let p) = i.kind else { Issue.record("not yours"); return }
+            #expect(p == [Pic(source: .ref("abc.png"), width: 640, height: 480)])
+        }
+        // And in the copy it's saved as.
+        guard case .step(let s)? = Transcript(saved: t.saved(last: 9)).items.last?.kind else { Issue.record("no step"); return }
+        #expect(s.output?.images.first?.width == 640)
+    }
+
+    @Test func anAgentHasItsOwnRow() {
+        func call(_ id: String, _ kind: Int, _ name: String) -> (String, JSON) {
+            ("message", ["Role": "assistant", "Parts": [["Kind": 2, "Call": ["ID": .string(id), "Kind": .number(Double(kind)), "Name": .string(name), "Input": ["Description": "find it"]]]]])
+        }
+        let r = play([call("a", 1, "Bash"), call("b", 11, "Task"), call("c", 15, "mcp__rush__spawn_agent"), call("d", 1, "Bash")]).rows(last: 9, atWork: true) { MDBlock.parse($0) }.rows
+        let kinds = r.map { row in
+            switch row.kind {
+            case .steps(let l): "steps \(l.count)"
+            case .agent(let s): "agent \(s.id)"
+            default: "?"
+            }
+        }
+        #expect(kinds == ["steps 1", "agent b", "agent c", "steps 1"])
+    }
+
+    @Test(arguments: [
+        ("a\nb\nc", "a\nx\nc", [" a", "-b", "+x", " c"]), ("", "new", ["+new"]), ("gone", "", ["-gone"]),
+        ("a\nb", "a\nb\nc", [" a", " b", "+c"]), ("same", "same", [" same"]),
+    ])
+    func aDiffIsWhatChanged(_ old: String, _ new: String, _ want: [String]) { #expect(Patch.changed(old, new) == want) }
+
+    @Test(arguments: [
+        ("rs", "let x = \"héllo\"; // done — ok"), ("swift", "/* open"), ("py", "s = 'it\\'s' # 日本"), ("ts", "const a = `x ${y}` + 0x1F"),
+        ("json", "{\"a\": [1, true, \"b\\"), ("sh", "echo $HOME # x"), ("sql", "select 1 -- all"), ("", "plain"), ("rs", "'"), ("c", "\""), ("yaml", "a: b"), ("rs", ""),
+    ])
+    func coloursNeverChangeTheText(_ language: String, _ code: String) {
+        #expect(String(Highlight.text(code, language).characters) == code)
+        var end = 0
+        for (r, _) in Highlight.marks(code, language) {
+            #expect(r.lowerBound >= end && r.upperBound <= code.utf8.count && !r.isEmpty)
+            end = r.upperBound
+        }
+    }
+
+    @Test func codeIsReadAsItsLanguage() {
+        let s = "let n = 42 // http://x", b = Array(s.utf8)
+        let m = Highlight.marks(s, "rs").map { (String(decoding: b[$0.0], as: UTF8.self), $0.1) }
+        #expect(m.map(\.0) == ["let", "42", "// http://x"])
+        #expect(m.map(\.1) == [.word, .number, .comment])
+        #expect(Highlight.language("/a/b.d/main.rs") == "rs" && Highlight.language("Dockerfile") == "sh" && Highlight.language("LICENSE") == "license")
+    }
+
+    @Test func listsKeepTheirShape() {
+        let b = MDBlock.parse("- one\n  - deep\n    more of it\n    1. deeper\n- [x] done\n\n- [ ] not yet\n\nafter")
+        guard case .list(let l)? = b.first else { Issue.record("no list"); return }
+        #expect(l.map { String($0.text.characters) } == ["one", "deep more of it", "deeper", "done", "not yet"])
+        #expect(l.map(\.depth) == [0, 1, 2, 0, 0])
+        #expect(l.map(\.ticked) == [nil, nil, nil, true, false])
+        #expect(l[2].number == 1)
+        #expect(b.count == 2)
+    }
+
+    @Test func fencesPicturesAndTables() {
+        let b = MDBlock.parse("See:\n```rust\nfn a() {}\n```\n![the list](/tmp/list.png)\nWord\n| a | b |\n|---|---|\n| 1 | 2 |")
+        #expect(b.count == 5, "\(b)")
+        guard b.count == 5, case .code(let c, let l) = b[1], case .image(let p, let alt) = b[2] else { Issue.record("\(b)"); return }
+        #expect(c == "fn a() {}" && l == "rust" && p == "/tmp/list.png" && alt == "the list")
+    }
+
+    @Test(arguments: [
+        ("Saved `/a/shot.png` and [notes](docs/plan.md), again `/a/shot.png`.", ["/a/shot.png", "docs/plan.md"]),
+        ("On [the web](https://x.y/a.md), `*.png`, `cargo test`", []),
+    ])
+    func filesNamed(_ t: String, _ want: [String]) { #expect(FileChips.named(t) == want) }
+
+    @Test func aHitIsFoundInItsRow() {
+        let rows = play([
+            ("message", ["Role": "assistant", "ID": "a", "Parts": [["Kind": 0, "Text": "nothing here"]]]),
+            ("message", ["Role": "assistant", "ID": "b", "Parts": [["Kind": 0, "Text": "The  Quick\nbrown fox jumps"]]]),
+        ]).rows(last: 9, atWork: false) { MDBlock.parse($0) }.rows
+        let hit = { (s: String) in Hit(["who": "agent", "snippet": .string(s), "at": 5, "ref": "t1"]) }
+        #expect(PastView.place(hit("…quick brown fox"), "brown", rows) == "b:0")
+        #expect(PastView.place(hit("said otherwise"), "fox quick", rows) == "b:0", "by the words when the text differs")
+        #expect(PastView.place(hit("zzz"), "zzz", rows) == nil)
+    }
+
+    /// As serve seals it: nonce, words, tag (body in apns.rs).
+    @Test func onlyItsKeyOpensANotice() throws {
+        let mine = Data(repeating: 7, count: 32), other = Data(repeating: 8, count: 32)
+        let words = Data(#"{"title":"fix","session":"ab"}"#.utf8)
+        let sealed = try AES.GCM.seal(words, using: SymmetricKey(data: mine)).combined!
+        let box = try AES.GCM.SealedBox(combined: sealed)
+        let got = Seal.open(box, ["x": other, "y": mine])
+        #expect(got?.account == "y" && got?.note["session"] == "ab")
+        #expect(Seal.open(box, ["x": other]) == nil)
+    }
+}
+
+struct OutgoingTests {
+    private func out(_ t: String, held: Set<String> = [], queued: Int = 0) -> Outgoing {
+        var o = Outgoing(text: t, pictures: [], steer: false)
+        o.held = held
+        o.queued = queued
+        return o
+    }
+
+    private func you(_ id: String, _ t: String) -> Row { Row(id: id, rev: 0, kind: .you(t, images: 0, pics: [])) }
+
+    /// What you sent stays on screen until the conversation has it, and
+    /// then isn't there twice.
+    @Test func itGoesOnceTheConversationHasIt() {
+        #expect(Outgoing.left([out("Yes")], rows: [], queue: []).count == 1)
+        #expect(Outgoing.left([out("Yes")], rows: [you("a", "Yes")], queue: []).isEmpty)
+        #expect(Outgoing.left([out("look")], rows: [you("a", "[Image #1] look ")], queue: []).isEmpty)
+    }
+
+    /// An older message that says the same isn't this one.
+    @Test func anOlderOneLikeItIsNotIt() {
+        #expect(Outgoing.left([out("Yes", held: ["a"])], rows: [you("a", "Yes")], queue: []).count == 1)
+        #expect(Outgoing.left([out("Yes", held: ["a"])], rows: [you("a", "Yes"), you("b", "Yes")], queue: []).isEmpty)
+        #expect(Outgoing.left([out("Yes", queued: 1)], rows: [], queue: ["Yes"]).count == 1)
+    }
+
+    /// Said twice is twice: each arrival takes one away.
+    @Test func eachArrivalIsOne() {
+        #expect(Outgoing.left([out("Yes"), out("Yes")], rows: [you("a", "Yes")], queue: []).count == 1)
+        #expect(Outgoing.left([out("Yes"), out("Yes")], rows: [], queue: ["Yes"]).count == 1)
+        #expect(Outgoing.left([out("Yes"), out("Yes")], rows: [], queue: ["Yes", "Yes"]).isEmpty)
+    }
+}
+
+struct FilesTests {
+    private func file(_ path: String, _ kind: MadeFile.Kind, _ hoursAgo: Double, kept: Bool = false) -> MadeFile {
+        let p = path.split(separator: "/").map(String.init)
+        return MadeFile(
+            path: "/w/" + path, name: p.last!, folder: p.dropLast().joined(separator: "/"), kept: kept, bytes: 10,
+            modified: now.addingTimeInterval(-hoursAgo * 3600), kind: kind)
+    }
+
+    private let now = Date(timeIntervalSince1970: 1_790_000_000)
+    private var all: [MadeFile] {
+        [file("src/a.rs", .code, 30), file("shots/b.png", .image, 50, kept: true), file("shots/c.png", .image, 1, kept: true), file("plan.md", .document, 24 * 60, kept: true)]
+    }
+
+    /// Each file is under one heading, the newest first in it.
+    @Test(arguments: [
+        (FileGrouping.kind, ["Pictures: c.png b.png", "Documents: plan.md", "Code: a.rs"]),
+        (FileGrouping.folder, ["shots: c.png b.png", "src: a.rs", "Kept for This Session: plan.md"]),
+        (FileGrouping.recent, ["Today: c.png", "Yesterday: a.rs", "This Week: b.png", "Earlier: plan.md"]),
+    ])
+    func grouped(_ by: FileGrouping, _ want: [String]) {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        #expect(by.groups(all, now: now, calendar: utc).map { "\($0.title): \($0.files.map(\.name).joined(separator: " "))" } == want)
+    }
+
+    @Test func foundByNameFolderOrType() {
+        func found(_ q: String) -> Set<String> { Set(FileGrouping.kind.groups(all, matching: q).flatMap(\.files).map(\.name)) }
+        #expect(found("SHOTS") == ["b.png", "c.png"])
+        #expect(found("plan") == ["plan.md"])
+        #expect(found("code") == ["a.rs"])
+        #expect(found("nothing").isEmpty)
+    }
+}
+
+struct HitTests {
+    /// What was found reads as words, and what was looked for is still there.
+    @Test(arguments: [
+        ("/Users/me/src/app/src/theme.rs", "theme", "src/theme.rs"),
+        ("/Users/me/marmalade/app/src/theme.rs", "marmalade", "marmalade/app/src/theme.rs"),
+        ("see https://a.example/b/c/d for it", "see", "see https://a.example/b/c/d for it"),
+        ("... - The background follows the **theme**, in `src/theme.rs` - light stays white", "theme", "... The background follows the theme, in src/theme.rs · light stays white"),
+        ("## What changed\n| Screen | Before |\n|---|---|\n| Settings | 61 ms |", "settings", "What changed · Screen · Before · Settings · 61 ms"),
+        ("- [x] Redraw [the plan](docs/plan.md)", "plan", "Redraw the plan"),
+        ("a well-known 3 * 4 and x-y", "known", "a well-known 3 * 4 and x-y"),
+        ("plain words", "", "plain words"),
+    ])
+    func readsAsWords(_ s: String, _ q: String, _ want: String) {
+        #expect(Hit.plain(s, finding: q) == want)
     }
 }

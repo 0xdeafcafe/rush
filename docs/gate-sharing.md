@@ -8,7 +8,8 @@ job held haven's only slot while it waited in rush's.
 
 ## Rules
 
-1. **CPU is never queued.** A gated run starts at once. The holder (the
+1. **CPU is only queued for heavy builds on a loaded machine.** A gated
+   run starts at once, but for the turns below. The holder (the
    `rush gate run` / `rush gate hold` process that already stays alive
    beside the run) lowers the priority of the run's whole process tree as
    it ages: nice 0 at start, 5 after 30s of running, 10 after 2 min, 15
@@ -18,6 +19,20 @@ job held haven's only slot while it waited in rush's.
    before anything gets pushed back; a long typecheck keeps running on
    spare CPU. Never `taskpolicy -b`: on Apple Silicon background QoS
    pins a process to the 2 efficiency cores.
+
+   Rust-only, 2026-12-27: heavy builds take turns. A heavy run expected
+   to need more than 1 GiB, and not quick, waits while the 1-minute load average is above
+   the core count and `max(cores / 4, 1)` such runs already go (a paused
+   one not counted), for at most 90 seconds from taking its ticket (agents'
+   shell tools give up after 2 minutes). Quick: the last runs of the same
+   command line in the same folder took a median under 45 s, or, never run,
+   it names one package or test file (DESIGN.md). A run
+   waiting for its turn is out of the line for memory, so nothing waits
+   behind it. A run inside a gated one never waits: `RUSH_GATE_HELD`
+   passes it straight through, and one that lost that but has a running
+   ticket's holder above it takes no turn. Tickets carry the command on a
+   sixth line, and `quick` on a seventh, which Go rush's reading ignores; Go's own runs take no
+   turns and hold no place.
 
 2. **Memory is the only thing a run waits for, and waiting is fair by
    agent.** Each gated program has a memory estimate (defaults: tsc/tsgo

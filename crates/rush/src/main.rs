@@ -59,7 +59,7 @@ const USAGE: &str = "rush — a lighter agents view for Claude Code
   rush update      install the newest rush (brew, or its GitHub release)
   rush changelog   what's new in this rush, or in [version], from its GitHub release
   rush reload      reload every running rush view in place, as #reload does, and
-                   restart every agent on an older rush, each once it's between turns
+                   move every agent on an older rush onto this one, their work running on
   rush menubar     put rush in the menu bar: usage, what's working, and
                     questions you can answer from their notification
   rush menubar off take it out again

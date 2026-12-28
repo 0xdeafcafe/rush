@@ -8,21 +8,43 @@ struct RowView: View, Equatable {
     nonisolated static func == (a: RowView, b: RowView) -> Bool { a.row == b.row }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let m = row.mark { MarkRow(mark: m) }
+            said
+        }
+    }
+
+    @ViewBuilder
+    private var said: some View {
         switch row.kind {
-        case .you(let text, let images):
-            YouBubble(text: text, images: images)
+        case .you(_, let images, let pics) where row.reply != nil:
+            ReplyBubble(reply: row.reply!, images: images, pics: pics)
+        case .you(let text, let images, let pics):
+            YouBubble(text: text, images: images, pics: pics).padding(.top, 10)
         case .note(let from, let text, let failed):
             NoteRow(from: from, text: text, failed: failed)
         case .say(let blocks, let text):
-            MarkdownView(blocks: blocks)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(.rect)
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-                    ShareLink(item: text)
+            VStack(alignment: .leading, spacing: 10) {
+                if !blocks.isEmpty {
+                    MarkdownView(blocks: blocks)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                        .contextMenu {
+                            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                            ShareLink(item: text)
+                        }
                 }
+                if let d = row.block {
+                    DecidedRow(block: d)
+                    if !d.after.isEmpty { MarkdownView(blocks: MDBlock.parse(d.after)).frame(maxWidth: .infinity, alignment: .leading) }
+                }
+                let files = FileChips.named(text)
+                if !files.isEmpty { FileChips(paths: files) }
+            }
         case .steps(let steps):
             StepsRow(steps: steps)
+        case .agent(let step):
+            AgentRow(step: step)
         case .plan(let todos):
             PlanRow(todos: todos)
         case .error(let e):
@@ -31,9 +53,41 @@ struct RowView: View, Equatable {
     }
 }
 
+/// Between messages said long apart: when what follows was said.
+private struct MarkRow: View {
+    let mark: Row.Mark
+
+    var body: some View {
+        HStack(spacing: 10) {
+            line
+            switch mark {
+            case .time(let d): Text(Self.words(d))
+            case .missing: Text("Loading what's between…")
+            }
+            line
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var line: some View { Rectangle().fill(.quaternary).frame(height: 1) }
+
+    static func words(_ d: Date) -> String {
+        let c = Calendar.current, t = d.formatted(date: .omitted, time: .shortened)
+        if c.isDateInToday(d) { return "Today, \(t)" }
+        if c.isDateInYesterday(d) { return "Yesterday, \(t)" }
+        if let n = c.dateComponents([.day], from: d, to: .now).day, n < 7 { return "\(d.formatted(.dateTime.weekday(.wide))), \(t)" }
+        return "\(d.formatted(.dateTime.day().month(.wide))), \(t)"
+    }
+}
+
 struct YouBubble: View {
     let text: String
     var images = 0
+    var pics: [Pic] = []
     @State private var all = false
 
     /// Without the "[Image #1]" that stands for a picture: those are
@@ -47,16 +101,18 @@ struct YouBubble: View {
             Spacer(minLength: 44)
             VStack(alignment: .trailing, spacing: 6) {
                 if !words.isEmpty { Text(words).lineLimit(all ? nil : 12) }
-                if images > 0 {
+                if !pics.isEmpty {
+                    PictureStrip(pics: pics)
+                } else if images > 0 {
                     Label("\(images) image\(images == 1 ? "" : "s")", systemImage: "photo").font(.footnote).foregroundStyle(.secondary)
                 }
                 if long && !all {
                     Button("Show all") { all = true }.font(.footnote.weight(.medium)).buttonStyle(.borderless)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 18))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(Color.codeBackground, in: .rect(cornerRadius: 22, style: .continuous))
             .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
         }
     }
@@ -106,6 +162,65 @@ struct NoteRow: View {
     }
 }
 
+/// An agent this one put to work: what it's on or what came of it, its
+/// whole conversation a tap away.
+struct AgentRow: View {
+    let step: Step
+    @Environment(ConversationModel.self) private var model: ConversationModel?
+    @State private var open: Wrapped?
+    @State private var picked = false
+
+    private var sub: JSON? { model?.subs[step.id] }
+
+    /// One sent to the background has answered already, and is at work still.
+    private var working: Bool {
+        if let s = sub?["state"].string.nonEmpty { return SessionState(rawValue: s)?.atWork ?? (s == "running") }
+        return step.running || model?.openTasks.contains { $0["CallID"].string == step.id } == true
+    }
+
+    private var asks: Bool { sub?["state"].string == "blocked" }
+
+    var body: some View {
+        Button(action: act) {
+            HStack(alignment: .top, spacing: 10) {
+                Group {
+                    if working { ProgressView().controlSize(.small) } else {
+                        Image(systemName: asks ? "exclamationmark.bubble.fill" : step.failed ? "xmark.circle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(asks ? AnyShapeStyle(Rush.attention) : step.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    }
+                }
+                .frame(width: 20, height: 20)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(said).font(.footnote).foregroundStyle(asks ? AnyShapeStyle(Rush.attention) : AnyShapeStyle(.secondary)).lineLimit(2).multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).frame(height: 20)
+            }
+            .padding(12)
+            .background(Color.codeBackground, in: .rect(cornerRadius: 14, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .sheet(item: $open) { w in if let model { SubagentSheet(model: model, sub: w.v) } }
+        .sheet(isPresented: $picked) { StepSheet(step: step) }
+    }
+
+    private var name: String { sub?["description"].string.nonEmpty ?? step.call.what }
+
+    private var said: String {
+        let who = [step.call.more, Words.model(sub?["model"].string ?? "")].filter { !$0.isEmpty }.joined(separator: " · ")
+        let state = asks ? "Needs you" : working ? "Working" : step.failed ? "Failed" : "Finished"
+        let now = sub?["activity"].string.split(separator: "\n").first.map(String.init)?.replacing(/[*`#]+/, with: "") ?? ""
+        return [who, now.isEmpty ? state : asks || step.failed ? state + ": " + now : now].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func act() {
+        guard let sub, let model else { picked = true; return }
+        if let h = sub["hosted"].string.nonEmpty { model.open(hosted: h, name: name) } else { open = Wrapped(v: sub) }
+    }
+}
+
 /// A run of tool calls in one line: how many of what, or the one that's
 /// running. Open, a line each; a call's own input and output is a sheet.
 struct StepsRow: View {
@@ -119,22 +234,25 @@ struct StepsRow: View {
             Button {
                 if steps.count == 1 { picked = steps[0] } else { open.toggle() }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     mark
                     Text(words).lineLimit(1).truncationMode(words.hasPrefix("~/") ? .middle : .tail)
                     if failures > 0 { Text("\(failures) failed").foregroundStyle(.red) }
-                    Spacer(minLength: 4)
+                    if running == nil { Counts(added: steps.reduce(0) { $0 + $1.call.added }, removed: steps.reduce(0) { $0 + $1.call.removed }) }
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(open ? 90 : 0))
+                    Spacer(minLength: 0)
                 }
-                .font(.subheadline)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(minHeight: 44)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            // As tall to a finger as ever, and a line to the eye.
+            .padding(.vertical, -10)
             if open {
                 ForEach(steps.prefix(most)) { s in
                     Button { picked = s } label: { line(s) }.buttonStyle(.plain)
@@ -147,6 +265,8 @@ struct StepsRow: View {
                         .buttonStyle(.borderless)
                 }
             }
+            let pics = steps.flatMap { $0.output?.images ?? [] }
+            if !pics.isEmpty { PictureStrip(pics: Array(pics.suffix(12))).padding(.vertical, 4) }
         }
         .sheet(item: $picked) { StepSheet(step: $0) }
     }
@@ -157,11 +277,9 @@ struct StepsRow: View {
     @ViewBuilder
     private var mark: some View {
         if running != nil {
-            ProgressView().controlSize(.small).frame(width: 20)
+            ProgressView().controlSize(.mini)
         } else {
-            Image(systemName: steps.count == 1 ? steps[0].call.kind.symbol : "square.stack.3d.up")
-                .font(.footnote)
-                .frame(width: 20)
+            Image(systemName: failures == steps.count ? "xmark" : "checkmark").font(.caption2.weight(.semibold))
         }
     }
 
@@ -185,15 +303,15 @@ struct StepsRow: View {
         return order.sorted { n[$0]! > n[$1]! }.prefix(3).map { w in
             let c = n[w]!, s = c == 1 ? "" : "s"
             return switch w {
-            case "command": "\(c) command\(s)"
-            case "read": "\(c) file\(s) read"
-            case "edit": "\(c) edit\(s)"
-            case "search": "\(c) search\(c == 1 ? "" : "es")"
-            case "web": "\(c) web page\(s)"
-            case "agent": "\(c) agent\(s)"
-            default: c == 1 ? "1 other tool" : "\(c) other tools"
+            case "command": "ran \(c) command\(s)"
+            case "read": "read \(c) file\(s)"
+            case "edit": "made \(c) edit\(s)"
+            case "search": "searched \(c == 1 ? "once" : "\(c) times")"
+            case "web": "opened \(c) web page\(s)"
+            case "agent": "started \(c) agent\(s)"
+            default: "used \(c) other tool\(s)"
             }
-        }.joined(separator: " · ")
+        }.joined(separator: ", ").firstUp
     }
 
     private func line(_ s: Step) -> some View {
@@ -205,7 +323,8 @@ struct StepsRow: View {
             Text(s.call.what).font(.footnote).lineLimit(1).truncationMode(s.call.what.hasPrefix("~/") ? .middle : .tail)
             Spacer(minLength: 4)
             if s.running { ProgressView().controlSize(.mini) }
-            Text(s.call.more).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+            if s.call.added + s.call.removed > 0 { Counts(added: s.call.added, removed: s.call.removed) }
+            else { Text(s.call.more).font(.caption).foregroundStyle(.tertiary).lineLimit(1) }
         }
         .foregroundStyle(.secondary)
         .frame(minHeight: 44)
@@ -222,15 +341,16 @@ struct StepSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    CallBody(call: step.call)
-                    if let o = step.output { OutputView(output: o) }
+                    // What came of an edit shows the same lines, numbered.
+                    if step.output?.patches.isEmpty ?? true { CallBody(call: step.call) }
+                    if let o = step.output { OutputView(output: o, language: step.call.kind == .read ? Highlight.language(step.call.input["Path"].string) : "") }
                     else if step.running { Label("Still running", systemImage: "hourglass").foregroundStyle(.secondary) }
                     else { Text("No output was kept.").foregroundStyle(.secondary) }
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle(step.call.name)
+            .navigationTitle(step.call.title.nonEmpty ?? Words.tool(step.call.name))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
         }
@@ -252,17 +372,17 @@ struct CallBody: View {
                     Text(Words.home(i["Cwd"].string) + (i["Background"].bool ? " · in the background" : ""))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if wrap { WrappedCode(text: i["Command"].string) } else { CodeBlock(text: i["Command"].string, lines: 30) }
+                if wrap { WrappedCode(text: i["Command"].string) } else { CodeBlock(text: i["Command"].string, lines: 30, language: "sh") }
             case .edit:
                 ForEach(Array(i["Edits"].array.enumerated()), id: \.offset) { _, e in
-                    path(e["Path"].string.nonEmpty ?? i["Path"].string)
-                    DiffView(lines: e["Old"].string.split(separator: "\n", omittingEmptySubsequences: false).map { "- " + $0 }
-                        + e["New"].string.split(separator: "\n", omittingEmptySubsequences: false).map { "+ " + $0 })
+                    let p = e["Path"].string.nonEmpty ?? i["Path"].string
+                    path(p)
+                    DiffView(Patch(path: p, lines: Patch.changed(e["Old"].string, e["New"].string)))
                 }
                 if i["Edits"].array.isEmpty { path(i["Path"].string) }
             case .write:
                 path(i["Path"].string)
-                if !i["Content"].string.isEmpty { CodeBlock(text: i["Content"].string, lines: 30) }
+                if !i["Content"].string.isEmpty { CodeBlock(text: i["Content"].string, lines: 30, language: Highlight.language(i["Path"].string)) }
             case .read, .note, .delete:
                 path(i["Path"].string)
             case .move:
@@ -311,16 +431,19 @@ struct WrappedCode: View {
 
 struct OutputView: View {
     let output: CallOutput
+    /// What its text is written in, for one that read a file.
+    var language = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let x = output.exit, x != 0 { Text("Exit \(x)").font(.footnote.bold()).foregroundStyle(.red) }
             ForEach(Array(output.patches.enumerated()), id: \.offset) { _, p in
                 Text(Words.home(p.path)).font(.footnote.monospaced()).foregroundStyle(.secondary)
-                DiffView(lines: p.lines)
+                DiffView(p)
             }
+            PictureStrip(pics: output.images)
             if !output.text.isEmpty {
-                CodeBlock(text: output.text, lines: 40)
+                CodeBlock(text: output.text, lines: 40, language: language)
                 if output.cut { Text("The rest is in rush on the machine.").font(.footnote).foregroundStyle(.secondary) }
             }
             if output.isError, !output.stderr.isEmpty, output.stderr != output.text { CodeBlock(text: output.stderr, lines: 40) }
@@ -373,4 +496,9 @@ struct Todos: View {
             }
         }
     }
+}
+
+extension String {
+    /// With its first letter a capital, the rest as it is.
+    var firstUp: String { prefix(1).uppercased() + dropFirst() }
 }

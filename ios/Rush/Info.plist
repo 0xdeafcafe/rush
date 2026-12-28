@@ -18,9 +18,10 @@
 			<key>CFBundleURLSchemes</key><array><string>rush</string></array>
 		</dict>
 	</array>
+	<key>RushSharedKeychain</key><string>$(AppIdentifierPrefix)red.forbes.rush.shared</string>
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>LSRequiresIPhoneOS</key><true/>
-	<key>NSCameraUsageDescription</key><string>Rush scans the pairing code your Mac shows in Settings › Remote.</string>
+	<key>NSCameraUsageDescription</key><string>Rush scans the pairing code your Mac shows in Settings › Remote, and takes pictures to send to an agent.</string>
 	<key>NSPhotoLibraryUsageDescription</key><string>Pick images to send to an agent.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>Rush reaches rush serve on your Mac over your tailnet or local network.</string>
 	<key>NSAppTransportSecurity</key>

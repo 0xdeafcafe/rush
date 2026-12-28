@@ -195,9 +195,8 @@ fn changes_now(s: &Session, kids: &Kids) -> Vec<FileChange> {
                 fc.turns.push(t.n);
             }
             fc.by(&who);
-            let o = st.out();
             let step_ref = format!("t{}:s:{}", t.n, st.id);
-            if o.created {
+            if st.created() {
                 let content = st.call().input.content.clone();
                 fc.new = true;
                 fc.add += content.lines().count() as i64;
@@ -205,7 +204,7 @@ fn changes_now(s: &Session, kids: &Kids) -> Vec<FileChange> {
                 fc.new_from = step_ref;
                 continue;
             }
-            for p in o.patches {
+            for p in st.patches() {
                 for l in &p.lines {
                     if l.starts_with('+') {
                         fc.add += 1;
@@ -213,7 +212,7 @@ fn changes_now(s: &Session, kids: &Kids) -> Vec<FileChange> {
                         fc.del += 1;
                     }
                 }
-                fc.patches.push(p);
+                fc.patches.push(p.clone());
                 fc.from.push(step_ref.clone());
             }
         }

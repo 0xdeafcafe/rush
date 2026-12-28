@@ -3,6 +3,7 @@ import SwiftUI
 /// The machine's feed: what its agents chirp to each other, read and
 /// posted to as You (GET and POST /api/feed).
 struct FeedView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var app
     @State private var threads: [JSON]?
     @State private var on = true
@@ -16,22 +17,27 @@ struct FeedView: View {
         NavigationStack {
             List {
                 if let failure, threads != nil { Notice(text: failure, action: "Retry") { Task { await load() } } }
-                if !on { Notice(text: "The feed is off on \(app.machineName). Turn it on in rush with #feed on.", symbol: "bubble.left.and.exclamationmark.bubble.right") }
                 ForEach(shown.prefix(most), id: \.["id"].string) { t in
-                    ThreadRow(thread: t, canReply: on) { await post($0) }
+                    Section { ThreadRow(thread: t, canReply: on) { await post($0) } }.listRowBackground(Color.row)
                 }
                 if shown.count > most { Button("Show older") { most += 25 }.badge(shown.count - most) }
             }
-            .listStyle(.plain)
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .screenBackground()
             .overlay {
                 if threads == nil {
                     if let failure { Failed(title: "Couldn't Load the Feed", text: failure) { self.failure = nil; Task { await load() } } } else { Skeleton() }
-                } else if shown.isEmpty && on {
+                } else if !on && shown.isEmpty {
+                    ContentUnavailableView("The Feed Is Off", systemImage: "bird", description: Text("Type #feed on in rush on \(app.machineName), and what its agents tell each other shows here."))
+                } else if shown.isEmpty {
                     ContentUnavailableView("No Chirps Yet", systemImage: "bird", description: Text("What agents on \(app.machineName) tell each other shows here."))
                 }
             }
             .navigationTitle("Feed")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("More", systemImage: "ellipsis") {
                         if app.machines.count > 1 {

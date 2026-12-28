@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use rush_claude::headless::workflow::{Workflow, read_workflow, workflow_dir};
 use rush_convo::{Decode, Job, Session, Status, Subagent, Subagents, Tail};
-use rush_core::adapter::{RunState, SubagentRun, SubagentRuns};
+use rush_core::adapter::{RunState, RunsNow, SubagentRun, SubagentRuns};
 use rush_core::time::Ms;
 
 use super::{agent, conn, open_key};
@@ -718,6 +718,8 @@ struct Ask {
     /// unknown: a run last written before the later was cut off by it.
     host_start: Ms,
     agent_pid: i32,
+    /// What its host says runs now, when it keeps its agent's list.
+    on: Option<Arc<RunsNow>>,
     stats: Vec<(String, String)>,
     calls: Vec<String>,
     outs: Vec<(String, Option<Tailed>)>,
@@ -894,7 +896,12 @@ impl Ask {
             }
         }
         if !self.path.is_empty() {
-            let subs = r.list.list(&self.path);
+            let mut subs = r.list.list(&self.path);
+            if let Some(on) = &self.on {
+                for sa in &mut subs {
+                    on.rename(&sa.id, &mut sa.description);
+                }
+            }
             if !subs.is_empty() {
                 if r.follow.is_none() {
                     r.follow = reg.follow_runs(&self.kind);
@@ -905,6 +912,7 @@ impl Ask {
                     // is working, not done (only a real end ends it).
                     f.set_alive(!self.gone);
                     f.set_since(self.since());
+                    f.set_now(self.on.clone());
                     f.update_runs(&self.path, &sub_runs(&subs));
                     got.follow = Some(f.clone_runs());
                 }
@@ -1319,18 +1327,20 @@ pub fn runs<'a>(m: &'a mut Model, key: &str) -> &'a mut Runs {
 
 /// Takes the steps that ran an agent as the worker that read the whole
 /// conversation worked them out, when they're of the session open now:
-/// the first refresh after it needn't look at every step.
+/// the first refresh after it needn't look at every step, nor the one
+/// after the next step lands.
 pub fn prime_spawns(m: &mut Model, key: &str, sp: crate::worker::SpawnSteps) {
     let Some(v) = m.session.as_ref().filter(|v| v.key == key) else {
         return;
     };
-    if (v.sess.serial(), v.sess.step_ver()) != sp.0 {
+    if (v.sess.serial(), v.sess.step_ver()) != sp.of {
         return;
     }
     let Some(c) = m.kept.get::<super::Core>().conns.get_mut(key) else {
         return;
     };
-    c.runs.spawn_steps = sp;
+    c.runs.spawn_seen = (sp.of.0, sp.seen);
+    c.runs.spawn_steps = (sp.of, sp.ids);
 }
 
 /// The subagent tasks have that no listed run has (jobSubs): an agent
@@ -1690,6 +1700,11 @@ impl Runs {
         }
         // When its transcript last grew: known without reading it.
         let last = sa.modified;
+        // Its agent's own list says it runs, whatever was said before.
+        let on = self.follow().and_then(|f| f.runs_now());
+        if on.is_some_and(|n| n.ids.contains(&sa.id)) {
+            return (String::new(), true);
+        }
         let mut status = s
             .task_status
             .get(sa.id.as_str())
@@ -1732,7 +1747,11 @@ impl Runs {
         let (mut live, ended) = f.going(&sa.id, &sa.tool_use_id, last, now);
         // Its call still open says nothing once its session's agent has
         // gone, or started again since the run last wrote.
-        if st.is_some_and(|st| st.status == Status::Running) && !f.gone() && !f.cut(last) {
+        if st.is_some_and(|st| st.status == Status::Running)
+            && !f.gone()
+            && !f.cut(last)
+            && on.is_none_or(|n| n.in_turn)
+        {
             live = true;
         }
         if live {
@@ -1952,6 +1971,14 @@ pub fn refresh(m: &mut Model, key: &str) {
     } else {
         (0, 0)
     };
+    let i = &conn(m, key).info;
+    let on = (rush && claude && i.proto >= 3).then(|| {
+        Arc::new(RunsNow {
+            ids: i.background.iter().cloned().collect(),
+            in_turn: matches!(i.state.as_str(), "working" | "blocked"),
+            names: i.sub_names.clone(),
+        })
+    });
     let Model { session, kept, .. } = m;
     let Some(v) = session.as_ref().filter(|v| v.key == key) else {
         return;
@@ -1969,6 +1996,10 @@ pub fn refresh(m: &mut Model, key: &str) {
             path: path.clone(),
             ..Runs::default()
         };
+    }
+    // Its host's word at once, not with the next reading.
+    if let Some(f) = r.follow.as_mut() {
+        f.set_now(on.clone());
     }
     // What's known without the disk: the runs only tasks say.
     r.rebuild(s, claude);
@@ -2348,6 +2379,7 @@ pub fn refresh(m: &mut Model, key: &str) {
         gone,
         host_start,
         agent_pid: host_agent,
+        on,
         stats: want,
         calls,
         outs,

@@ -207,6 +207,17 @@ impl Step {
         &self.call
     }
 
+    /// The hunks the call changed, once it's back: out's, without copying
+    /// the rest of it.
+    pub fn patches(&self) -> &[rush_core::tool::Patch] {
+        self.out.as_ref().map_or(&[], |o| &o.patches)
+    }
+
+    /// Whether the call made its file: out's created.
+    pub fn created(&self) -> bool {
+        self.out.as_ref().is_some_and(|o| o.created)
+    }
+
     /// How the call came out, as rush's own: its streams, exit, the hunks it
     /// changed, the lines it read. Only its text and exit until it's back.
     pub fn out(&self) -> Output {

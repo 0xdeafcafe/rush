@@ -381,6 +381,112 @@ pub fn install(host: &dyn Host) -> Result<Release, Error> {
     res
 }
 
+/// The file in rush's folder with the version [`install_by_itself`] put the
+/// old rush back over: it isn't tried again.
+const UNDONE: &str = "rust-update-undone";
+
+/// The rush there was before [`install_by_itself`]'s last install.
+const BEFORE: &str = "rust-update-before";
+
+/// The newest release installed with nobody asking, for rush serve where
+/// that's set: None when there's nothing to do, or this rush was built
+/// from source (it's nobody's to replace). The new rush has to start
+/// (starts, given where it is); one that doesn't is taken back out, the one
+/// before put in its place, and that release left alone from then on, as
+/// nobody may be there to put it right. Rust-only.
+pub fn install_by_itself(
+    host: &dyn Host,
+    starts: &dyn Fn(&Path) -> Result<(), String>,
+) -> Option<Result<Release, Error>> {
+    let cur = current()?;
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    by_itself_at(API, &cur, &exe, &state_dir(), host, now(), starts)
+}
+
+fn by_itself_at(
+    api: &str,
+    cur: &str,
+    exe: &Path,
+    dir: &Path,
+    host: &dyn Host,
+    now: Ms,
+    starts: &dyn Fn(&Path) -> Result<(), String>,
+) -> Option<Result<Release, Error>> {
+    let (l, newer) = check_in(dir, api, cur, host, now, false);
+    let undone = std::fs::read_to_string(dir.join(UNDONE)).unwrap_or_default();
+    if !newer || undone.trim() == l.version {
+        return None;
+    }
+    host.log("update-install", json!({"why": "by itself"}));
+    let before = dir.join(BEFORE);
+    if let Err(e) = copy_as_is(exe, &before) {
+        return Some(Err(Error(format!(
+            "not updated: the rush there is couldn't be kept first: {e}"
+        ))));
+    }
+    let mut res = install_at(api, cur, exe, dir, host);
+    // Looked at whatever came of it: an install that stopped half way may
+    // have left none.
+    let at = installed_at(exe);
+    if let Err(why) = starts(&at) {
+        let to = std::fs::canonicalize(&at).unwrap_or_else(|_| exe.to_path_buf());
+        let back = copy_as_is(&before, &to);
+        let v = res.as_ref().map_or(&l.version, |r| &r.version).clone();
+        // An install that broke off may do better the next time.
+        if res.is_ok() {
+            let _ = write_file(&dir.join(UNDONE), v.as_bytes(), 0o600);
+        }
+        let mut f = json!({"version": v, "why": why});
+        if let Err(e) = &back {
+            f["err"] = json!(e.to_string());
+        }
+        host.log("update-undone", f);
+        res = Err(Error(match back {
+            Ok(()) => format!("rush v{v} doesn't start here ({why}): the one before is back"),
+            Err(e) => {
+                format!(
+                    "rush v{v} doesn't start here ({why}), nor could the one before be put back: {e}"
+                )
+            }
+        }));
+    }
+    let mut f = json!({"version": res.as_ref().map_or("", |l| l.version.as_str())});
+    if let Err(e) = &res {
+        f["err"] = Value::String(e.0.clone());
+    }
+    host.log("update-installed", f);
+    Some(res)
+}
+
+/// Where the rush installed over exe is: Homebrew puts each version in a
+/// folder of its own, and its opt link names the one installed.
+fn installed_at(exe: &Path) -> PathBuf {
+    match homebrew(exe).as_deref().and_then(|b| b.parent()?.parent()) {
+        Some(prefix) => prefix.join("opt/rush/bin/rush"),
+        None => exe.to_path_buf(),
+    }
+}
+
+/// from copied to to, dated as it was, so that a rush put back is the same
+/// one to whatever looks; whole or not at all.
+fn copy_as_is(from: &Path, to: &Path) -> io::Result<()> {
+    let dir = to.parent().unwrap_or(Path::new("."));
+    create_dir(dir)?;
+    let mut tmp = to.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::copy(from, &tmp)?;
+    let at = std::fs::metadata(from)?.modified()?;
+    std::fs::File::options()
+        .write(true)
+        .open(&tmp)?
+        .set_modified(at)?;
+    std::fs::rename(&tmp, to)
+}
+
 /// Installs the newest release over exe, when it's newer than cur, the
 /// rush that's running. By semver's order, as the check's: a nightly
 /// (0.1.0-nightly.DATE) comes before its release (0.1.0).

@@ -5,7 +5,7 @@
 //! scores only the pieces with every word, as Session::search scores
 //! them, without reading the transcript. It stands for the transcript as
 //! it was made; one that grew since is read until it's indexed again.
-//! Port of internal/convo/pieceindex.go:1-414, the same format on disk.
+//! Port of internal/convo/pieceindex.go:1-414.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -28,7 +28,9 @@ const PIECE_YOU: u8 = 0;
 const PIECE_AGENT: u8 = 1;
 const PIECE_STEP: u8 = 2;
 
-const PIECE_VERSION: &str = "rush-pieces 1";
+/// 2 has what you sent mid-turn too (Rust-only): an index from before is
+/// made again.
+const PIECE_VERSION: &str = "rush-pieces 2";
 
 /// One thing a search scores.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -78,6 +80,14 @@ fn session_pieces(s: &Session) -> Vec<Piece> {
         }
         for it in &t.items {
             match it {
+                Item::Interject(x) if !x.text.is_empty() => out.push(Piece {
+                    kind: PIECE_YOU,
+                    turn: t.n,
+                    at: t.start,
+                    r#ref: r.clone(),
+                    text: x.text.clone(),
+                    ..Piece::default()
+                }),
                 Item::Text { text, answer } if !text.is_empty() => out.push(Piece {
                     kind: PIECE_AGENT,
                     turn: t.n,

@@ -593,6 +593,14 @@ pub struct Config {
         skip_serializing_if = "is_false"
     )]
     pub restart_on_install: bool,
+    /// A new release is installed by itself, by rush serve; else it's said
+    /// and waits for you. Rust-only.
+    #[serde(
+        rename = "installUpdates",
+        deserialize_with = "lenient",
+        skip_serializing_if = "is_false"
+    )]
+    pub install_updates: bool,
     #[serde(
         rename = "trimRunningTmp",
         deserialize_with = "lenient",

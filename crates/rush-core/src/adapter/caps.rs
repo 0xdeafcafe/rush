@@ -271,6 +271,13 @@ pub trait Accounts {
     fn keep_fresh(&self, _profiles: &[Profile], _a: &Account) -> Result<bool> {
         Ok(false)
     }
+    /// Puts p's sign-in right for a session that says it's signed out,
+    /// without you: refreshed, or the newest copy put back. True when an
+    /// agent started again would be signed in; false, or why, when only
+    /// signing in again will do. It may ask the provider. Rust-only.
+    fn heal(&self, _p: &Profile) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// An agent whose profile says which account it's signed in as: the
@@ -794,6 +801,31 @@ pub trait Timeline: Send {
     fn events(&self, since: Ms) -> Vec<Happening>;
 }
 
+/// What a session's own host says runs in it now, as its agent keeps the
+/// list: the word on its subagent runs, over what the transcripts say. They
+/// miss an end that was never written (a run stopped, a message sent to one
+/// that never took it up), and call a run ended that was woken since
+/// (Rust-only).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunsNow {
+    /// The ids of what runs in the background.
+    pub ids: std::collections::HashSet<String>,
+    /// A turn is under way, which may wait on runs of its own.
+    pub in_turn: bool,
+    /// The runs given new work since they started, by id: what each does
+    /// now, its name over the one its call gave it.
+    pub names: std::sync::Arc<std::collections::BTreeMap<String, String>>,
+}
+
+impl RunsNow {
+    /// Puts the name run id goes by now in name, when it has a newer one.
+    pub fn rename(&self, id: &str, name: &mut String) {
+        if let Some(n) = self.names.get(id) {
+            name.clone_from(n);
+        }
+    }
+}
+
 /// Follows a session's transcript, and its subagent runs' own, reading only
 /// what each has gained since.
 pub trait SubagentRuns: Send {
@@ -809,6 +841,13 @@ pub trait SubagentRuns: Send {
     /// machine's processes): a run the transcripts call running then runs
     /// however long it's quiet. False when that can't be told (Rust-only).
     fn set_alive(&mut self, _alive: bool) {}
+    /// Gives what the session's host says runs now; None when it can't say
+    /// (a session rush doesn't host).
+    fn set_now(&mut self, _now: Option<std::sync::Arc<RunsNow>>) {}
+    /// What set_now gave.
+    fn runs_now(&self) -> Option<&RunsNow> {
+        None
+    }
     /// Whether a run last written at mod_time was cut off by its
     /// session's agent starting again since (set_since).
     fn cut(&self, _mod_time: Ms) -> bool {

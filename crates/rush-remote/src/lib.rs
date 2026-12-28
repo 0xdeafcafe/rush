@@ -12,6 +12,8 @@
 //! ring's cryptography (sshwire.rs, sshd.rs): nothing runs while no
 //! request comes.
 
+pub mod apns;
+mod assets;
 pub mod attach;
 pub mod client;
 pub mod config;
@@ -27,6 +29,7 @@ pub mod pair;
 pub mod plugins;
 pub mod push;
 pub mod rows;
+mod search;
 pub mod server;
 pub mod service;
 mod slim;

@@ -16,26 +16,45 @@ What it does:
   default, Settings › Sync with iCloud Keychain), so every iPhone, iPad
   and Mac on the same Apple Account gets them, end-to-end encrypted. They
   share one device token: unpairing it signs them all out.
-- **Sessions**, live from `/api/sessions/stream`: what needs you and what's
-  working, then the rest folded by project, older ones a page at a time;
-  every paired machine and what a hub reaches through its `/m/<name>` proxy.
-  With more than one machine each says which it's on, and the menu at the
-  top left shows one device or all, grouped by device then project, by
-  device, or by project; both are remembered.
+- **Home**, live from `/api/sessions/stream`: the title says where things
+  stand ("Two need you"), over one list and no tabs. What needs you comes
+  first, with its answer beside it: a command is allowed there only when all
+  of it shows and nothing else is asked, anything longer is opened first.
+  *Review Both* goes through them one after another. Then what stopped, what's
+  working (a session is while any subagent below it is), what has finished
+  and you haven't looked at, then the rest by project, and what you put
+  away. Swipe to read, put away, stop, or start another beside it: the marks
+  are the machine's own, so rush there shows the same. With more than one
+  machine each says which it's on, and the menu at the top left shows one
+  device or all, grouped by device then project, by device, or by project.
+- **Search** looks at names here and, through `/api/search`, in everything
+  said on every machine; a hit opens at its place, however long ago.
 - **A session**: the conversation from `/events?resume=1&tail=1`
   (Server-Sent Events, resumed with `Last-Event-ID`), history paged back
   from `/events/before`; approvals, questions and decisions answered in
   place; a box that sends, queues, steers, attaches images and stops; and
-  its agents, changes (git through `/api/git`) and overview.
+  its agents, changes (git through `/api/git`), files and overview.
   Until serve says a replay is over it's shown as on its way, with the
   machine's name and, after 5 seconds, that it's slow and a way to ask
   again; a copy saved from last time stays up meanwhile. Silence never
   counts as an empty conversation.
+  Pictures come after the words, once on screen, and are kept. An agent it
+  started has a row of its own that opens its conversation; edits show as
+  numbered diffs; code marks its language's words by weight; files an answer names open
+  in place. *Find* searches all of one conversation and goes back to your own
+  messages. *Files* is a gallery of what it
+  made: pictures as themselves, the rest by their first lines, by type, folder
+  or how recent. *Details* changes its model, effort and permissions. What you're
+  writing is kept, and quick replies (yours, in Settings) are over the box when it ends on a question.
 - **Feed** (read, chirp, reply,
-  resolve) and **Settings** (machines, devices with unpairing, alerts).
-- **Alerts**: serve pushes only Web Push, so the app asks iOS for
-  background refreshes and posts a local notice when a session newly
-  needs you, naming the agent, never what it asked.
+  resolve) and **Settings**, in the menu at the top left, (machines, devices with unpairing, alerts).
+- **Notifications**: at once from a machine with a push key (`rush remote
+  apns`, docs/remote.md), sealed so only this phone reads them: `RushNotify`,
+  the notification extension, opens them with the key both share in the
+  Keychain. A tap opens the session; Reply and Mark as Read are on the
+  notification (Reply asks for Face ID). Allowing something isn't: you'd be
+  allowing what you can't see. For a machine without a key the app asks iOS
+  for background refreshes and says when a session newly needs you.
 
 ## Build
 
@@ -60,7 +79,8 @@ curl -s -X POST -H "Authorization: Bearer $(RUSH_HOME=$RH rush remote token)" \
 ```
 
 Debug builds read `RUSH_PAIR` (a pairing link), `RUSH_TAB`, `RUSH_OPEN` (a
-session id) and `RUSH_FAKE_ASK` from the launch environment, so the
+session id), `RUSH_SHOW` (`agents`, `changes`, `files`, `overview`, `details`,
+`find`, `new` or `review`), `RUSH_AT` (a heading to scroll to), `RUSH_SEARCH` and `RUSH_FAKE_ASK` from the launch environment, so the
 simulator (no camera, no scripted taps) can be driven with
 `SIMCTL_CHILD_RUSH_…` variables and `xcrun simctl launch`.
 
@@ -78,6 +98,24 @@ It bumps the build number, archives with automatic signing through the
 key, and uploads; App Store Connect then processes the build for
 TestFlight.
 
+## How it looks
+
+Ink on paper: black on white, white on black, the system's text styles and
+its own backgrounds. A colour means something or isn't there: orange waits on
+you, red stopped or removes, blue is unread or a link, green is added. No
+gradients, no tinted surfaces. Glass is only for what floats over content (the
+bars and the box); content sits on the page or on one flat grey. Marks hang in
+the margin, so text never moves to make room for them, and the only thing
+that turns is a ring beside what's working.
+
+## Moving between screens
+
+Every screen over the sessions list is pushed onto the one `Router.path`,
+never by a `navigationDestination` of a pushed screen's own: from there,
+SwiftUI made the conversation again without end and the app hung as Agents or
+Changes opened. A session's screen has the session's own `id`: put in the
+place of another without one, it kept showing the first.
+
 ## Keeping it fast
 
 A real machine lists thousands of sessions (3-4 MB) and replays conversations
@@ -89,6 +127,8 @@ of 5-8 MB, so test with that much, not with a handful:
 - Little is laid out: 30 rows of a conversation, 10 sessions of an open
   project. The rest comes a page at a time, from memory and then from serve.
 - What was last seen is kept in Caches (`Saved`), so screens open with it.
+- What asks something of you or has just finished is fetched before you open
+  it (`ConversationFeed.prefetch`), not on a Low Data line.
 - The list is `?rows=1` and a conversation `tail=1&slim=1`. An older serve
   ignores what it doesn't know of these and sends more; the app must stay
   quick with that too.

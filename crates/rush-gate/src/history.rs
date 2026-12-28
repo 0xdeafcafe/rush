@@ -7,6 +7,10 @@
 //! `<project>\t<command>\t<peak> <peak>…`, the newest peak last, the
 //! command used most lately last. Written whole under `history.lock` and
 //! renamed into place, so a reader never sees half of it.
+//!
+//! Beside it, `times`, in the same form: how long recent runs of each
+//! command line in each folder took, in milliseconds, by which the gate
+//! knows a quick run (share::quick).
 
 use std::fs::OpenOptions;
 use std::io;
@@ -18,14 +22,36 @@ use crate::gate::{flock, mkdir_all, write_file};
 /// The runs kept per command.
 pub const KEEP: usize = 5;
 
-/// The commands kept: past this, the one used least lately goes.
+/// The commands kept in each file: past this, the one used least lately
+/// goes.
 const COMMANDS: usize = 256;
+
+/// The most of a command line its time is kept under.
+const LINE: usize = 512;
 
 /// The peaks recent runs of command in project held, oldest first; none
 /// when there's no history of it.
 pub fn peaks(root: &Path, project: &str, command: &str) -> Vec<u64> {
+    read(root, "history", project, command)
+}
+
+/// How long the recent runs of line in folder took, in milliseconds.
+pub fn times(root: &Path, folder: &str, line: &str) -> Vec<u64> {
+    read(root, "times", folder, &clip(line))
+}
+
+/// Adds how long a run of line in folder took to its history.
+pub fn record_time(root: &Path, folder: &str, line: &str, ms: u64) -> io::Result<()> {
+    add(root, "times", folder, &clip(line), ms)
+}
+
+fn clip(line: &str) -> String {
+    line.chars().take(LINE).collect()
+}
+
+fn read(root: &Path, file: &str, project: &str, command: &str) -> Vec<u64> {
     let (project, command) = (clean(project), clean(command));
-    let b = std::fs::read_to_string(root.join("history")).unwrap_or_default();
+    let b = std::fs::read_to_string(root.join(file)).unwrap_or_default();
     b.lines()
         .filter_map(parse)
         .find(|(p, c, _)| *p == project && *c == command)
@@ -36,6 +62,10 @@ pub fn peaks(root: &Path, project: &str, command: &str) -> Vec<u64> {
 /// Adds peak, what a run of command in project held at most, to its
 /// history.
 pub fn record(root: &Path, project: &str, command: &str, peak: u64) -> io::Result<()> {
+    add(root, "history", project, command, peak)
+}
+
+fn add(root: &Path, file: &str, project: &str, command: &str, n: u64) -> io::Result<()> {
     let (project, command) = (clean(project), clean(command));
     mkdir_all(root)?;
     let lock = OpenOptions::new()
@@ -44,9 +74,9 @@ pub fn record(root: &Path, project: &str, command: &str, peak: u64) -> io::Resul
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(root.join("history.lock"))?;
+        .open(root.join(format!("{file}.lock")))?;
     flock(&lock, libc::LOCK_EX)?;
-    let path = root.join("history");
+    let path = root.join(file);
     let b = std::fs::read_to_string(&path).unwrap_or_default();
     let mut lines: Vec<(String, String, Vec<u64>)> = b
         .lines()
@@ -60,7 +90,7 @@ pub fn record(root: &Path, project: &str, command: &str, peak: u64) -> io::Resul
         Some(i) => lines.remove(i).2,
         None => Vec::new(),
     };
-    mine.push(peak);
+    mine.push(n);
     if mine.len() > KEEP {
         mine.drain(..mine.len() - KEEP);
     }
@@ -73,7 +103,7 @@ pub fn record(root: &Path, project: &str, command: &str, peak: u64) -> io::Resul
         let k: Vec<String> = k.iter().map(u64::to_string).collect();
         out.push_str(&format!("{p}\t{c}\t{}\n", k.join(" ")));
     }
-    let tmp = root.join("history.tmp");
+    let tmp = root.join(format!("{file}.tmp"));
     write_file(&tmp, out.as_bytes(), 0o600)?;
     std::fs::rename(&tmp, &path)
 }
@@ -101,6 +131,19 @@ pub fn project_of(dir: &Path) -> String {
         }
     }
     dir.to_string_lossy().into_owned()
+}
+
+/// The folder a run's times are kept under: dir, with a worktree's taken
+/// for the same place in its repository's main checkout.
+pub fn folder_of(dir: &Path) -> String {
+    let top = dir.ancestors().find(|d| d.join(".git").exists());
+    match top.and_then(|t| dir.strip_prefix(t).ok()) {
+        Some(under) => Path::new(&project_of(dir))
+            .join(under)
+            .to_string_lossy()
+            .into_owned(),
+        None => dir.to_string_lossy().into_owned(),
+    }
 }
 
 fn parse(l: &str) -> Option<(&str, &str, Vec<u64>)> {
@@ -163,6 +206,11 @@ mod tests {
         ] {
             assert_eq!(project_of(&d), want, "{}", d.display());
         }
+        assert_eq!(
+            Path::new(&folder_of(&wt.join("crates/x"))),
+            main.join("crates/x"),
+            "a worktree's folder is its repository's"
+        );
         // Outside any repository it's the folder itself.
         assert_eq!(project_of(&plain), plain.to_string_lossy());
     }

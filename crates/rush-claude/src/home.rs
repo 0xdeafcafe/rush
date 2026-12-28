@@ -30,13 +30,48 @@ use serde_json::value::RawValue;
 use crate::account::Account;
 use crate::files::{copy_new, mkdir_private, walk_files, write_file_atomic};
 use crate::login::{
-    delete_creds, indent, read_creds, signed_in_as, the_vault, usable, with_mcp_logins,
-    write_creds, write_profile,
+    Vault, clear, delete_creds, indent, kept_in, read_creds, signed_in_as, the_vault, usable,
+    with_mcp_logins, write_creds, write_profile,
 };
 use crate::oauth;
 
 /// The entries of a home that aren't ~/.claude's.
 const OWN_HOME: &[&str] = &[".credentials.json", ".claude.json"];
+
+/// Whether name is one account's alone, or stands for something under way
+/// right now: never linked, and a link an older rush made is taken away.
+/// Linked, `.oauth_refresh.lock` was the worst of them. It's a folder
+/// Claude Code makes while it refreshes a sign-in and removes after, so
+/// the link soon led nowhere; making a folder where a link stands always
+/// fails as if it were there, so every Claude Code in the home, and rush,
+/// took the sign-in to be another's to refresh, and none ever did.
+/// Rust-only.
+fn private(name: &str) -> bool {
+    OWN_HOME.contains(&name)
+        || [
+            ".credentials.json",
+            ".oauth_refresh",
+            ".storage-write",
+            "daemon-auth",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
+/// Takes away home's links that should never have been: private's, and a
+/// lock's that's a folder or gone.
+fn unlink_private(home: &Path) {
+    for e in fs::read_dir(home).into_iter().flatten().flatten() {
+        if !e.file_type().is_ok_and(|t| t.is_symlink()) {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        let lock = name.ends_with(".lock") && !e.path().is_file();
+        if private(&name) || lock {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
 
 /// Made in ~/.claude before it's linked to, so a session in a home writes
 /// them there rather than into a folder of the home's own.
@@ -64,15 +99,20 @@ pub fn link_home(home: &Account, root: &Account) -> io::Result<()> {
         mkdir_private(&root.config_dir.join(d))?;
         adopt_stray(&home.config_dir.join(d), &root.config_dir.join(d))?;
     }
+    unlink_private(&home.config_dir);
     let mut ents: Vec<_> = fs::read_dir(&root.config_dir)?
         .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            // A folder that's a lock is only there while something's held.
+            let held = name.ends_with(".lock") && e.path().is_dir();
+            !private(&name) && !held
+        })
         .map(|e| e.file_name())
         .collect();
     ents.sort();
     for name in ents {
-        if OWN_HOME.iter().any(|o| name == *o) {
-            continue;
-        }
         let at = home.config_dir.join(&name);
         if fs::symlink_metadata(&at).is_ok() {
             continue;
@@ -375,11 +415,9 @@ fn use_login_now(root: &Account, l: &Login) -> io::Result<()> {
     let h = home_of(&l.id);
     link_home(&h, root)?;
     if !has_home(&h) {
-        let Ok(cred) = rush_state::vault().get(&l.id) else {
-            return Err(io::Error::other(format!(
-                "rush has no sign-in for {}; sign in to it again",
-                l.name
-            )));
+        let cred = match the_vault().get(&l.id) {
+            Ok(c) => c,
+            got => return Err(Vault::none_for(&l.name, &got)),
         };
         if let Ok(id) = oauth::owner(&cred)
             && id != l.id
@@ -404,18 +442,19 @@ pub fn adopt_login(scratch: &Account) -> io::Result<Login> {
 }
 
 /// adopt_login with root as ~/.claude (homes.go:157 adoptLogin).
-fn adopt_login_into(scratch: &Account, root: &Account) -> io::Result<Login> {
-    let l = the_vault().adopt(scratch)?;
-    let mut cred = rush_state::vault().get(&l.id)?;
+pub(crate) fn adopt_login_into(scratch: &Account, root: &Account) -> io::Result<Login> {
+    let (l, mut cred) = the_vault().take(scratch)?;
     // use_login and refresh_login use root when it already names this
     // account. Replacing only the vault leaves them using its old login.
     if signed_in_as(root) == l.id {
         if let Ok(now) = read_creds(root) {
             cred = with_mcp_logins(&cred, &now);
         }
-        sign_home(root, &l, &cred)?;
+        sign_home(root, &l, &cred).map_err(|e| kept_in(scratch, &e))?;
     }
-    sign_home(&home_of(&l.id), &l, &cred)?;
+    sign_home(&home_of(&l.id), &l, &cred).map_err(|e| kept_in(scratch, &e))?;
+    // Only now: a step above that failed leaves the sign-in to be had.
+    clear(scratch);
     Ok(l)
 }
 
@@ -426,7 +465,7 @@ pub fn forget_login(id: &str) -> io::Result<()> {
         let _ = set_using("");
     }
     let _ = remove_home(&home_of(id));
-    rush_state::vault().forget(id)
+    the_vault().forget(id)
 }
 
 #[cfg(test)]
@@ -493,6 +532,42 @@ mod tests {
         assert!(fs::read_link(home.config_dir.join("keybindings.json")).is_ok());
         let b = fs::read_to_string(home.state_path()).unwrap();
         assert!(b.contains(r#""x""#) && signed_in_as(&home) == "me", "{b}");
+    }
+
+    // What's an account's own, or a lock something holds for a moment, is
+    // never linked; a link to one that an older rush made is taken away,
+    // so the sign-in in the home can be refreshed again.
+    #[test]
+    fn locks_and_sign_ins_are_never_linked() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Account::at("", t.path().join(".claude"));
+        let home = Account::at("", t.path().join("home"));
+        write(&root.config_dir.join("daemon-auth-cooldown"), "1");
+        write(&root.config_dir.join("history.lock"), "a file: linked");
+        for d in [".oauth_refresh.lock", "settings.json.lock"] {
+            fs::create_dir_all(root.config_dir.join(d)).unwrap();
+        }
+        let left = [
+            ".oauth_refresh.lock",
+            "settings.json.lock",
+            "daemon-auth-cooldown",
+        ];
+        fs::create_dir_all(&home.config_dir).unwrap();
+        for f in left {
+            symlink(root.config_dir.join(f), home.config_dir.join(f)).unwrap();
+        }
+        fs::remove_dir(root.config_dir.join(".oauth_refresh.lock")).unwrap();
+        let lock = home.config_dir.join(".oauth_refresh.lock");
+        assert!(fs::create_dir(&lock).is_err(), "a dead link holds the lock");
+        for _ in 0..2 {
+            link_home(&home, &root).unwrap();
+            for f in left {
+                let at = home.config_dir.join(f);
+                assert!(fs::symlink_metadata(at).is_err(), "{f} is linked");
+            }
+        }
+        assert!(fs::read_link(home.config_dir.join("history.lock")).is_ok());
+        fs::create_dir(&lock).unwrap();
     }
 
     // home_test.go:83 (TestLinkHomeAdoptsStray)

@@ -21,6 +21,7 @@ use crate::frame::edgepush::EdgePush;
 use crate::frame::ext::{Act, Kept};
 use crate::frame::framehold::Hold;
 use crate::frame::overlayclick::OverlayHit;
+use crate::frame::uistall::piece;
 use crate::frame::{Confirm, Editor, Ext, Mouse, Out, PlaceId, Press, Sheet, uistall};
 use crate::list::ListLine;
 use crate::session::{self, SessionView};
@@ -987,7 +988,7 @@ impl Model {
                 self.kept::<crate::header::BareTop>().0 = Some(top.len());
                 top
             } else {
-                self.header()
+                piece("header", || self.header())
             };
             let head = out.len();
             let body_h = h.saturating_sub(head + 1);
@@ -1023,7 +1024,7 @@ impl Model {
                     out.push(line([sp("  opening the session...", DIM)]));
                     self.pane = None;
                 } else {
-                    self.list_frame(&mut out, body_h, lw, true);
+                    piece("list", || self.list_frame(&mut out, body_h, lw, true));
                     self.pane = None;
                 }
                 out.truncate(h.saturating_sub(1));
@@ -1063,7 +1064,7 @@ impl Model {
         self.keys_beside = focused.is_some();
         // Under the header's rows, for where its parts say they are.
         let mut left = out.clone();
-        self.list_frame(&mut left, body_h, lw, false);
+        piece("list", || self.list_frame(&mut left, body_h, lw, false));
         left.drain(..head.min(left.len()));
         left.truncate(body_h);
         while left.len() < body_h {
@@ -1078,9 +1079,9 @@ impl Model {
         });
         let fade_list = self.session.is_some();
         out.truncate(head);
-        out.extend(self.ext.calls.join_split()(
-            self, &left, lw, &pane, pw, rows, fade_list,
-        ));
+        out.extend(piece("split", || {
+            self.ext.calls.join_split()(self, &left, lw, &pane, pw, rows, fade_list)
+        }));
     }
 
     /// The Session's side of the split: the opened one, or the picked
@@ -1267,14 +1268,14 @@ impl Model {
             let kind = a.map(|a| a.kind.as_str().to_string());
             for i in 0..self.ext.session_head.len() {
                 let f = self.ext.session_head[i];
-                f(self, &mut head, w);
+                piece("session head", || f(self, &mut head, w));
             }
             if let Some(kind) = kind {
                 crate::frame::headerwash::wash_head(&self.reg, &kind, &mut head, w);
             }
             out.extend(head);
         }
-        let docks = self.docks(true, self.w);
+        let docks = piece("dock", || self.docks(true, self.w));
         let head_h = if bare { 0 } else { session::HEAD_H };
         let rows = body_h.saturating_sub(head_h + docks.len());
         if let Some(v) = self.session.as_mut() {
@@ -1283,7 +1284,7 @@ impl Model {
         let mut drawn = None;
         for i in 0..self.ext.session_body.len() {
             let f = self.ext.session_body[i];
-            if let Some(b) = f(self, w.saturating_sub(3), rows) {
+            if let Some(b) = piece("conversation", || f(self, w.saturating_sub(3), rows)) {
                 drawn = Some(b);
                 break;
             }

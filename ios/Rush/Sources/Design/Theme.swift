@@ -1,27 +1,14 @@
 import SwiftUI
 
-/// Rush's palette. The bottle owns the rich amber, yellow and red: the app
-/// uses amber (the accent) for primary actions, yellow for what needs you,
-/// and system red for what failed or destroys. Everything else is the
-/// system's own adaptive surfaces and text.
+/// Rush's palette: ink on paper. The accent is ink itself, black on white
+/// and white on black; a colour is there only when it means something:
+/// orange waits on you, red failed or destroys, blue is unread or a link,
+/// green is added. No gradients, no tinted surfaces.
 enum Rush {
     /// What needs you: readable on light and dark.
-    static let attention = Color(light: 0x96_60_00, dark: 0xFF_D6_0A)
-    static let amber = Color.accentColor
-    static let queue = Color.indigo
-    /// Text on the accent: white on the light burnt orange, near-black on
-    /// the dark mode's bright amber.
-    static let onAccent = Color(light: 0xFFFFFF, dark: 0x241500)
-
-    static func color(_ s: SessionState) -> Color {
-        switch s {
-        case .blocked: attention
-        case .working, .starting: .orange
-        case .idle: .green
-        case .asleep: .indigo
-        case .stopped: .secondary
-        }
-    }
+    static let attention = Color(light: 0xB8_4A_00, dark: 0xFF_9F_0A)
+    /// Text on the accent.
+    static let onAccent = Color(uiColor: .systemBackground)
 }
 
 extension Color {
@@ -36,40 +23,151 @@ extension Color {
     static let grouped = Color(uiColor: .systemGroupedBackground)
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
     static let canvas = Color(uiColor: .systemBackground)
-    static let codeBackground = Color(uiColor: .secondarySystemBackground)
+    /// The one quiet surface content sits on: code, what you said, a choice.
+    static let codeBackground = Color(light: 0x000000, dark: 0xFFFFFF).opacity(0.075)
+    /// A card in a list.
+    static let row = Color(uiColor: .secondarySystemGroupedBackground)
 }
 
-/// A static amber glow, behind the welcome bottle only.
-struct Glow: View {
+/// What every screen lies on: the system's own plain background, the one
+/// its grouped lists are drawn for. Colour here would mean nothing.
+struct Backdrop: View {
     var body: some View {
-        RadialGradient(colors: [Color.accentColor.opacity(0.28), .clear], center: .top, startRadius: 10, endRadius: 420)
-            .ignoresSafeArea()
+        Color(uiColor: .systemGroupedBackground).ignoresSafeArea().accessibilityHidden(true)
+    }
+}
+
+/// How a session stands, as a small mark in the margin: orange waits on
+/// you, a ring turns while it works, red stopped, blue is unread. One that's
+/// only resting has none, so a still screen means nothing is running.
+struct StateMark: View {
+    let state: SessionState
+    /// It finished and you haven't looked.
+    var news = false
+    var failed = false
+
+    var body: some View {
+        Group {
+            if state == .blocked { dot(.orange) }
+            else if state.atWork { Ring() }
+            else if failed { Image(systemName: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red) }
+            else if news { dot(.blue) }
+            else { Color.clear.frame(width: 1, height: 1) }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(failed && !state.atWork ? "Failed" : news ? "Finished, unread" : state.title)
+    }
+
+    private func dot(_ c: Color) -> some View { Circle().fill(c).frame(width: 8, height: 8) }
+}
+
+/// Work going on: the only thing in the app that turns.
+struct Ring: View {
+    @State private var on = false
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        Circle().trim(from: 0.22, to: 1)
+            .stroke(.secondary, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+            .frame(width: 10, height: 10)
+            .rotationEffect(.degrees(on ? 360 : 0))
+            .animation(still ? nil : .linear(duration: 1.1).repeatForever(autoreverses: false), value: on)
+            .onAppear { on = !still }
+    }
+}
+
+/// Words with their mark hung in the margin, level with the first line, so
+/// text never shifts to make room for it.
+struct Hung<Mark: View, Words: View>: View {
+    static var margin: CGFloat { 22 }
+    @ViewBuilder let mark: Mark
+    @ViewBuilder let words: Words
+    @ScaledMetric(relativeTo: .headline) private var line = 22
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ZStack { mark }.frame(width: Self.margin, height: line)
+            words.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.trailing, 20)
+    }
+}
+
+/// What a run of hung rows is: a quiet line over them, and what can be
+/// done to them all.
+struct ListTitle: View {
+    let text: String
+    var action: String?
+    var act: () -> Void = {}
+
+    init(_ text: String, action: String? = nil, _ act: @escaping () -> Void = {}) {
+        (self.text, self.action, self.act) = (text, action, act)
+    }
+
+    var body: some View {
+        HStack {
+            Text(text).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+            Spacer()
+            if let action { Button(action, action: act).font(.footnote).buttonStyle(.borderless).foregroundStyle(.secondary) }
+        }
+        .padding(.leading, Hung<EmptyView, EmptyView>.margin)
+        .padding(.trailing, 20)
+        .padding(.top, 26)
+        .padding(.bottom, 4)
+        .listRowSeparator(.hidden)
+        .id(text)
+    }
+}
+
+/// A button within content: ink for the thing to do, a quiet fill for the
+/// other. Glass is for what floats.
+struct Pill: ButtonStyle {
+    var ink = false
+    var wide = true
+    @Environment(\.isEnabled) private var on
+
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label
+            .font(.callout.weight(.semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: wide ? .infinity : nil, minHeight: 44)
+            .foregroundStyle(ink ? Color.canvas : .primary)
+            .background(ink ? Color.primary : Color(uiColor: .tertiarySystemFill), in: .capsule)
+            .contentShape(.capsule)
+            .opacity(c.isPressed ? 0.6 : on ? 1 : 0.4)
     }
 }
 
 extension View {
     /// A solid content surface: content is never glass (glass is for the
     /// controls that float over it).
-    func card(_ radius: CGFloat = 14) -> some View {
+    func card(_ radius: CGFloat = 24) -> some View {
         padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.surface, in: .rect(cornerRadius: radius))
+            .background(Color.row, in: .rect(cornerRadius: radius, style: .continuous))
+    }
+
+    /// List rows drawn on the page itself, their marks in the margin.
+    func hungRows() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowBackground(Color.canvas)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in Hung<EmptyView, EmptyView>.margin }
     }
 
     func screenBackground() -> some View {
-        background(Color.grouped.ignoresSafeArea())
+        scrollContentBackground(.hidden).background { Backdrop() }
     }
 }
 
-/// A session's state, as its symbol and words.
+/// A session's state in words, orange when it waits on you.
 struct StatePill: View {
     let state: SessionState
     var words: String? = nil
 
     var body: some View {
-        Label(words ?? state.rawValue, systemImage: state.symbol)
-            .font(.subheadline)
-            .foregroundStyle(Rush.color(state))
+        Text((words ?? state.rawValue).firstUp)
+            .foregroundStyle(state == .blocked ? AnyShapeStyle(Rush.attention) : AnyShapeStyle(.secondary))
     }
 }
 
@@ -140,7 +238,6 @@ struct Skeleton: View {
     }
 }
 
-/// One line saying something's wrong, and what to do about it.
 /// The machine something is on: its name, with a mark that says it's one.
 struct DeviceTag: View {
     let name: String
@@ -183,13 +280,13 @@ struct Opening: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("Try Again", action: retry).buttonStyle(.bordered)
+                    Button("Try Again", action: retry).buttonStyle(.glass)
                 }
             }
             .font(.subheadline)
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
-            .background(.regularMaterial, in: .rect(cornerRadius: 22))
+            .glassEffect(.regular, in: .rect(cornerRadius: 24))
             .padding(.horizontal, 32)
         }
     }
@@ -225,7 +322,7 @@ struct Failed: View {
         } description: {
             Text(text)
         } actions: {
-            if let retry { Button("Try Again", action: retry).buttonStyle(.bordered) }
+            if let retry { Button("Try Again", action: retry).buttonStyle(.glass) }
         }
     }
 }

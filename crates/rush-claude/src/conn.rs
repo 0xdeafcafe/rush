@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -290,6 +290,9 @@ impl Driver for Claude {
             live: Mutex::new(crate::usage::Usage::default()),
             stale: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            neutral: Mutex::new(Neutral::new()),
+            serving: AtomicUsize::new(0),
+            served: AtomicUsize::new(0),
         });
         Ok(serve(inner, s, reader))
     }
@@ -318,10 +321,9 @@ fn serve(inner: Arc<Inner>, s: Arc<Session>, reader: headless::Reader) -> Box<dy
     {
         let on = inner.clone();
         let end = inner.clone();
-        let mut n = Neutral::new();
         reader.spawn(
             s,
-            move |ev| on.relay(&mut n, ev),
+            move |ev| on.relay(ev),
             move |e| {
                 end.ended.store(true, Ordering::SeqCst);
                 // Whoever waits on an answer hears the session has ended.
@@ -346,6 +348,8 @@ struct Passed {
     init_id: String,
     seq: i64,
     guard_pid: i32,
+    /// What each call still without its result does (Neutral's).
+    calls: HashMap<String, rush_core::tool::Kind>,
 }
 
 impl Adopter for Claude {
@@ -409,6 +413,9 @@ impl Adopter for Claude {
             live: Mutex::new(crate::usage::Usage::default()),
             stale: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            neutral: Mutex::new(Neutral { calls: p.calls }),
+            serving: AtomicUsize::new(0),
+            served: AtomicUsize::new(0),
         });
         Ok(serve(inner, s, reader))
     }
@@ -423,19 +430,14 @@ impl adapter::Upgrader for ClaudeConn {
         if c.ended.load(Ordering::SeqCst) {
             return Err(err("the session has ended"));
         }
-        if !lock(&c.asks).is_empty() {
-            return Err(err("it's waiting on your answer"));
-        }
         // Those of a moment are Busy: asked again shortly, it passes.
         let busy = |why: &str| -> adapter::Error { Box::new(adapter::Busy(why.into())) };
-        if !lock(&c.waits).is_empty() {
-            return Err(busy("it's answering a question of rush's"));
-        }
-        if c.native.as_ref().is_some_and(|n| n.busy()) {
-            return Err(err("another model is at work on its subagent call"));
-        }
+        self.ready()?;
+        let served = c.served.load(Ordering::SeqCst);
         let unread = c.s.pause(Duration::from_secs(5))?;
-        if !lock(&c.asks).is_empty() || !lock(&c.waits).is_empty() {
+        // What it read as it was held may have asked for something, and an
+        // answer written since stays behind.
+        if self.ready().is_err() || c.served.load(Ordering::SeqCst) != served || c.s.unsent() {
             c.s.resume();
             return Err(busy("it asked something as it was passed"));
         }
@@ -458,6 +460,7 @@ impl adapter::Upgrader for ClaudeConn {
             init_id: c.init_id.clone(),
             seq: k.seq,
             guard_pid,
+            calls: lock(&c.neutral).calls.clone(),
         };
         Ok(adapter::Upgrade {
             pid: k.pid,
@@ -465,6 +468,24 @@ impl adapter::Upgrader for ClaudeConn {
             unread: k.unread,
             state: serde_json::to_value(p)?,
         })
+    }
+
+    /// Not while it waits on you, or on something rush is working out for
+    /// it: its answer would have no one left to write it.
+    fn ready(&self) -> Result<(), adapter::Busy> {
+        let c = &self.0;
+        let why = if !lock(&c.asks).is_empty() {
+            "it's waiting on an answer"
+        } else if !lock(&c.waits).is_empty() {
+            "it's answering a question of rush's"
+        } else if c.serving.load(Ordering::SeqCst) > 0 {
+            "one of rush's tools is at work for it"
+        } else if c.native.as_ref().is_some_and(|n| n.busy()) {
+            "another model is at work on its subagent call"
+        } else {
+            return Ok(());
+        };
+        Err(adapter::Busy(why.into()))
     }
 
     fn keep(&self) {
@@ -602,11 +623,34 @@ struct Inner {
     /// As stale last found it, to log when it flips.
     stale: AtomicBool,
     ended: AtomicBool,
+    /// Turns its events into rush's: the reader's, and passed on with it.
+    neutral: Mutex<Neutral>,
+    /// Its calls rush is answering now, on threads of their own, and how
+    /// many it ever has: neither can change as it's passed on.
+    serving: AtomicUsize,
+    served: AtomicUsize,
+}
+
+/// A call of the agent's rush answers, counted until it has.
+struct Serving(Arc<Inner>);
+
+impl Serving {
+    fn new(c: Arc<Inner>) -> Serving {
+        c.serving.fetch_add(1, Ordering::SeqCst);
+        c.served.fetch_add(1, Ordering::SeqCst);
+        Serving(c)
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.serving.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Inner {
     /// One event of the session's, on its reader thread.
-    fn relay(&self, n: &mut Neutral, ev: HEvent) {
+    fn relay(self: &Arc<Self>, ev: HEvent) {
         if let HEvent::Init(i) = &ev
             && !i.session_id.is_empty()
         {
@@ -615,14 +659,15 @@ impl Inner {
         if self.own(&ev) {
             return;
         }
-        for out in n.event(ev, now()) {
+        let out = lock(&self.neutral).event(ev, now());
+        for out in out {
             self.sink.event(out);
         }
     }
 
     /// Takes what the conn answers itself rather than passing on, and
     /// notes what it needs of the rest: whether ev was all its own.
-    fn own(&self, ev: &HEvent) -> bool {
+    fn own(self: &Arc<Self>, ev: &HEvent) -> bool {
         match ev {
             HEvent::PermissionRequest(e) => {
                 if is_trusted(&self.tools, &e.tool) {
@@ -645,7 +690,9 @@ impl Inner {
                     // on.
                     let s = self.s.clone();
                     let (id, msg) = (e.id.clone(), e.message.clone());
+                    let on = Serving::new(self.clone());
                     std::thread::spawn(move || {
+                        let _on = on;
                         let null = RawJson::new("null").expect("null is JSON");
                         let reply = h(&msg.unwrap_or(null).0);
                         let _ = s.reply_mcp(&id, &reply);
@@ -693,7 +740,7 @@ impl Inner {
     /// Answers one of the hooks rush registered: before an Agent call at
     /// once, after one on a thread of its own, as it waits on the model
     /// asked for (others.rs).
-    fn hook(&self, e: &crate::headless::HookCallback) {
+    fn hook(self: &Arc<Self>, e: &crate::headless::HookCallback) {
         let input: Value = e
             .input
             .as_ref()
@@ -705,7 +752,9 @@ impl Inner {
         };
         if e.callback == crate::others::POST {
             let (s, id) = (self.s.clone(), e.id.clone());
+            let on = Serving::new(self.clone());
             std::thread::spawn(move || {
+                let _on = on;
                 let out = n.post(&input);
                 let _ = s.reply_hook(&id, out);
             });

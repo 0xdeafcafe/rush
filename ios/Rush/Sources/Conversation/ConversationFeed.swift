@@ -50,6 +50,11 @@ actor ConversationFeed {
     private var pending: Task<Void, Never>?
     private var quiet: Task<Void, Never>?
     private var filling = false
+    private var filler: Task<Void, Never>?
+    /// What was drawn from before the replay, shown above it until as much
+    /// has come from the machine; and whether some is missing between.
+    private var held: Transcript?
+    private var missing = false
     private var by: ContinuousClock.Instant?
     /// Something came while the last draw was still resting.
     private var dirty = false
@@ -133,9 +138,9 @@ actor ConversationFeed {
             if fresh == nil { phase = .live }
             // The info ends an older serve's replay, near enough.
             if type == "info", fresh != nil, by == nil { by = .now + .milliseconds(400) }
-            let v = f.json["e"]
-            if fresh != nil { fresh!.apply(type, v, machine: client.machineName, account: client.account.id) }
-            else { t.apply(type, v, machine: client.machineName, account: client.account.id) }
+            let v = f.json["e"], at = f.json["at"].double
+            if fresh != nil { fresh!.apply(type, v, at: at, machine: client.machineName, account: client.account.id) }
+            else { t.apply(type, v, at: at, machine: client.machineName, account: client.account.id) }
         }
     }
 
@@ -146,20 +151,50 @@ actor ConversationFeed {
         phase = .live
         guard let f = fresh else { return }
         fresh = nil
+        let was = t
         t = f
+        hold(was)
         save()
-        if !filling { Task { await fill() } }
+        if filler == nil {
+            filler = Task {
+                await fill()
+                filler = nil
+            }
+        }
     }
+
+    /// Too little for a screen is here of t.
+    private var short: Bool { t.more && t.rows(last: Self.enough, atWork: false) { _ in [] }.rows.count < Self.enough }
+
+    /// Keeps what was drawn before above what's drawn now, while that's too
+    /// little: a screen that was full doesn't empty to fill again.
+    private func hold(_ was: Transcript) {
+        held = nil
+        missing = false
+        guard short, !was.items.isEmpty else { return }
+        let had = Dictionary(was.items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Those numbered here have no id both know.
+        let join = t.items.lazy.compactMap { i in i.id.hasPrefix("n") ? nil : had[i.id] }.first
+        missing = join == nil
+        let above = was.first(join ?? was.items.count)
+        if !above.items.isEmpty { held = above }
+    }
+
+    /// The conversation as far as a screen needs it is here, or can't be had.
+    func filled() async { await filler?.value }
 
     /// The end of a session that ran many tools is a few rows: what's
     /// above is fetched without being asked for, until a screen is full.
     private func fill() async {
         filling = true
-        for _ in 0..<3 where t.more && t.rows(last: Self.enough, atWork: false, blocks: { _ in [] }).rows.count < Self.enough {
+        // One run of calls can be longer than any page: each asks for more.
+        for limit in [120, 240, 480, 960, 960, 960, 960, 960] where short {
             await give()
-            do { try await page() } catch { break }
+            do { try await page(limit) } catch { break }
         }
         filling = false
+        if !short { held = nil }
+        save()
         await give()
     }
 
@@ -216,9 +251,23 @@ actor ConversationFeed {
             return b
         }
         s.rows = r.rows
+        if let held, r.above == 0, r.rows.count < most {
+            var up = held.rows(last: most - r.rows.count, atWork: false) { text in
+                if let b = formatted[text] { return b }
+                let b = MDBlock.parse(text)
+                formatted[text] = b
+                return b
+            }.rows
+            for i in up.indices { up[i].id = "h:" + up[i].id }
+            if missing, !s.rows.isEmpty {
+                s.rows[0].mark = .missing
+                s.rows[0].rev ^= 1
+            }
+            s.rows = up + s.rows
+        }
         s.more = r.above > 0 || t.more
         s.filling = filling
-        s.live = t.live.isEmpty ? [] : MDBlock.parse(t.live)
+        s.live = t.live.isEmpty ? [] : MDBlock.parse(Answers.cut(t.live))
         s.approvals = t.approvals
         s.questions = t.questions
         s.tasks = t.tasks.values.filter { !$0["done"].bool }.sorted { $0["ID"].string < $1["ID"].string }
@@ -231,14 +280,15 @@ actor ConversationFeed {
         if above == 0 {
             guard t.more else { return }
             try await page()
+            held = nil
         }
         most += Self.page
         await give()
     }
 
     /// Puts a page from the machine above.
-    private func page() async throws {
-        var q = "?limit=120&slim=1"
+    private func page(_ limit: Int = 120) async throws {
+        var q = "?limit=\(limit)&slim=1"
         let from = t.cursor
         if let from { q += "&cursor=\(client.escape(from))" }
         let v = try await client.get("/sessions/\(client.escape(id))/events/before\(q)")
@@ -249,7 +299,7 @@ actor ConversationFeed {
             return
         }
         var old = Transcript()
-        for e in v["events"].array { old.apply(e["t"].string, e["e"], machine: client.machineName, account: client.account.id) }
+        for e in v["events"].array { old.apply(e["t"].string, e["e"], at: e["at"].double, machine: client.machineName, account: client.account.id) }
         old.more = v["more"].bool
         old.cursor = v["cursor"].string.nonEmpty
         t.prepend(old)
@@ -264,13 +314,42 @@ actor ConversationFeed {
 
     func save() {
         guard phase == .live, !t.items.isEmpty else { return }
-        Saved.write(["items": t.saved(last: 60)], client.account.id, "talk", savedKey, keep: 60)
+        Saved.write(["items": t.saved(rows: 40, most: 800)], client.account.id, "talk", savedKey, keep: 60)
+    }
+
+    func around(_ h: Hit) async throws -> [Row] {
+        let v = try await client.get("/sessions/\(client.escape(id))/events/before?limit=240&slim=1&at=\(Int(h.at))&near=\(client.escape(String(h.snippet.prefix(160))))")
+        var x = Transcript()
+        for e in v["events"].array { x.apply(e["t"].string, e["e"], at: e["at"].double, machine: client.machineName, account: client.account.id) }
+        return x.rows(last: 240, atWork: false) { MDBlock.parse($0) }.rows
+    }
+
+    /// Fetches the end of a conversation and saves it, so opening it shows
+    /// it as it is now, at once. Stops by itself.
+    static func prefetch(_ client: RushClient, _ id: String) async {
+        let done = AsyncStream<Void>.makeStream()
+        let f = ConversationFeed(client: client, id: id) { s in
+            switch s.phase {
+            case .live, .failed, .lost: done.continuation.yield()
+            default: break
+            }
+        }
+        await withTaskGroup(of: Void.self) { g in
+            g.addTask { await f.run() }
+            g.addTask { for await _ in done.stream { break } }
+            g.addTask { try? await Task.sleep(for: .seconds(15)) }
+            // The run never ends by itself while the line is good.
+            await g.next()
+            g.cancelAll()
+        }
+        await f.filled()
+        await f.save()
     }
 
     func subagent(_ sub: String) async throws -> [Row] {
-        let v = try await client.get("/sessions/\(client.escape(id))/subagents/\(client.escape(sub))/events?limit=400")
+        let v = try await client.get("/sessions/\(client.escape(id))/subagents/\(client.escape(sub))/events?limit=400&slim=1")
         var x = Transcript()
-        for e in v["events"].array { x.apply(e["t"].string, e["e"], machine: client.machineName, account: client.account.id) }
+        for e in v["events"].array { x.apply(e["t"].string, e["e"], at: e["at"].double, machine: client.machineName, account: client.account.id) }
         return x.rows(last: 200, atWork: false) { MDBlock.parse($0) }.rows
     }
 }

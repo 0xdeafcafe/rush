@@ -106,7 +106,7 @@ pub fn inbox_cmd(
 
 /// `rush reload`: every listed rush view reloads, and every session's host
 /// on an older rush is moved onto this one in place, its agent running on:
-/// at once between turns, else once its turn ends. One that can't move
+/// at once, mid-turn too, unless it waits on you. One that can't move
 /// stays on the one it has, and is counted failed: exit status 1.
 pub fn reload_cmd(stdout: &mut dyn Write) -> i32 {
     let n = rush_state::instances::reload(0);

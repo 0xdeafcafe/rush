@@ -39,6 +39,7 @@ pub fn tool_spec(others: &[OtherAgent]) -> Value {
             "properties": {
                 "agent_type": {"type": "string", "enum": names, "description": "Which model, or tier."},
                 "message": {"type": "string", "description": "The task, in full."},
+                "task": {"type": "string", "description": "What it's doing, in 3 to 6 words, as the user's list names it: \"Review the queue's locking\"."},
                 "background": {"type": "boolean", "description": "Return at once; its answer comes as a message when it's done."},
             },
             "required": ["agent_type", "message"],
@@ -93,6 +94,7 @@ impl Others {
         Some(Ok(DelegateCall {
             agent: agent.into(),
             prompt: message.into(),
+            task: args["task"].as_str().unwrap_or_default().into(),
             background: args["background"].as_bool().unwrap_or(false),
             step: p["callId"].as_str().unwrap_or_default().into(),
         }))
@@ -150,12 +152,12 @@ mod tests {
         let o = Others::of(&others(), Some(Arc::new(Never) as DelegateRef)).unwrap();
         for (params, want) in [
             (
-                json!({"tool": "run_agent", "callId": "c1", "arguments": {"agent_type": "opus", "message": "design it"}}),
-                Some(Ok(("opus", "design it", false, "c1"))),
+                json!({"tool": "run_agent", "callId": "c1", "arguments": {"agent_type": "opus", "message": "design it", "task": "Design the queue"}}),
+                Some(Ok(("opus", "design it", "Design the queue", false, "c1"))),
             ),
             (
                 json!({"tool": "run_agent", "callId": "c2", "arguments": "{\"agent_type\":\"quick\",\"message\":\"grep\",\"background\":true}"}),
-                Some(Ok(("quick", "grep", true, "c2"))),
+                Some(Ok(("quick", "grep", "", true, "c2"))),
             ),
             (
                 json!({"tool": "run_agent", "arguments": {"agent_type": "kimi", "message": "x"}}),
@@ -170,10 +172,18 @@ mod tests {
         ] {
             let got = o
                 .call(&params)
-                .map(|r| r.map(|c| (c.agent, c.prompt, c.background, c.step)));
+                .map(|r| r.map(|c| (c.agent, c.prompt, c.task, c.background, c.step)));
             let want = want.map(|r| {
-                r.map(|(a, p, b, s)| (a.to_string(), p.to_string(), b, s.to_string()))
-                    .map_err(str::to_string)
+                r.map(|(a, p, t, b, s)| {
+                    (
+                        a.to_string(),
+                        p.to_string(),
+                        t.to_string(),
+                        b,
+                        s.to_string(),
+                    )
+                })
+                .map_err(str::to_string)
             });
             assert_eq!(got, want, "{params}");
         }

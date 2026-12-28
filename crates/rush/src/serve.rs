@@ -31,6 +31,9 @@ pub const REMOTE_USAGE: &str = "rush serve [--listen ADDR]
                                        answer, stop) until it ends; start them with rush session --on NAME start
   rush remote remove NAME
   rush remote list
+  rush remote apns [KEY.p8 TEAM | off]  notify iPhones paired here, with the push key of the Apple
+                                       developer account their app is from; nothing about a session
+                                       is told to Apple
   rush remote oidc                     your own sign-in provider (OpenID Connect), if you run one, in
                                        place of pairing codes to this machine: ISSUER CLIENT_ID sets it,
                                        allow WHO and deny WHO say who's let in, off ends it
@@ -88,6 +91,8 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
             c.cancel();
         });
     }
+    std::thread::spawn(keep_updated);
+    std::thread::spawn(move_sessions);
     let sshd: rush_remote::expose::Up = {
         let (s, log) = (srv.clone(), log.clone());
         Arc::new(move |c: &Ctx| s.serve_ssh(c, &log))
@@ -97,6 +102,71 @@ pub fn serve_cmd(reg: &Registry, args: &[String]) -> Result<(), String> {
         Some(exe) => Err(move_onto(exe)),
         None => Ok(()),
     }
+}
+
+/// How often serve looks whether a release is out, where it's to install
+/// one by itself: GitHub is asked once an hour at most, by whichever rush.
+const UPDATE_LOOK: Duration = Duration::from_secs(5 * 60);
+
+/// How long serve leaves an update that failed before it tries again.
+const UPDATE_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+/// Installs new releases by itself, where installUpdates is set: a machine
+/// left on by itself has nobody to. serve moves onto what's installed as it
+/// does whoever put it there. Rust-only.
+fn keep_updated() {
+    let starts = |exe: &Path| {
+        rush_sys::selfexe::wait(exe, rush_sys::selfexe::SETTLE).map_err(|e| e.to_string())?;
+        rush_sys::selfexe::starts(exe, STARTS_WITHIN)
+    };
+    let mut wait = UPDATE_LOOK;
+    while rush_watch::stop::sleep(wait) {
+        wait = UPDATE_LOOK;
+        if !rush_state::Store::load().config.install_updates {
+            continue;
+        }
+        match rush_update::install_by_itself(&crate::install::UpdateHost, &starts) {
+            None => {}
+            Some(Ok(l)) => {
+                eprintln!("rush serve: installed rush {} by itself", l.short());
+                return; // the serve that takes over looks for the next
+            }
+            Some(Err(e)) => {
+                eprintln!("rush serve: update failed: {e}");
+                wait = UPDATE_AGAIN;
+            }
+        }
+    }
+}
+
+/// How often serve asks sessions on an older rush to move, until none is.
+const MOVE_EVERY: Duration = Duration::from_secs(60);
+
+/// Moves the sessions still on an older rush onto the installed one while
+/// no rush is open to: the open one that leads does otherwise
+/// (updates.rs's watch_hosts), and a server may have none for weeks. Each
+/// moves in place, its agent running on. Rust-only.
+fn move_sessions() {
+    if rush_ui::lead::follow_env() {
+        return;
+    }
+    let mut l = rush_host::client::Lister::default();
+    while rush_watch::stop::sleep(MOVE_EVERY) {
+        let led = rush_state::instances::led();
+        if all_moved(led, || l.sweep(BinStamp::exe(), true)) {
+            return; // the serve on the next rush looks again
+        }
+    }
+}
+
+/// Whether every session that can move is on the installed rush, having
+/// asked those that aren't, unless a rush that's open does (led).
+fn all_moved(led: bool, sweep: impl FnOnce() -> (usize, usize, usize, usize)) -> bool {
+    if led {
+        return false;
+    }
+    let (stale, _, failed, _) = sweep();
+    stale <= failed
 }
 
 /// How often serve looks whether another rush was installed over its own.
@@ -237,6 +307,7 @@ pub fn remote_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String>
             return Ok(());
         }
         ("oidc", _) => return oidc_cmd(&cfg, &args[1..], stdout),
+        ("apns", _) => return apns_cmd(&args[1..], stdout),
         ("attach", 2) => {
             let Some(p) = cfg.peer(&args[1]) else {
                 return Err(format!(
@@ -283,6 +354,43 @@ fn by_provider(url: &str) -> Result<(String, bool), String> {
     }
     let got = asked.wait(&Ctx::new())?;
     rush_remote::connect::connect_signed(url, got)
+}
+
+/// rush remote apns: the key this machine notifies iPhones with, from the
+/// Apple developer account the app is published by.
+fn apns_cmd(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
+    use rush_remote::apns;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let said = match args[..] {
+        [] => match apns::kept() {
+            Some(k) => format!(
+                "key {} of team {}: iPhones paired here are notified",
+                k.id, k.team
+            ),
+            None => "no key: rush remote apns AuthKey_<ID>.p8 TEAM_ID sets one".into(),
+        },
+        ["off"] => {
+            apns::forget()?;
+            "off: this machine no longer notifies iPhones".into()
+        }
+        [file, team] => {
+            let path = rush_state::expand_home(file);
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
+            let name = std::path::Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let k = apns::key(&name, &text, team)?;
+            apns::keep(&k)?;
+            format!(
+                "kept: iPhones paired here are notified with key {}. {file} isn't needed any more",
+                k.id
+            )
+        }
+        _ => return Err("usage: rush remote apns [AuthKey_<ID>.p8 TEAM_ID | off]".into()),
+    };
+    let _ = writeln!(stdout, "{said}");
+    Ok(())
 }
 
 /// rush remote oidc: this machine's sign-in provider, and who it lets in.
@@ -665,6 +773,20 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// serve moves sessions only while no open rush does, and until none is
+    /// left that can.
+    #[test]
+    fn sessions_are_moved_while_no_rush_is_open() {
+        assert!(!all_moved(true, || panic!("the open rush does it")));
+        for (stale, failed, want) in [(2, 0, false), (1, 1, true), (0, 0, true)] {
+            assert_eq!(
+                all_moved(false, || (stale, 1, failed, 0)),
+                want,
+                "{stale} {failed}"
+            );
+        }
     }
 
     /// Serve moves onto another rush put in its place, once it starts.

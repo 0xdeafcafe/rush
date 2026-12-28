@@ -34,16 +34,6 @@ enum SessionState: String, CaseIterable, Sendable {
         case .stopped: "·"
         }
     }
-
-    var symbol: String {
-        switch self {
-        case .blocked: "hand.raised.fill"
-        case .working, .starting: "sparkle"
-        case .idle: "checkmark.circle.fill"
-        case .asleep: "moon.zzz.fill"
-        case .stopped: "stop.circle"
-        }
-    }
 }
 
 /// One session as serve lists it, read once into what the app uses.
@@ -57,6 +47,8 @@ struct Session: Identifiable, Hashable, Sendable {
     let detail: String
     let needs: String
     let cost: Double
+    /// What it may do without asking.
+    let mode: String
     let updatedAt: Date?
     /// updatedAt as serve wrote it, for the saved copy.
     let updatedStamp: String
@@ -64,6 +56,14 @@ struct Session: Identifiable, Hashable, Sendable {
     let state: SessionState
     /// Its last turn ended in an error, which detail says.
     let failed: Bool
+    /// It finished within the day and you haven't looked at it since.
+    var finished: Bool
+    /// You put it away: it's out of the list until it needs you.
+    var done: Bool
+    /// The runs below it, however deep, that are at work.
+    let workingRuns: Int
+    /// The run below it that asks what `needs` says; "" when it does itself.
+    let asking: String
     let queue: [String]
     let away: JSON
     let limit: JSON
@@ -94,6 +94,7 @@ struct Session: Identifiable, Hashable, Sendable {
         cwd = s("cwd")
         model = s("model")
         effort = s("effort")
+        mode = s("permissionMode")
         kind = s("kind")
         detail = s("detail")
         needs = s("needs")
@@ -102,6 +103,10 @@ struct Session: Identifiable, Hashable, Sendable {
         updatedAt = RushTime.parse(updatedStamp)
         parent = s("parent").nonEmpty ?? j("meta")["spawnedBy"].string
         failed = j("failed").bool
+        finished = j("finished").bool
+        done = j("done").bool
+        workingRuns = j("workingRuns").int
+        asking = s("asking")
         queue = j("queue").array.map(\.string)
         away = j("away")
         limit = j("limit")
@@ -109,7 +114,7 @@ struct Session: Identifiable, Hashable, Sendable {
         let alive = j("alive")
         // What it needs stands whether or not its host is up: a decision can
         // be left for you by one that's stopped.
-        state = !needs.isEmpty ? .blocked : !alive.isNull && !alive.bool
+        state = !needs.isEmpty ? .blocked : workingRuns > 0 ? .working : !alive.isNull && !alive.bool
             ? (j("sleeping").bool ? .asleep : .stopped)
             : SessionState(rawValue: s("state")) ?? .idle
         project = Words.project(s("cwd"))
@@ -126,6 +131,11 @@ struct Session: Identifiable, Hashable, Sendable {
         ]
         if !parent.isEmpty { o["parent"] = parent }
         if failed { o["failed"] = true }
+        if finished { o["finished"] = true }
+        if done { o["done"] = true }
+        if !mode.isEmpty { o["permissionMode"] = mode }
+        if workingRuns > 0 { o["workingRuns"] = workingRuns }
+        if !asking.isEmpty { o["asking"] = asking }
         if !updatedStamp.isEmpty { o["updatedAt"] = updatedStamp }
         return o
     }
@@ -194,6 +204,9 @@ struct Call: Sendable, Hashable {
     let what: String
     /// The small note beside it (callMore in app.js).
     let more: String
+    /// The lines an edit puts in and takes out.
+    let added: Int
+    let removed: Int
     var input: JSON { raw["Input"] }
 
     init(raw: JSON) {
@@ -204,8 +217,12 @@ struct Call: Sendable, Hashable {
         kind = CallKind(rawValue: raw["Kind"].int) ?? .other
         let i = raw["Input"]
         what = String((Self.what(kind, i).nonEmpty ?? title.nonEmpty ?? Words.tool(name)).prefix(300))
-        more = Self.more(kind, i)
+        (added, removed) = kind == .edit || kind == .write ? Self.lines(i) : (0, 0)
+        more = kind == .edit || kind == .write ? "+\(added) −\(removed)" : kind == .agent ? i["Agent"].string : ""
     }
+
+    /// Another agent put to work: rush's own tool for it, too.
+    var spawns: Bool { kind == .agent || name.hasSuffix("spawn_agent") || name.hasSuffix("start_agent") }
 
     static func == (a: Call, b: Call) -> Bool { a.id == b.id && a.what == b.what && a.more == b.more && a.kind == b.kind }
     func hash(into h: inout Hasher) { h.combine(id); h.combine(what); h.combine(more) }
@@ -230,15 +247,15 @@ struct Call: Sendable, Hashable {
         }
     }
 
-    private static func more(_ kind: CallKind, _ i: JSON) -> String {
-        if kind == .edit || kind == .write {
-            let lines = { (s: String) in s.isEmpty ? 0 : s.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 } }
-            let a = lines(i["Content"].string) + i["Edits"].array.reduce(0) { $0 + lines($1["New"].string) }
-            let d = i["Edits"].array.reduce(0) { $0 + lines($1["Old"].string) }
-            return "+\(a) −\(d)"
+    private static func lines(_ i: JSON) -> (Int, Int) {
+        let n = { (s: String) in s.isEmpty ? 0 : s.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 } }
+        var a = n(i["Content"].string), d = 0
+        for e in i["Edits"].array {
+            let c = Patch.changed(e["Old"].string, e["New"].string)
+            a += c.count { $0.hasPrefix("+") }
+            d += c.count { $0.hasPrefix("-") }
         }
-        if kind == .agent { return i["Agent"].string }
-        return ""
+        return (a, d)
     }
 
     private static func firstLine(_ s: String) -> String {
@@ -257,11 +274,7 @@ struct CallOutput: Sendable, Hashable {
     let isError: Bool
     let exit: Int?
     let patches: [Patch]
-
-    struct Patch: Sendable, Hashable {
-        let path: String
-        let lines: [String]
-    }
+    let images: [Pic]
 
     init(raw: JSON) {
         let t = raw["Text"].string.nonEmpty ?? raw["Stdout"].string
@@ -271,17 +284,54 @@ struct CallOutput: Sendable, Hashable {
         exit = raw["Exit"].isNull ? nil : raw["Exit"].int
         isError = raw["IsError"].bool || (raw["Exit"].isNull ? false : raw["Exit"].int != 0)
         patches = raw["Patches"].array.map { p in
-            Patch(path: p["path"].string, lines: p["lines"].array.prefix(400).map(\.string))
+            Patch(path: p["path"].string, lines: p["lines"].array.prefix(400).map(\.string),
+                  old: p["oldStart"].int, new: p["newStart"].int)
         }
+        images = raw["Images"].array.compactMap(Pic.init)
     }
 
     var json: JSON {
         var o: [String: JSON] = ["Text": .string(text), "Stderr": .string(stderr), "IsError": .bool(isError)]
         if let exit { o["Exit"] = .number(Double(exit)) }
         if !patches.isEmpty {
-            o["Patches"] = .array(patches.map { ["path": .string($0.path), "lines": .array($0.lines.map { .string($0) })] })
+            o["Patches"] = .array(patches.map {
+                ["path": .string($0.path), "lines": .array($0.lines.map { .string($0) }), "oldStart": .number(Double($0.old)), "newStart": .number(Double($0.new))]
+            })
         }
+        if !images.isEmpty { o["Images"] = .array(images.map { JSON(any: $0.json) }) }
         return .object(o)
+    }
+}
+
+/// Some lines of a file as they changed: each begins with "+", "-" or " ".
+struct Patch: Sendable, Hashable {
+    let path: String
+    let lines: [String]
+    /// The line of the file it begins at, before and after; 0 when not said.
+    var old = 0
+    var new = 0
+
+    /// What turns old into new, line by line, what's the same in both kept
+    /// around it.
+    static func changed(_ old: String, _ new: String) -> [String] {
+        let a = old.isEmpty ? [] : old.components(separatedBy: "\n"), b = new.isEmpty ? [] : new.components(separatedBy: "\n")
+        // Past this, working out what's the same takes longer than it's worth.
+        guard a.count * b.count < 400_000 else { return a.map { "-" + $0 } + b.map { "+" + $0 } }
+        let d = b.difference(from: a)
+        var gone: Set<Int> = [], come: Set<Int> = []
+        for c in d {
+            switch c {
+            case .remove(let i, _, _): gone.insert(i)
+            case .insert(let i, _, _): come.insert(i)
+            }
+        }
+        var out: [String] = [], i = 0, j = 0
+        while i < a.count || j < b.count {
+            if i < a.count, gone.contains(i) { out.append("-" + a[i]); i += 1 }
+            else if j < b.count, come.contains(j) { out.append("+" + b[j]); j += 1 }
+            else { out.append(" " + a[i]); i += 1; j += 1 }
+        }
+        return out
     }
 }
 

@@ -28,6 +28,18 @@ enum Saved {
         prune(dir, keep: keep)
     }
 
+    /// Pictures already fetched, by what they are.
+    static func blob(_ account: UUID, _ key: String, in kind: String = "pictures") -> Data? {
+        try? Data(contentsOf: file(account, kind, key))
+    }
+
+    static func keep(_ d: Data, _ account: UUID, _ key: String, in kind: String = "pictures", most: Int = 150) {
+        let f = file(account, kind, key), dir = f.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? d.write(to: f, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        prune(dir, keep: most)
+    }
+
     static func forget(_ account: UUID) {
         try? FileManager.default.removeItem(at: root.appending(path: account.uuidString))
     }

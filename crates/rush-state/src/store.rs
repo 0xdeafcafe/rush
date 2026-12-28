@@ -15,9 +15,11 @@ use crate::time::Time;
 use crate::writebehind;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -72,6 +74,8 @@ pub struct Overlay {
 pub struct Store {
     pub config: Config,
     pub overlay: Overlay,
+    /// config as it was loaded, or as changes() last gave it.
+    kept: Config,
     /// The settings the environment set: see envconfig.
     env: Vec<EnvSet>,
     /// Saves one at a time.
@@ -98,6 +102,7 @@ impl Store {
         config.migrate();
         let env = envconfig::apply_env(&mut config, getenv);
         Store {
+            kept: config.clone(),
             config,
             overlay,
             env,
@@ -112,6 +117,7 @@ impl Store {
         Store {
             config: self.config.clone(),
             overlay: self.overlay.clone(),
+            kept: self.kept.clone(),
             env: Vec::new(),
             mu: Mutex::new(()),
         }
@@ -144,6 +150,37 @@ impl Store {
         writebehind::save(&config_path(), &c)
     }
 
+    /// What's been changed in config since it was loaded, or since this was
+    /// last asked: each setting that isn't as it was, to be put on top of
+    /// config.json as it is by then. Another rush's changes to the others
+    /// stay, where a whole copy would undo them. Rust-only: Go's one
+    /// SaveConfig wrote the whole.
+    pub fn changes(&mut self) -> impl Fn(&mut Config) + Send + 'static {
+        let (was, now) = (fields(&self.kept), fields(&self.config));
+        self.kept = self.config.clone();
+        let changed: BTreeMap<String, Option<Box<RawValue>>> = was
+            .keys()
+            .chain(now.keys())
+            .filter(|k| was.get(*k).map(|v| v.get()) != now.get(*k).map(|v| v.get()))
+            .map(|k| (k.clone(), now.get(k).cloned()))
+            .collect();
+        move |dst| {
+            if changed.is_empty() {
+                return;
+            }
+            let mut all = fields(dst);
+            for (k, v) in &changed {
+                match v {
+                    Some(v) => all.insert(k.clone(), v.clone()),
+                    None => all.remove(k),
+                };
+            }
+            if let Ok(c) = json::to_vec(&all).and_then(|b| json::from_slice(&b)) {
+                *dst = c;
+            }
+        }
+    }
+
     /// Takes config b, as config_on_disk read it, in place of s's own.
     pub fn reload(&mut self, b: &[u8]) -> io::Result<()> {
         let mut c: Config = json::from_slice(b).map_err(io::Error::other)?;
@@ -151,6 +188,7 @@ impl Store {
         let env = envconfig::apply_env(&mut c, &envconfig::lookup_env);
         {
             let _g = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+            self.kept = c.clone();
             self.config = c;
             self.env = env;
         }
@@ -169,6 +207,45 @@ impl Store {
             .find(|e| e.name == name)
             .map(|e| e.name.clone())
     }
+}
+
+/// Changes state.json as f says, on top of what's there now, under a lock
+/// every rush process shares: the terminal and rush serve both change it,
+/// and neither may write an older copy over the other's change. f says
+/// whether it changed anything; nothing is written when it didn't. It
+/// waits on the disk, so never call it on the UI's thread. Rust-only.
+pub fn change_overlay(f: impl FnOnce(&mut Overlay) -> bool) -> io::Result<()> {
+    // A save still on its way to disk is there before it's read again.
+    writebehind::flush()?;
+    let path = crate::dir().join("state.json");
+    if let Some(d) = path.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(d)?;
+    }
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(with_suffix(&path, ".lock"))?;
+    loop {
+        // SAFETY: flock on a descriptor lock owns; let go when it's closed.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            break;
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    let mut o: Overlay = load_json(&path).unwrap_or_default();
+    if !f(&mut o) {
+        return Ok(());
+    }
+    write_json(&path, &o)
 }
 
 /// Copies config.json aside as config.json.<name>, once, before a change
@@ -225,7 +302,7 @@ pub(crate) fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
         Err(_) => return read_json(&with_suffix(path, ".bak")),
     };
     if json::valid(&b) {
-        note_config(path, &b);
+        note_first(path, &b);
         let v = json::from_slice(&b).ok();
         keep_backup(&with_suffix(path, ".bak"), &b);
         return v;
@@ -350,6 +427,40 @@ static SEEN_CONFIG: Mutex<BTreeMap<PathBuf, std::collections::VecDeque<Vec<u8>>>
 
 /// How many of this rush's own versions of config.json are kept.
 const SEEN_KEPT: usize = 8;
+
+/// The settings of c as config.json has them, each as written there.
+fn fields(c: &Config) -> BTreeMap<String, Box<RawValue>> {
+    json::to_vec(c)
+        .and_then(|b| json::from_slice(&b))
+        .unwrap_or_default()
+}
+
+/// note_config for a version only read: the first one is where this rush
+/// starts from, and one after that is another's change until it's taken in
+/// (Store::reload), whoever here happens to read it before.
+fn note_first(path: &Path, b: &[u8]) {
+    let seen = |p| {
+        SEEN_CONFIG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(p)
+    };
+    if !seen(path) {
+        note_config(path, b);
+    }
+}
+
+/// Makes config.json as it is now show as changed from outside: for a save
+/// made on top of another rush's change, which has that change in it too.
+pub fn forget_config() {
+    if let Some(kept) = SEEN_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(&config_path())
+    {
+        kept.clear();
+    }
+}
 
 fn note_config(path: &Path, b: &[u8]) {
     if path.file_name().is_none_or(|n| n != "config.json") {

@@ -17,6 +17,7 @@ use rush_sys::proc::{Pid, Table};
 use crate::hosted::HostInfo;
 use crate::loader::Loader;
 use crate::machine::{ran_by, spawn_of};
+use crate::predicates::Predicates;
 
 /// How far back a finished headless run is looked for in the sessions
 /// that may have run it, and how long before it began its command may
@@ -132,6 +133,17 @@ impl Ask {
         p.job.updated_at = p.job.updated_at.max(self.at);
         p.seen = self.seen || looked;
         !self.host.is_empty()
+    }
+}
+
+/// Whether run a is still going: in a turn, waiting on an answer its host
+/// is there to take, or with work of its own in the background. One that
+/// ended on decisions, or on a question with its host gone, has given its
+/// answer: it kept its session working for good (Rust-only).
+fn at_work(a: &Agent) -> bool {
+    match a.job.state {
+        State::Blocked => a.at_work || a.pid != 0 && !a.decides,
+        _ => a.job.live() || a.busy(),
     }
 }
 
@@ -313,6 +325,36 @@ impl Loader {
                 }
             }
         }
+        // Which are at work: in a turn, or with work of their own still
+        // going in the background, or with a run below them that is. A run
+        // between turns while its command runs isn't over, and neither is
+        // the session that waits for it (Rust-only: a run was counted only
+        // in a turn, and one of a run's own never reached the row on top,
+        // so a session with five at work sat in Finished).
+        let mut working = vec![false; agents.len()];
+        for (i, a) in agents.iter().enumerate() {
+            if !at_work(a) {
+                continue;
+            }
+            let mut j = i;
+            for _ in 0..=up.len() {
+                working[j] = true;
+                match up[j] {
+                    Some((p, _)) => j = p,
+                    None => break,
+                }
+            }
+        }
+        let depth = |mut i: usize| {
+            let mut n = 0;
+            while let Some((p, _)) = up[i]
+                && n < up.len()
+            {
+                i = p;
+                n += 1;
+            }
+            n as i64
+        };
         let at = now();
         let mut asks = asks;
         for i in 0..agents.len() {
@@ -322,7 +364,7 @@ impl Loader {
             let r = top(i);
             let a = &agents[i];
             let ask = asks[i].take();
-            let (cost, today, live) = (a.spend.cost, a.spend.today, a.job.live());
+            let (cost, today, live) = (a.spend.cost, a.spend.today, working[i]);
             folded.extend(fold_target(a));
             // Run from its shell, it has no tile but while it asks; one a
             // rush session started has one while it works, and a moment
@@ -336,8 +378,9 @@ impl Loader {
                     }
                 });
             let mut tile = (live || ask.is_some() || ended.is_some()).then(|| {
-                let mut tl = run_tile(a, &agents[p]);
+                let mut tl = run_tile(a, &agents[r]);
                 tl.waits = waits[i];
+                tl.depth = depth(i);
                 tl.ended = ended.unwrap_or_default().to_string();
                 tl
             });
@@ -349,26 +392,27 @@ impl Loader {
             // answered, when that's now its (sub_asker).
             let answered_here =
                 ask.is_some_and(|ask| ask.through(&mut agents[r], &self.store().overlay));
-            if by_proc || r != p {
-                // Its parent has no row of its own to show it under: the
-                // row on top gets its tile, while it's its ask to answer.
-                if answered_here && let Some(mut t) = tile.take() {
-                    t.asking = true;
-                    agents[r].subagents.push(t);
-                }
-                if by_proc {
-                    keep[i] = false;
-                    continue;
-                }
-            }
-            if let Some(mut t) = tile {
-                t.asking = answered_here && r == p;
-                if live {
-                    agents[p].subs.direct += 1; // its parent is busy, not your turn, while it works
-                }
-                agents[p].subagents.push(t); // a row under it, as its own harness's runs have
-            }
             keep[i] = false;
+            if by_proc && !answered_here {
+                // Its parent counted it already, by its process; the row
+                // on top hears of it when that's another.
+                if live && r != p {
+                    agents[r].subs.nested += 1;
+                }
+                continue;
+            }
+            // A row under the one on top, however deep it runs: the run
+            // that started it has no row of its own to show it under. Its
+            // session is busy, not your turn, while it works.
+            if let Some(mut t) = tile.take() {
+                t.asking = answered_here;
+                if live && r == p && !by_proc {
+                    agents[r].subs.direct += 1;
+                } else if live && r != p {
+                    agents[r].subs.nested += 1;
+                }
+                agents[r].subagents.push(t);
+            }
         }
         let mut k = keep.into_iter();
         agents.retain(|_| k.next().unwrap_or(true));

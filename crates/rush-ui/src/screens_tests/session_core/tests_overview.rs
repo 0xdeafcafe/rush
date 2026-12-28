@@ -101,6 +101,38 @@ fn overview_has_its_scratch() {
     assert!(screen(&mut m).join("\n").contains("Open from Overview"));
 }
 
+/// What a session made has a tab of its own: grouped by type, by folder or
+/// by when, and enter on a file shows it. A session with no folder of its
+/// own has no such tab (Rust-only).
+#[test]
+fn files_have_their_own_tab() {
+    let mut m = two_turns();
+    let key = m.agents[0].key.clone();
+    assert!(!crate::screens::session_core::views::views(&m, &key).contains(&"files"));
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("shots")).unwrap();
+    std::fs::write(d.path().join("shots/after.png"), b"\x89PNG").unwrap();
+    std::fs::write(d.path().join("plan.md"), "The plan itself").unwrap();
+    m.agents[0].rush = true;
+    conn(&mut m, &key).info.began.temp_dir = d.path().to_string_lossy().into_owned();
+    assert!(crate::screens::session_core::views::show_view(
+        &mut m, &key, "files"
+    ));
+    screen(&mut m);
+    let s = screen(&mut m).join("\n");
+    for want in ["Pictures  1", "after.png", "Notes  1", "plan.md"] {
+        assert!(s.contains(want), "{want:?} in\n{s}");
+    }
+    m.session.as_mut().unwrap().sel = "fg:Folder".into();
+    press(&mut m, "enter");
+    let s = screen(&mut m).join("\n");
+    assert!(s.contains("/shots  1") && !s.contains("Pictures  1"), "{s}");
+    let p = d.path().join("plan.md").canonicalize().unwrap();
+    m.session.as_mut().unwrap().sel = format!("file:{}", p.display());
+    press(&mut m, "enter");
+    assert!(screen(&mut m).join("\n").contains("The plan itself"));
+}
+
 /// The Overview lists the agent's pull requests and the pages it
 /// published, before its own sections; enter on a page opens it, on a
 /// pull request GitHub has said more of, its sheet, else the page on

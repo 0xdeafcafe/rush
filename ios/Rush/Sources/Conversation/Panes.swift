@@ -9,28 +9,29 @@ struct AgentsPane: View {
     @State private var subs: [JSON]?
     @State private var failure: String?
     @State private var open: JSON?
-    @State private var hosted: Session?
+    @Environment(Router.self) private var router
     @State private var most = 25
 
     var body: some View {
         List {
-            if let failure, subs != nil { Notice(text: failure) }
-            ForEach((subs ?? []).prefix(most), id: \.self) { s in
-                Button {
-                    if let h = s["hosted"].string.nonEmpty {
-                        hosted = app.session(h, on: model.info.machine)
-                            ?? Session(raw: ["id": .string(h), "name": s["description"]], machine: model.info.machine, account: model.info.account)
-                    } else {
-                        open = s
-                    }
-                } label: {
-                    SubagentRow(sub: s)
+            Group {
+                if let failure, subs != nil { Notice(text: failure) }
+                let shown = (subs ?? []).prefix(most)
+                let on = shown.filter(SubagentRow.works), off = shown.filter { !SubagentRow.works($0) }
+                if !on.isEmpty { ListTitle("Working"); ForEach(on, id: \.["id"].string, content: row) }
+                if !off.isEmpty { ListTitle("Finished"); ForEach(off, id: \.["id"].string, content: row) }
+                if let n = subs?.count, n > most {
+                    Button("Show \(n - most) more") { most += 50 }
+                        .font(.subheadline).foregroundStyle(.secondary).buttonStyle(.borderless)
+                        .padding(.leading, Hung<EmptyView, EmptyView>.margin).padding(.vertical, 12)
                 }
-                .buttonStyle(.plain)
             }
-            if let n = subs?.count, n > most { Button("Show more") { most += 50 }.badge(n - most) }
+            .hungRows()
         }
         .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 1)
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas)
         .overlay {
             if subs == nil {
                 if let failure { Failed(title: "Couldn't Load Agents", text: failure) { self.failure = nil; Task { await load() } } } else { Skeleton() }
@@ -47,7 +48,20 @@ struct AgentsPane: View {
         .sheet(item: Binding(get: { open.map(Wrapped.init) }, set: { open = $0?.v })) { w in
             SubagentSheet(model: model, sub: w.v)
         }
-        .navigationDestination(item: $hosted) { s in SessionView(session: s) }
+    }
+
+    private func row(_ s: JSON) -> some View {
+        Button {
+            if let h = s["hosted"].string.nonEmpty {
+                router.path.append(app.session(h, on: model.info.machine)
+                    ?? Session(raw: ["id": .string(h), "name": s["description"]], machine: model.info.machine, account: model.info.account))
+            } else {
+                open = s
+            }
+        } label: {
+            SubagentRow(sub: s)
+        }
+        .buttonStyle(.plain)
     }
 
     private func load() async {
@@ -67,23 +81,33 @@ struct Wrapped: Identifiable {
 struct SubagentRow: View {
     let sub: JSON
 
+    /// Whether it's at work, or waits on you to go on.
+    static func works(_ s: JSON) -> Bool {
+        SessionState(rawValue: s["state"].string).map { $0.atWork || $0 == .blocked } ?? false
+    }
+
     var body: some View {
         let st = SessionState(rawValue: sub["state"].string)
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Circle().fill(Rush.color(st ?? .stopped)).frame(width: 10, height: 10).opacity(st?.atWork == true ? 1 : 0.35)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
+        let model = Words.model(sub["model"].string)
+        Hung {
+            StateMark(state: st ?? .stopped)
+        } words: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(sub["description"].string.nonEmpty ?? sub["type"].string.nonEmpty ?? sub["id"].string)
-                        .font(.body.weight(.medium)).lineLimit(1)
-                    Spacer(minLength: 8)
-                    Ago(date: sub["modified"].date ?? sub["born"].date).font(.subheadline).foregroundStyle(.tertiary)
+                        .font(Self.works(sub) ? .headline : .body).lineLimit(2)
+                    Spacer(minLength: 4)
+                    if st?.atWork != true {
+                        Ago(date: sub["modified"].date ?? sub["born"].date).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                    }
                 }
-                Text(sub["activity"].string.nonEmpty ?? Words.model(sub["model"].string))
-                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if let a = sub["activity"].string.nonEmpty { Text(Hit.plain(a)).font(.subheadline).foregroundStyle(.primary.opacity(0.75)).lineLimit(2) }
+                if !model.isEmpty { Text(model).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
             }
         }
+        .padding(.vertical, 12)
         .contentShape(.rect)
-        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -107,6 +131,7 @@ struct SubagentSheet: View {
                 .padding(16)
             }
             .defaultScrollAnchor(.bottom)
+            .background { Backdrop() }
             .overlay {
                 if let failure { Failed(title: "Couldn't Load It", text: failure) { Task { await load() } } }
                 else if rows == nil { Skeleton(shape: .talk, rows: 6) }
@@ -133,6 +158,9 @@ struct ChangesPane: View {
     @State private var untracked: [String] = []
     @State private var failure: String?
     @State private var most = 30
+    @State private var news = 10
+    /// Its folder isn't in git.
+    @State private var bare = false
 
     struct Changed: Identifiable, Sendable {
         let id: Int
@@ -143,29 +171,36 @@ struct ChangesPane: View {
 
     var body: some View {
         List {
-            if let failure, files != nil { Notice(text: failure, action: "Retry") { Task { await load() } } }
-            if let files, !files.isEmpty {
-                Section("\(files.count) changed") {
-                    ForEach(files.prefix(most)) { FileDiff(file: $0) }
-                    if files.count > most { Button("Show more") { most += 50 }.badge(files.count - most) }
+            Group {
+                if let failure, files != nil { Notice(text: failure, action: "Retry") { Task { await load() } } }
+                if let files, !files.isEmpty {
+                    Section("\(files.count) changed") {
+                        ForEach(files.prefix(most)) { FileDiff(file: $0) }
+                        if files.count > most { Button("Show more") { most += 50 }.badge(files.count - most) }
+                    }
                 }
-            }
-            if !untracked.isEmpty {
-                Section {
-                    DisclosureGroup("\(untracked.count) untracked") {
-                        ForEach(untracked.prefix(100), id: \.self) { Text($0).font(.footnote.monospaced()).lineLimit(1).truncationMode(.head) }
-                        if untracked.count > 100 { Text("And \(untracked.count - 100) more").foregroundStyle(.secondary) }
+                if !untracked.isEmpty {
+                    Section("\(untracked.count) new, not in git yet") {
+                        ForEach(untracked.prefix(news), id: \.self) { Text($0).font(.subheadline).lineLimit(1).truncationMode(.head) }
+                        if untracked.count > news { Button("Show more") { news += 100 }.badge(untracked.count - news) }
                     }
                 }
             }
+            .listRowBackground(Color.row)
         }
-        .listStyle(.plain)
+        .screenBackground()
+        .listStyle(.insetGrouped)
         .overlay {
             if files == nil {
                 if let failure { Failed(title: "Couldn't Read Changes", text: failure, symbol: "exclamationmark.triangle") { Task { await load() } } }
                 else { Skeleton() }
             } else if files?.isEmpty == true && untracked.isEmpty {
-                ContentUnavailableView("No Changes", systemImage: "checkmark", description: Text(Words.home(model.info.cwd) + " matches its last commit."))
+                let folder = Words.home(model.info.cwd)
+                if bare {
+                    ContentUnavailableView("Not in Git", systemImage: "folder", description: Text(folder + " isn't a git repository, so there's nothing to compare with."))
+                } else {
+                    ContentUnavailableView("No Changes", systemImage: "checkmark", description: Text(folder + " matches its last commit."))
+                }
             }
         }
         .refreshable { await load() }
@@ -175,7 +210,8 @@ struct ChangesPane: View {
     private func load() async {
         failure = nil
         do {
-            let (d, u) = try await model.changes()
+            guard let (d, u) = try await model.changes() else { return (files, untracked, bare) = ([], [], true) }
+            bare = false
             files = await Task.detached(priority: .userInitiated) { Self.split(d) }.value
             untracked = u
         } catch { if !Task.isCancelled { failure = error.localizedDescription } }
@@ -203,7 +239,7 @@ struct FileDiff: View {
 
     var body: some View {
         DisclosureGroup {
-            DiffView(lines: file.lines).listRowSeparator(.hidden)
+            DiffView(lines: file.lines, path: file.name).listRowSeparator(.hidden)
         } label: {
             HStack {
                 Text(file.name).font(.subheadline).lineLimit(1).truncationMode(.head)
@@ -227,9 +263,9 @@ struct OverviewPane: View {
         ScrollView {
             if let v, v["turns"].int > 0 || v["window"].int > 0 {
                 VStack(spacing: 12) {
-                    context(v)
+                    if v["context"].int > 0 || v["cost"].double > 0 { context(v) }
                     facts(v)
-                    tokens(v)
+                    if ["input", "output", "cacheRead", "cacheWrite"].contains(where: { v[$0].int > 0 }) { tokens(v) }
                     models(v)
                     tools(v)
                 }
@@ -265,7 +301,7 @@ struct OverviewPane: View {
                 Text("\(Int(pct * 100))%").font(.title3.bold())
             }
             .gaugeStyle(.accessoryCircularCapacity)
-            .tint(pct >= 0.8 ? .red : .orange)
+            .tint(pct >= 0.8 ? Color.red : .primary)
             .scaleEffect(1.4)
             .frame(width: 80, height: 80)
             VStack(alignment: .leading, spacing: 4) {
@@ -277,7 +313,7 @@ struct OverviewPane: View {
             if v["cost"].double > 0 {
                 VStack(alignment: .trailing, spacing: 4) {
                     Text("Spent").font(.caption).foregroundStyle(.secondary)
-                    Text(Words.money(v["cost"].double)).font(.title2.bold()).monospacedDigit().foregroundStyle(Color.accentColor)
+                    Text(Words.money(v["cost"].double)).font(.title2.bold()).monospacedDigit()
                 }
             }
         }
@@ -286,7 +322,7 @@ struct OverviewPane: View {
 
     private func facts(_ v: JSON) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            fact("Agent", [model.info.agentName, v["model"].string, model.info.effort].filter { !$0.isEmpty }.joined(separator: " · "))
+            fact("Agent", [model.info.agentName, Words.model(v["model"].string), model.info.effort].filter { !$0.isEmpty }.joined(separator: " · "))
             fact("Folder", Words.home(v["cwd"].string.nonEmpty ?? model.info.cwd))
             fact("Turns", "\(v["turns"].int) · \(Words.duration(ms: v["workingMs"].int)) working")
             if !v["version"].string.isEmpty { fact("Version", v["version"].string) }
@@ -301,14 +337,11 @@ struct OverviewPane: View {
             Text("Tokens").font(.headline)
             Chart(rows, id: \.0) { r in
                 BarMark(x: .value("Tokens", r.1), y: .value("Kind", r.0))
-                    .foregroundStyle(by: .value("Kind", r.0))
+                    .foregroundStyle(Color.primary.opacity(0.75))
                     .annotation(position: .trailing) { Text(Words.tokens(r.1)).font(.caption2).foregroundStyle(.secondary) }
             }
-            .chartForegroundStyleScale([
-                "Input": Color.accentColor, "Output": Color.orange, "Cache read": Color.indigo, "Cache write": Color.brown,
-            ])
-            .chartLegend(.hidden)
             .chartXAxis(.hidden)
+            .chartYAxis { AxisMarks { AxisValueLabel() } }
             .frame(height: 140)
         }
         .card()
@@ -322,7 +355,7 @@ struct OverviewPane: View {
                 Text("Models").font(.headline)
                 ForEach(ms, id: \.key) { k, c in
                     HStack {
-                        Text(k).lineLimit(1)
+                        Text(Words.model(k)).lineLimit(1)
                         Spacer()
                         Text(Words.money(c.double)).monospacedDigit().foregroundStyle(.secondary)
                     }
@@ -370,84 +403,126 @@ struct DetailsSheet: View {
     let model: ConversationModel
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
+    @State private var choices: JSON?
+
+    /// What it runs as, changed here as in rush's own menus.
+    @ViewBuilder
+    private var picks: some View {
+        let info = model.info
+        if let c = choices {
+            let models = c["models"].array, efforts = c["efforts"].array.map(\.string), modes = c["modes"].array
+            Section("Runs As") {
+                if !models.isEmpty {
+                    Picker("Model", selection: pick(info.model, "model")) {
+                        if !models.contains(where: { $0["id"].string == info.model }) { Text(Words.model(info.model).nonEmpty ?? "Default").tag(info.model) }
+                        ForEach(models, id: \.self) { Text($0["note"].string.nonEmpty ?? Words.model($0["id"].string)).tag($0["id"].string) }
+                    }
+                }
+                if !efforts.isEmpty {
+                    Picker("Effort", selection: pick(info.effort, "effort")) {
+                        if !efforts.contains(info.effort) { Text(info.effort.nonEmpty ?? "Default").tag(info.effort) }
+                        ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
+                    }
+                }
+                if !modes.isEmpty {
+                    Picker("Permissions", selection: pick(info.mode, "mode")) {
+                        if !modes.contains(where: { $0["id"].string == info.mode }) { Text(info.mode.nonEmpty ?? "Default").tag(info.mode) }
+                        ForEach(modes, id: \.self) { Text($0["id"].string).tag($0["id"].string) }
+                    }
+                }
+            }
+            .disabled(info.state == .stopped)
+        }
+    }
+
+    private func pick(_ now: String, _ op: String) -> Binding<String> {
+        Binding(get: { now }, set: { v in if v != now { act(["op": .string(op), op: .string(v)]) } })
+    }
 
     var body: some View {
         let info = model.info
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent("State") { StatePill(state: info.state, words: info.stateWords) }
-                    LabeledContent("Agent", value: [info.agentName, info.model, info.effort].filter { !$0.isEmpty }.joined(separator: " · "))
-                    if info.cost > 0 { LabeledContent("Spent", value: Words.money(info.cost)) }
-                    LabeledContent("Folder", value: Words.home(info.cwd))
-                    LabeledContent("Machine", value: info.machine)
-                }
-                if !info.limit.isNull {
-                    let lim = info.limit
-                    Section("Usage limit") {
-                        if let d = lim["resetsAt"].date {
-                            Text("Until \(d.formatted(date: .omitted, time: .shortened)); \(lim["continue"].bool ? "carries on then" : "waits for you")")
-                        }
-                        Button(lim["continue"].bool ? "Don't carry on" : "Carry on then") {
-                            act(["op": "limit", "now": .bool(!lim["continue"].bool)])
-                        }
+                Group {
+                    picks
+                    Section {
+                        LabeledContent("State") { StatePill(state: info.state, words: info.stateWords) }
+                        // The model and effort are above once they can be picked.
+                        LabeledContent("Agent", value: ([info.agentName] + (choices == nil ? [Words.model(info.model), info.effort] : [])).filter { !$0.isEmpty }.joined(separator: " · "))
+                        if info.cost > 0 { LabeledContent("Spent", value: Words.money(info.cost)) }
+                        LabeledContent("Folder", value: Words.home(info.cwd))
+                        LabeledContent("Machine", value: info.machine)
                     }
-                }
-                Section("Away") {
-                    let away = info.away
-                    if !away.isNull && !away["ended"].bool {
-                        Text(awayWords(away))
-                        Button("I'm back") { act(["op": "away"]) }
-                    } else if !away.isNull {
-                        Text("Your away is over")
-                        Button("OK") { act(["op": "away"]) }
-                    } else {
-                        Text("The agent carries on, checked on every 30 minutes.").foregroundStyle(.secondary)
-                        HStack {
-                            ForEach([1, 2, 4, 8] as [Int], id: \.self) { h in
-                                Button("\(h)h") { goAway(hours: h) }.buttonStyle(.bordered)
+                    if !info.limit.isNull {
+                        let lim = info.limit
+                        Section("Usage limit") {
+                            if let d = lim["resetsAt"].date {
+                                Text("Until \(d.formatted(date: .omitted, time: .shortened)); \(lim["continue"].bool ? "carries on then" : "waits for you")")
+                            }
+                            Button(lim["continue"].bool ? "Don't carry on" : "Carry on then") {
+                                act(["op": "limit", "now": .bool(!lim["continue"].bool)])
                             }
                         }
                     }
-                }
-                let tasks = model.openTasks
-                if !tasks.isEmpty {
-                    Section("In the background") {
-                        ForEach(tasks, id: \.self) { t in
+                    Section("Away") {
+                        let away = info.away
+                        if !away.isNull && !away["ended"].bool {
+                            Text(awayWords(away))
+                            Button("I'm back") { act(["op": "away"]) }
+                        } else if !away.isNull {
+                            Text("Your away is over")
+                            Button("OK") { act(["op": "away"]) }
+                        } else {
+                            Text("The agent carries on, checked on every 30 minutes.").foregroundStyle(.secondary)
                             HStack {
-                                VStack(alignment: .leading) {
-                                    Text(t["Label"].string.nonEmpty ?? t["ID"].string).lineLimit(1)
-                                    if !t["status"].string.isEmpty { Text(t["status"].string).font(.caption).foregroundStyle(.secondary) }
+                                ForEach([1, 2, 4, 8] as [Int], id: \.self) { h in
+                                    Button("\(h)h") { goAway(hours: h) }.buttonStyle(.glass)
                                 }
-                                Spacer()
-                                Button("Stop", role: .destructive) { act(["op": "stop_task", "id": t["ID"]]) }
                             }
                         }
                     }
-                }
-                if !info.queue.isEmpty {
-                    Section("Queue · sends when this turn ends") {
-                        ForEach(Array(info.queue.enumerated()), id: \.offset) { i, m in
-                            Text(m).lineLimit(3)
-                                .swipeActions {
-                                    Button("Remove", role: .destructive) {
-                                        act(["op": "queue_remove", "index": .number(Double(i)), "was": .string(m)])
+                    let tasks = model.openTasks
+                    if !tasks.isEmpty {
+                        Section("In the background") {
+                            ForEach(tasks, id: \.self) { t in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(t["Label"].string.nonEmpty ?? t["ID"].string).lineLimit(1)
+                                        if !t["status"].string.isEmpty { Text(t["status"].string).font(.caption).foregroundStyle(.secondary) }
                                     }
-                                    Button("Now") {
-                                        act(["op": "queue_send", "index": .number(Double(i)), "was": .string(m)])
-                                    }
-                                    .tint(.accentColor)
+                                    Spacer()
+                                    Button("Stop", role: .destructive) { act(["op": "stop_task", "id": t["ID"]]) }
                                 }
+                            }
                         }
                     }
+                    if !info.queue.isEmpty {
+                        Section("Queue · sends when this turn ends") {
+                            ForEach(Array(info.queue.enumerated()), id: \.offset) { i, m in
+                                Text(m).lineLimit(3)
+                                    .swipeActions {
+                                        Button("Remove", role: .destructive) {
+                                            act(["op": "queue_remove", "index": .number(Double(i)), "was": .string(m)])
+                                        }
+                                        Button("Now") {
+                                            act(["op": "queue_send", "index": .number(Double(i)), "was": .string(m)])
+                                        }
+                                        .tint(.accentColor)
+                                    }
+                            }
+                        }
+                    }
+                    Section {
+                        Button("Stop this session", systemImage: "stop.circle", role: .destructive) { act(["op": "stop"]) }
+                    }
+                    if let failure { Section { Text(failure).foregroundStyle(.red) } }
                 }
-                Section {
-                    Button("Stop this session", systemImage: "stop.circle", role: .destructive) { act(["op": "stop"]) }
-                }
-                if let failure { Section { Text(failure).foregroundStyle(.red) } }
+                .listRowBackground(Color.row)
             }
+            .screenBackground()
             .navigationTitle(info.name)
             .navigationBarTitleDisplayMode(.inline)
+            .task { choices = try? await model.client.get("/agents/\(model.client.escape(info.kind))/choices") }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
             }

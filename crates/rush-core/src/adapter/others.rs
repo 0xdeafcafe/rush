@@ -24,6 +24,9 @@ pub struct DelegateCall {
     pub agent: String,
     /// The task, whole.
     pub prompt: String,
+    /// What it's doing, in a few words: its name in rush's lists. "" for
+    /// one its prompt names.
+    pub task: String,
     /// Return at once; the answer comes as a message when it's done.
     pub background: bool,
     /// The harness's id for the call, so rush draws the run under it.

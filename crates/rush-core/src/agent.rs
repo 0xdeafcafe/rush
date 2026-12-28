@@ -534,6 +534,28 @@ pub fn sub_name(agent: &str, task: &str) -> String {
     }
 }
 
+/// The work a lead's follow-up to a subagent gives it, when the message's
+/// one-line summary says it's new work: what follows its last "Next:",
+/// "New:" or "Now:" ("3f62 taken; next: the VR workspace redone" is "The
+/// VR workspace redone"). None for any other (thanks, an answer, a word on
+/// the same work), which leaves the subagent its name. Rust-only.
+pub fn new_task(summary: &str) -> Option<String> {
+    let s = crate::tool::one_line(summary);
+    let mut at = None;
+    for mark in ["next:", "new:", "now:"] {
+        for (i, _) in s.to_ascii_lowercase().match_indices(mark) {
+            // A word of its own: "renew:" isn't one.
+            if !s[..i].ends_with(|c: char| c.is_alphanumeric()) {
+                at = at.max(Some(i + mark.len()));
+            }
+        }
+    }
+    let t = s[at?..].trim().trim_end_matches('.');
+    let mut cs = t.chars();
+    let first = cs.next()?;
+    Some(first.to_uppercase().chain(cs).collect())
+}
+
 /// The rush session a hosted one is the subagent of, from its config's
 /// Meta spawnedBy and startedFrom: None for one of its own. One started
 /// beside another (startedFrom: start_agent, or `rush session start
@@ -621,6 +643,37 @@ mod work {
             assert_eq!(w.cell(), cell, "{w:?}");
             assert_eq!(w.weight(), weight, "{w:?}");
             assert_eq!(w.is_empty(), weight == 0, "{w:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod new_tasks {
+    use super::new_task;
+
+    #[test]
+    fn a_follow_ups_summary_says_when_its_new_work() {
+        let cases = [
+            ("Next: lab games on Windows", Some("Lab games on Windows")),
+            (
+                "3f62587da5 taken; next: the VR workspace redone",
+                Some("The VR workspace redone"),
+            ),
+            (
+                "New: the Devices page redone.",
+                Some("The Devices page redone"),
+            ),
+            ("Now: next: the tests", Some("The tests")),
+            ("next: é accents", Some("É accents")),
+            // More of the same, thanks, and words that only hold a mark.
+            ("Merged; two gaps worth closing", None),
+            ("Round 23 mended, merge it now", None),
+            ("renew: the sign-in", None),
+            ("Next:", None),
+            ("", None),
+        ];
+        for (summary, want) in cases {
+            assert_eq!(new_task(summary).as_deref(), want, "{summary:?}");
         }
     }
 }

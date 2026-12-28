@@ -124,7 +124,15 @@ pub struct Warm {
 pub type SpawnsBy = (Registry, String);
 
 /// The steps that ran an agent, by (serial, step version) of the session.
-pub type SpawnSteps = ((u64, u64), Vec<rush_convo::StepId>);
+pub struct SpawnSteps {
+    /// The session (its serial) and the version of its steps.
+    pub of: (u64, u64),
+    /// The steps that ran an agent, in order.
+    pub ids: Vec<rush_convo::StepId>,
+    /// Every step looked at, by its input's length then, and whether it
+    /// ran one: the next step to land has only itself looked at.
+    pub seen: std::collections::HashMap<rush_convo::StepId, (usize, bool)>,
+}
 
 /// Reads the list once, as `rush --dump` and `--render` do: rows, a spend
 /// scan, rows again.
@@ -910,17 +918,24 @@ pub fn warm(
     // The steps that ran an agent, as the dock's runs work them out
     // (subs::refresh): every step looked at once.
     let spawn_steps = spawns.map(|(reg, kind)| {
-        let ids = s
-            .turns
-            .iter()
-            .flat_map(|t| &t.items)
-            .filter_map(|it| match it {
-                rush_convo::Item::Step(id) => Some(*id),
-                _ => None,
-            })
-            .filter(|id| crate::spawns::step_spawn(reg, s.step(*id), kind).is_some())
-            .collect();
-        ((s.serial(), s.step_ver()), ids)
+        let mut ids = Vec::new();
+        let mut seen = std::collections::HashMap::new();
+        for it in s.turns.iter().flat_map(|t| &t.items) {
+            let rush_convo::Item::Step(id) = it else {
+                continue;
+            };
+            let st = s.step(*id);
+            let ran = crate::spawns::step_spawn(reg, st, kind).is_some();
+            seen.insert(*id, (st.input_len(), ran));
+            if ran {
+                ids.push(*id);
+            }
+        }
+        SpawnSteps {
+            of: (s.serial(), s.step_ver()),
+            ids,
+            seen,
+        }
     });
     Some(Box::new(Warm {
         exchanges,

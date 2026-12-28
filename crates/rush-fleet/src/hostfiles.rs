@@ -6,7 +6,7 @@
 //! (alive), revive.go:23 (midTurn), decisions.go:431 (dropDismissed) and
 //! config.go:29 (a config's account).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -320,6 +320,8 @@ struct WireInfo {
     queue_stuck: Option<String>,
     meta: Option<HashMap<String, String>>,
     background: Option<Vec<WireTask>>,
+    #[serde(rename = "subNames")]
+    sub_names: Option<BTreeMap<String, String>>,
     away: Option<WireAway>,
     workspace: Option<WireWorkspace>,
     decisions: Option<WireQuestion>,
@@ -425,6 +427,7 @@ pub(crate) fn read_info(dir: &Path) -> Option<HostInfo> {
         started_by: w.started_by,
         queue_stuck: time(&w.queue_stuck),
         meta: w.meta.unwrap_or_default(),
+        sub_names: w.sub_names.unwrap_or_default(),
         background: w
             .background
             .unwrap_or_default()

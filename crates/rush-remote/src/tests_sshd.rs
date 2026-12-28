@@ -209,7 +209,7 @@ fn fake_rush(dir: &Path) -> PathBuf {
     let exe = dir.join("rush");
     std::fs::write(
         &exe,
-        "#!/bin/sh\nprintf '\\033[?1049h'\necho \"ready $$\"\ntrap 'echo redraw' WINCH\nwhile :; do read l && echo \"got $l\"; done\n",
+        "#!/bin/sh\nprintf '\\033[?1049h'\necho \"ready $$\"\ntrap 'echo redraw' WINCH\nwhile [ -e \"$0\" ]; do read l && echo \"got $l\"; done\n",
     )
     .unwrap();
     std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

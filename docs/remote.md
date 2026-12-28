@@ -61,11 +61,19 @@ server in front of those hosts. This is the simpler plan that replaced
     what it has spent, its models with what each has cost, and its tools by
     count.
   - `GET /api/sessions/{id}/subagents` returns Claude sidechains, Codex
-    child threads and Rush-hosted children, with model and recent activity.
+    child threads and Rush-hosted children, with model and recent activity,
+    those at work first. Each has a `state`: a Claude subagent's is
+    `working` when its session's host lists it as running, or the turn under
+    way waits on it, else `done`.
     `GET /api/sessions/{id}/subagents/{sub}/events` reads a native child's
     own transcript, scoped to that parent. Hosted children carry a `hosted`
     session id and open directly. The Agents tab also shows live subagent
     tasks while their transcripts are still unavailable.
+  - `GET /api/sessions/{id}/files` lists the files a session made that can
+    be looked at, newest first: what it wrote in the folder it works in, and
+    what's in the folder kept for it. It lists nothing hidden and nothing
+    outside those two; `GET /api/sessions/{id}/file` sends one, by the same
+    rules.
   - `GET /api/feed` serves rush's shared local board (`rush feed list`)
     whole — threads with their messages, each author backfilled with the
     project its session says when the chirp didn't carry one — and whether
@@ -82,6 +90,29 @@ server in front of those hosts. This is the simpler plan that replaced
     bytes (`pictures`: png, jpeg, gif or webp, at most 8, each under 20 MB, 64 MB a message);
     serve writes them to the session's scratch folder and the host reads them
     from there, so no client path ever reaches the agent.
+    Four more ops need no host, and change what this machine's own list
+    shows: `seen`/`unseen` (a finished session read or not) and
+    `done`/`undone` (put away, or brought back).
+  - `GET /api/sessions/{id}/events/before?at=MS&near=WORDS` is the page
+    around a time, half of it from after: a search hit opened where it is.
+    The place is found by halves of the transcript, not by paging to it;
+    `near` finds what was said later in the same turn.
+  - `GET /api/search?q=…` looks in every conversation on the machine, by the
+    word indexes rush's own search keeps: a stream of
+    `{"t":"found","e":{id,name,rank,total,hits}}` as each is found, then
+    `done`. `&in=ID` is one conversation, for more of its hits.
+  - `GET /api/pictures/{name}` is a picture from a conversation. A `slim`
+    event says its `Ref`, `Width` and `Height` in place of its bytes; they're
+    kept by what they are, at most 300 MB for 7 days. `GET
+    /api/sessions/{id}/file?path=…` is a file in the session's own folder or
+    what its agent kept: at most 24 MB, nothing hidden, no link that leads
+    out, and never rush's own folder. `GET /api/sessions/{id}/files` lists
+    the ones worth looking at, newest first: what its agent wrote with its
+    edits, and what's in the folder kept for it, each `{path, name, folder,
+    root: project|kept, bytes, modified, type}`, a picture with its width and
+    height, and `big` on one too big to send. Builds and tools' own folders
+    are left out; `cut` says there were more than 400, or more than it looked
+    through.
   - `POST /api/git` runs one read-only git command (`rev-parse`, `diff`,
     `ls-files`, `log`, `show` and the like) in a session's folder, or its
     repository's top. It's how an attached session's changes view reads the
@@ -119,8 +150,18 @@ server in front of those hosts. This is the simpler plan that replaced
   taking requests, lets each write under way be answered (5 s at most) and
   runs the installed one in the same process. One that doesn't start leaves
   it as it was, saying so in the log. It waits while a device is using rush
-  over its SSH. Installing the update is still yours: the terminal's update
-  key, or `rush update` on a machine with no terminal open.
+  over its SSH.
+- **Updating by itself.** Settings › General › *When a new rush is out*
+  (`installUpdates`, off unless you set it, each machine its own) has serve
+  install a release within the hour, by brew or the download as `rush
+  update` does, then move onto it. The new rush has to answer `--version`;
+  one that doesn't is taken out, the one before put back
+  (`rust-update-before`), and that release isn't tried again
+  (`rust-update-undone`). A rush built from source is never replaced. With
+  it off, installing is yours: the terminal's update key, or `rush update`.
+- **Sessions move with nobody there.** While no rush is open to do it,
+  serve asks the sessions on an older rush to move onto the installed one,
+  in place, each minute until none is left that can.
 - **Pairing a device.** Settings › Remote › *Pair a device* asks serve
   (`POST /api/pair`, with the token) for a one-time code: 8 characters
   (`K7QM-3XHP`, no letters that read as others), working once, for 10
@@ -159,7 +200,8 @@ server in front of those hosts. This is the simpler plan that replaced
   `GET /api/sessions/stream?rows=1` is a stream of slim rows (`rows.rs`),
   then only what changed, without sessions you hid or runs over for a minute,
   and `{}` every 15s when nothing does; events asked with `slim=1` leave out
-  agents' raw records and pictures' data (`slim.rs`), and a stream asked with
+  agents' raw records and pictures' data (`slim.rs`) and carry the decisions an
+  answer ends with apart from its words (a part's `Decisions`), and a stream asked with
   `zip=1` is compressed.
 - **The iPhone and iPad app** (`ios/`, SwiftUI, iOS 26.1+) is a native
   client of the same API, with no inference of its own. It pairs from the
@@ -172,7 +214,7 @@ server in front of those hosts. This is the simpler plan that replaced
   items, so iCloud Keychain carries them to the user's other Apple
   devices. Its streams split SSE lines on bytes themselves: Foundation's
   `AsyncBytes.lines` drops the empty line that ends an event. serve sends
-  only Web Push, so the app's alerts are local notices from background
+  only Web Push unless it has a push key (below); without one the app's alerts are local notices from background
   refreshes that read each machine's list (see `ios/README.md`).
 - **Native terminal, two ways.** `rush session --on <name> list|start|send|interrupt|stop|info|watch`
   goes over HTTP; `<name>` is a peer in `remote.json` (`rush remote add`), or `self`.
@@ -346,6 +388,16 @@ server in front of those hosts. This is the simpler plan that replaced
     stops only that child.
 
   Neither touches agents, other serve mappings, DNS, or the user's own tunnels.
+- **The iPhone app's notifications** go through Apple (APNs), which takes
+  them only from whoever publishes the app: `rush remote apns
+  AuthKey_<ID>.p8 TEAM` keeps that key in the vault, and `off` forgets it.
+  What one says is sealed (AES-256-GCM) with a key the phone made for this
+  machine alone, and opened on the phone by the app's notification
+  extension: Apple sees only that there's news. The phone sends its address
+  and key to `POST /api/push` (`{"phone":{token,sandbox,seal}}`), and
+  `GET /api/push` says whether this machine can (`phones`). Without a key
+  the app looks now and then itself. A session whose subagents are still at
+  work isn't told as finished.
 - **Notifications.** serve can send Web Push (VAPID) to a browser that
   subscribed when there were pages; nothing subscribes now, and the iPhone app
   makes its own alerts. It sends

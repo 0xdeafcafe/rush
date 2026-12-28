@@ -100,8 +100,8 @@ pub type StartFn = Arc<dyn Fn(&StartRequest) -> Result<Info, String> + Send + Sy
 const COOKIE: &str = "rush_token";
 
 /// What a device may ask of another machine through this one.
-const PROXIED: [&str; 7] = [
-    "sessions", "agents", "machines", "others", "git", "feed", "push",
+const PROXIED: [&str; 9] = [
+    "sessions", "agents", "machines", "others", "git", "feed", "push", "pictures", "search",
 ];
 
 /// What a sign-in made with nothing but a request may send.
@@ -331,6 +331,16 @@ impl Server {
             ["api", "sessions", id, "op"] if !id.is_empty() => {
                 allow(m == "POST", "POST").unwrap_or_else(|| self.op(r, id))
             }
+            ["api", "sessions", id, "files"] if !id.is_empty() => {
+                allow(get, "GET, HEAD").unwrap_or_else(|| self.session_files(id))
+            }
+            ["api", "sessions", id, "file"] if !id.is_empty() => {
+                allow(get, "GET, HEAD").unwrap_or_else(|| self.session_file(r, id))
+            }
+            ["api", "pictures", name] => {
+                allow(get, "GET, HEAD").unwrap_or_else(|| crate::assets::picture(name))
+            }
+            ["api", "search"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.search(r)),
             ["api", "git"] => allow(m == "POST", "POST").unwrap_or_else(|| self.git(r)),
             ["api", "others"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.others()),
             ["api", "feed"] => match m {
@@ -675,6 +685,16 @@ impl Server {
             Ok(o) => o,
             Err(e) => return fail(400, &e),
         };
+        if rows::MARK_OPS.contains(&o.op.as_str()) {
+            // About the list, not for its host, which may be long gone.
+            return match rush_host::read_info(id) {
+                Err(e) => fail(404, &e.to_string()),
+                Ok(info) => match rows::mark(&info, &o.op) {
+                    Ok(()) => Response::new(202, Vec::new()),
+                    Err(e) => fail(500, &e.to_string()),
+                },
+            };
+        }
         if !REMOTE_OPS.contains(&o.op.as_str()) {
             return fail(403, &format!("{:?} can't be sent remotely", o.op));
         }
@@ -975,7 +995,7 @@ impl Server {
     fn push_key(&self) -> Response {
         match &self.push {
             None => fail(404, "notifications aren't set up here"),
-            Some(p) => write_json(&json!({ "key": p.public_key() })),
+            Some(p) => write_json(&json!({ "key": p.public_key(), "phones": p.apns.ready() })),
         }
     }
 
@@ -1007,6 +1027,7 @@ impl Server {
                 body: "Notifications are on.".into(),
                 url: "/".into(),
                 tag: "rush-on".into(),
+                ..Notice::default()
             })
         });
         Response::new(204, Vec::new())
@@ -1124,6 +1145,28 @@ impl Server {
         resp
     }
 
+    /// The files session id's agent made that can be looked at (assets.rs).
+    fn session_files(&self, id: &str) -> Response {
+        if !valid_id(id) {
+            return fail(404, "no such session");
+        }
+        match rush_host::read_info(id) {
+            Ok(info) => write_json(&crate::assets::files(&info)),
+            Err(_) => fail(404, "no such session"),
+        }
+    }
+
+    /// A file session id's agent made, to look at (assets.rs).
+    fn session_file(&self, r: &Request, id: &str) -> Response {
+        if !valid_id(id) {
+            return fail(404, "no such session");
+        }
+        match rush_host::read_info(id) {
+            Ok(info) => crate::assets::file(&info, &r.query_get("path").unwrap_or_default()),
+            Err(_) => fail(404, "no such session"),
+        }
+    }
+
     /// One page of a session's history before a cursor, newest last: what
     /// the stream's "cut" points at, for the app to pull older turns as
     /// you scroll up. A cursor names where paging began — a transcript
@@ -1144,6 +1187,13 @@ impl Server {
         let Ok(info) = rush_host::read_info(id) else {
             return empty();
         };
+        // ?at= is a time: the page around it, for a search hit in the middle
+        // of a long conversation.
+        let around = r.query_get("at").and_then(|t| t.trim().parse::<i64>().ok());
+        if let Some(at) = around.filter(|t| *t > 0) {
+            let near = r.query_get("near").unwrap_or_default();
+            return self.around(&info, at, &near, limit, wants_slim(r));
+        }
         let cur = r.query_get("cursor");
         if let Some(end) = cur.as_deref().and_then(|c| c.strip_prefix("replay-")) {
             if end.len() != 32 || !end.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1159,12 +1209,47 @@ impl Server {
         self.transcript_page(&info, cur.as_deref(), limit, wants_slim(r))
     }
 
+    /// The page around a time, or around what was said from then on with
+    /// near's words: half of it from after.
+    fn around(&self, info: &Info, at: i64, near: &str, limit: usize, slim: bool) -> Response {
+        let Some((a, s)) = history_parts(&self.reg, info) else {
+            return write_json(&json!({ "events": [], "more": false }));
+        };
+        if let Some(w) = a.history_window() {
+            let path = w.window_path(&s);
+            if let Ok((end, size)) = crate::search::line_after(&path, at, near, limit / 2) {
+                return self.transcript_page(info, Some(&format!("{size}-{end}")), limit, slim);
+            }
+        }
+        let Some(hr) = a.history_reader() else {
+            return write_json(&json!({ "events": [], "more": false }));
+        };
+        let (mut keep, mut after) = (VecDeque::new(), 0);
+        let _ = hr.history(&s, 0, rush_core::adapter::SLICE, &mut |slice| {
+            for ev in slice {
+                if after > 0 || matches!(&ev, Event::Message(m) if m.recorded_at > at) {
+                    after += 1;
+                }
+                if after > limit / 2 {
+                    return false;
+                }
+                keep.push_back(ev);
+                if keep.len() > limit {
+                    keep.pop_front();
+                }
+            }
+            true
+        });
+        page_json(&[(0, keep.into())], 0, "", false, slim)
+    }
+
     // Replay cursors name the last omitted record. Read up to it on the
     // machine, without copying the entire ring to the phone or storing it
     // between requests. Appends after that point cannot shift a page.
     fn replay_page(&self, info: &Info, end: &str, limit: usize, slim: bool) -> Option<Response> {
         let mut page = BrowserPage {
             slim,
+            dated: slim,
             ..BrowserPage::default()
         };
         let mut hash = Sha256::new();
@@ -1433,12 +1518,32 @@ impl Server {
         let mut out = Vec::new();
         if let Some((a, s)) = history_parts(&self.reg, &info) {
             if !s.transcript.is_empty() {
-                for sa in rush_convo::list_subagents(&s.transcript) {
+                // Its agent's own list of what runs goes over what the
+                // transcripts look like, as in the terminal (RunsNow).
+                let live = rows::up(&info);
+                let turn = live
+                    && (matches!(info.state.as_str(), "working" | "blocked")
+                        || !info.background.is_empty());
+                let now = Time::now().to_ms();
+                let mut runs = rush_convo::list_subagents(&s.transcript);
+                runs.sort_by_key(|r| std::cmp::Reverse(r.modified.max(r.born)));
+                for (i, sa) in runs.into_iter().enumerate() {
+                    let listed = live && info.background.iter().any(|t| t.id == sa.id);
+                    let maybe = turn && now - sa.modified.max(sa.born) < RUN_STALE;
+                    let (said, ended) = if listed || maybe || i < SAID {
+                        last_said(&sa.path)
+                    } else {
+                        (String::new(), true)
+                    };
+                    let on = listed || maybe && !ended;
                     out.push(json!({
-                        "id": sa.id, "type": sa.typ, "description": sa.description,
+                        "state": if on { "working" } else { "done" },
+                        "id": sa.id, "type": sa.typ,
+                        // What it was last given to do, else what it began with.
+                        "description": info.sub_names.get(&sa.id).unwrap_or(&sa.description),
                         "model": sa.model, "depth": sa.depth, "toolUseId": sa.tool_use_id,
                         "born": sa.born, "modified": sa.modified, "size": sa.size,
-                        "activity": last_said(&sa.path),
+                        "activity": said,
                     }));
                 }
             }
@@ -1493,6 +1598,15 @@ impl Server {
                 "modified": child.updated_at.to_ms(),
             }));
         }
+        // What's at work first, then the latest.
+        out.sort_by_key(|o| {
+            let on = matches!(
+                o["state"].as_str(),
+                Some("working" | "blocked" | "starting")
+            );
+            let at = o["modified"].as_i64().max(o["born"].as_i64());
+            std::cmp::Reverse((on, at))
+        });
         write_json(&json!({ "subagents": out }))
     }
 
@@ -2048,6 +2162,19 @@ struct BrowserPage {
     now: i64,
     /// Its records are kept as slim has them.
     slim: bool,
+    /// Each is told with when it was said, for an app to say how long
+    /// passed between them.
+    dated: bool,
+}
+
+/// An event as the wire has it, with when it was said beside it (`at`, in
+/// ms). As it was when nothing said when.
+fn dated(mut b: Vec<u8>, at: i64) -> Vec<u8> {
+    if at > 0 && b.starts_with(b"{\"") && b.last() == Some(&b'}') {
+        b.pop();
+        b.extend_from_slice(format!(",\"at\":{at}}}").as_bytes());
+    }
+    b
 }
 
 /// Whether r asks for events without what the app doesn't draw.
@@ -2213,7 +2340,9 @@ impl BrowserPage {
             .collect();
         state.sort_by_key(|(pos, seq, _)| (*pos, *seq));
         let mut state = state.into_iter().peekable();
-        for (n, (id, b)) in self.records.into_iter().enumerate() {
+        let times = self.times.into_iter().chain(std::iter::repeat(0));
+        for (n, ((id, b), at)) in self.records.into_iter().zip(times).enumerate() {
+            let b = if self.dated { dated(b, at) } else { b };
             while state.peek().is_some_and(|(pos, _, _)| *pos <= first + n) {
                 if !sse(w, Some(&state.next().unwrap().2)) {
                     return false;
@@ -2246,7 +2375,9 @@ impl BrowserPage {
         between.sort_by_key(|(pos, seq, _)| (*pos, *seq));
         let mut between = between.into_iter().peekable();
         let mut lines = Vec::new();
-        for (n, (_, b)) in self.records.into_iter().enumerate() {
+        let times = self.times.into_iter().chain(std::iter::repeat(0));
+        for (n, ((_, b), at)) in self.records.into_iter().zip(times).enumerate() {
+            let b = if self.dated { dated(b, at) } else { b };
             while let Some((_, _, x)) = between.next_if(|(pos, _, _)| *pos <= first + n) {
                 lines.push(x);
             }
@@ -2293,7 +2424,10 @@ impl Replay {
             after: after.into(),
             last: String::new(),
             hash: Sha256::new(),
-            page: (tail && after.is_empty()).then(BrowserPage::default),
+            page: (tail && after.is_empty()).then(|| BrowserPage {
+                dated: enabled && slim,
+                ..BrowserPage::default()
+            }),
             failed,
             slim: enabled && slim,
         }
@@ -2435,7 +2569,7 @@ pub const FULL_MOST: usize = 50_000;
 /// The adapter and session a history read of info runs through: its kind
 /// as rush knows it now, with the transcript found for it. None when the
 /// kind is one rush doesn't know.
-fn history_parts(
+pub(crate) fn history_parts(
     reg: &Registry,
     info: &Info,
 ) -> Option<(rush_core::adapter::AdapterRef, AgentSession)> {
@@ -2517,7 +2651,15 @@ fn page_json(
                 }
                 first = false;
                 let e = e.into_bytes();
-                b.extend_from_slice(&if slim { crate::slim::slim(e) } else { e });
+                b.extend_from_slice(&if slim {
+                    let at = match ev {
+                        Event::Message(m) => m.recorded_at,
+                        _ => 0,
+                    };
+                    dated(crate::slim::slim(e), at)
+                } else {
+                    e
+                });
             }
         }
     }
@@ -2528,19 +2670,28 @@ fn page_json(
     r
 }
 
-/// What a subagent last said: the text of its transcript's last assistant
-/// line, kept short. Subagents' transcripts are Claude Code's own
-/// sidechain files, which is where these are read from.
-fn last_said(path: &str) -> String {
+/// How long a run nothing lists can be quiet and still be at work: one the
+/// turn waits on writes nothing while a tool of its own runs.
+const RUN_STALE: i64 = 15 * 60_000;
+
+/// How many of a session's latest subagents have their last words read.
+const SAID: usize = 60;
+
+/// What a subagent last said (the text of its transcript's last assistant
+/// line that has some, kept short), and whether that was its answer: the
+/// transcript ends there, with no tool called since. Subagents' transcripts
+/// are Claude Code's own sidechain files, which is where these are read
+/// from.
+fn last_said(path: &str) -> (String, bool) {
     use std::os::unix::fs::FileExt;
     let Ok(f) = std::fs::File::open(path) else {
-        return String::new();
+        return (String::new(), false);
     };
     let size = f.metadata().map_or(0, |m| m.len());
     let from = size.saturating_sub(64 << 10);
     let mut b = vec![0u8; (size - from) as usize];
     if f.read_at(&mut b, from).is_err() {
-        return String::new();
+        return (String::new(), false);
     }
     let start = if from == 0 {
         0
@@ -2549,23 +2700,28 @@ fn last_said(path: &str) -> String {
             .position(|&c| c == b'\n')
             .map_or(b.len(), |i| i + 1)
     };
+    let mut last = true;
     for line in b[start..].rsplit(|&c| c == b'\n') {
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
         if v["type"] != "assistant" {
+            // Given a tool's result or a message: it has more to do.
+            last &= v["type"] != "user";
             continue;
         }
-        for p in v["message"]["content"].as_array().into_iter().flatten() {
+        let parts = v["message"]["content"].as_array();
+        for p in parts.into_iter().flatten() {
             if p["type"] == "text"
                 && let Some(t) = p["text"].as_str()
                 && !t.trim().is_empty()
             {
-                return t.trim().chars().take(200).collect();
+                return (t.trim().chars().take(200).collect(), last);
             }
         }
+        last &= !parts.into_iter().flatten().any(|p| p["type"] == "tool_use");
     }
-    String::new()
+    (String::new(), false)
 }
 
 /// A post to the feed as you (feed_post).

@@ -457,6 +457,7 @@ fn added(m: &mut Model, kind: &str, r: Result<Account, String>) -> Out {
         &a.name,
     );
     save(m);
+    super::logins::continue_signed_out(m, kind, &a.id);
     if known {
         m.flash(&format!("signed in to {} again", s.name));
     } else {

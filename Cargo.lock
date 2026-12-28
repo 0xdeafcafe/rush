@@ -2148,6 +2148,7 @@ dependencies = [
  "rush-efficiency",
  "rush-events",
  "rush-fleet",
+ "rush-gate",
  "rush-net",
  "rush-room",
  "rush-state",
@@ -2157,6 +2158,7 @@ dependencies = [
  "rush-update",
  "rush-voice",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

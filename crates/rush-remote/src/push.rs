@@ -32,6 +32,17 @@ pub struct Subscription {
     /// one from before that was kept.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub device: String,
+    /// The iPhone app, in place of a browser's endpoint and keys
+    /// (apns.rs; Rust-only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<crate::apns::Phone>,
+}
+
+impl Subscription {
+    /// What tells it from the rest: a browser's endpoint, or a phone's token.
+    fn to(&self) -> &str {
+        self.phone.as_ref().map_or(&self.endpoint, |p| &p.token)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -49,6 +60,14 @@ pub struct Notice {
     pub body: String,
     pub url: String,
     pub tag: String,
+    /// The machine and session it's about, and what of it: "needs you",
+    /// "finished", … The app opens the one and offers what fits the other.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -72,6 +91,7 @@ pub struct Push {
     pub subject: String,
     subs: Mutex<Vec<Subscription>>,
     send: Sender,
+    pub(crate) apns: crate::apns::Apns,
 }
 
 /// The push services a subscription may name: sending only to them keeps
@@ -99,7 +119,7 @@ pub fn push_host_ok(endpoint: &str) -> bool {
         .any(|s| h == s.trim_start_matches('.') || (s.starts_with('.') && h.ends_with(s)))
 }
 
-fn pem_encode(der: &[u8]) -> String {
+pub(crate) fn pem_encode(der: &[u8]) -> String {
     let b = STANDARD.encode(der);
     let mut out = String::from("-----BEGIN PRIVATE KEY-----\n");
     for c in b.as_bytes().chunks(64) {
@@ -110,7 +130,7 @@ fn pem_encode(der: &[u8]) -> String {
     out
 }
 
-fn pem_decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn pem_decode(s: &str) -> Option<Vec<u8>> {
     let start = s.find("-----BEGIN ")?;
     let body = &s[start..];
     let body = &body[body.find('\n')? + 1..];
@@ -122,7 +142,7 @@ fn pem_decode(s: &str) -> Option<Vec<u8>> {
 /// An ECDSA P-256 key's PKCS #8 as Go's x509.MarshalPKCS8PrivateKey writes
 /// it, from ring's: the same document with the curve inside the private
 /// key left out, which ring reads too.
-fn generate_pkcs8() -> Result<Vec<u8>, String> {
+pub(crate) fn generate_pkcs8() -> Result<Vec<u8>, String> {
     let rng = SystemRandom::new();
     EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
         .map(|d| d.as_ref().to_vec())
@@ -158,6 +178,7 @@ impl Push {
             subject: subject.into(),
             subs: Mutex::new(f.subs.unwrap_or_default()),
             send,
+            apns: crate::apns::Apns::default(),
         };
         let subs = p.subs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         p.save(&subs)?;
@@ -181,6 +202,10 @@ impl Push {
     /// Keeps a browser's subscription, replacing one to the same endpoint;
     /// true when it's a new one.
     pub fn add(&self, s: Subscription) -> Result<bool, String> {
+        if let Some(p) = &s.phone {
+            p.check()?;
+            return self.keep(s);
+        }
         if !push_host_ok(&s.endpoint) {
             return Err("not a push service rush sends to".into());
         }
@@ -190,8 +215,16 @@ impl Push {
         if B64.decode(&s.keys.auth).map(|k| k.len()) != Ok(16) {
             return Err("bad auth secret".into());
         }
+        self.keep(s)
+    }
+
+    fn keep(&self, s: Subscription) -> Result<bool, String> {
         let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-        let new = match subs.iter_mut().find(|x| x.endpoint == s.endpoint) {
+        // A phone's token changes, and its device has one: the last it gave.
+        if s.phone.is_some() && !s.device.is_empty() {
+            subs.retain(|x| x.phone.is_none() || x.device != s.device || x.to() == s.to());
+        }
+        let new = match subs.iter_mut().find(|x| x.to() == s.to()) {
             Some(x) => {
                 *x = s;
                 false
@@ -228,8 +261,16 @@ impl Push {
         let subs = self.subs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (mut gone, mut failed) = (Vec::new(), Vec::new());
         for s in &subs {
-            match self.send_one(s, &body) {
-                Ok(404 | 410) => gone.push(s.endpoint.clone()),
+            let said = match &s.phone {
+                // Gone is told as a browser's push service tells it.
+                Some(p) => self
+                    .apns
+                    .notify(p, n)
+                    .map(|here| if here { 200 } else { 410 }),
+                None => self.send_one(s, &body),
+            };
+            match said {
+                Ok(404 | 410) => gone.push(s.to().to_string()),
                 Ok(_) => {}
                 Err(e) => failed.push(e),
             }
@@ -243,7 +284,7 @@ impl Push {
             return;
         }
         let mut subs = self.subs.lock().unwrap_or_else(|e| e.into_inner());
-        subs.retain(|s| !gone.contains(&s.endpoint));
+        subs.retain(|s| !gone.iter().any(|g| g == s.to()));
         let _ = self.save(&subs);
     }
 
@@ -528,6 +569,7 @@ mod tests {
             body: "b".into(),
             url: "/".into(),
             tag: "x".into(),
+            ..Notice::default()
         });
         assert_eq!(p.subscribed(), 1);
         // The browser opens the first with its own key.
@@ -578,6 +620,7 @@ mod tests {
                 auth: B64.encode([1u8; 16]),
             },
             device: device.into(),
+            phone: None,
         };
         let p = load();
         // The last had no device kept: it could be the one unpaired.

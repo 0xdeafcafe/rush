@@ -225,11 +225,19 @@ pub fn write_waiting() -> Result<(), String> {
     }
     // A save still on its way to disk is there before it's read again.
     rush_state::flush().map_err(|e| e.to_string())?;
+    // Another rush's change this one hasn't taken in yet is in what's
+    // written, so what's written isn't only this one's.
+    let theirs = rush_state::config_on_disk().is_some();
     let mut s = rush_state::Store::load();
     for (_, f) in changes {
         f(&mut s.config);
     }
-    s.save_config().map_err(|e| e.to_string())
+    s.save_config().map_err(|e| e.to_string())?;
+    if theirs {
+        rush_state::flush().map_err(|e| e.to_string())?;
+        rush_state::forget_config();
+    }
+    Ok(())
 }
 
 /// Makes every change not yet written in c too: config.json taken in
@@ -261,10 +269,11 @@ fn held_config(m: &mut crate::model::Model) -> Option<&mut rush_state::Config> {
         .map(|s| &mut s.config)
 }
 
-/// Writes a whole copy of the config the UI holds (Settings', the
-/// accounts'), off the UI thread: queued as a change that puts the copy
-/// in place, so it lands after the changes queued before it and before
-/// those after (the copy has every one queued so far in it already). A
+/// Writes what's been changed in the config the UI holds (Settings', the
+/// accounts'), off the UI thread: queued as a change of each setting that
+/// isn't as it was, so it lands after the changes queued before it and
+/// before those after, and leaves another rush's changes to the rest be (a
+/// whole copy undid them: an account just added there was gone). A
 /// failed write is flashed after `what`. Rust-only: it was written on
 /// the UI thread, which could wait there for another thread's write of
 /// config.json (KEEPING) besides its own.
@@ -272,10 +281,10 @@ pub fn save_whole(m: &mut crate::model::Model, what: &'static str) {
     if crate::accounts::read_only(m) {
         return;
     }
-    let Some(c) = held_config(m).map(|c| c.clone()) else {
+    let Some(s) = crate::accounts::accounts(m).store.as_mut() else {
         return;
     };
-    wait_to_write(Box::new(move |dst| *dst = c.clone()));
+    wait_to_write(Box::new(s.changes()));
     m.later(write_waiting, move |m, r| match r {
         Ok(()) => crate::frame::Out::Idle,
         Err(e) => {
