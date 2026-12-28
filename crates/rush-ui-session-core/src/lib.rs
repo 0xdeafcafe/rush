@@ -27,6 +27,7 @@ pub mod cards_host;
 pub mod carry;
 pub mod changes;
 pub mod needsjump;
+pub mod nextup;
 // What fills a session's context window, drawn, is the base's (the accounts' info sheet draws it too).
 pub use rush_ui_base::context;
 pub mod conversation;
@@ -246,6 +247,9 @@ pub struct Core {
     /// id and the text. The same again for the same card is no new message
     /// (cards_host's answer).
     pub sent_answers: HashMap<String, (String, String)>,
+    /// The open conversation you last answered a card in, till you type
+    /// there or leave it: who waits next is offered in it (nextup.rs).
+    pub answered: Option<String>,
     /// The session whose subagent's run stands in its place for a call
     /// (subpane::as_run): its view then is the conversation.
     pub as_run: Option<String>,
@@ -349,6 +353,10 @@ pub struct Conn {
     /// The queue card is on the transcript's end, scrolling with it, and
     /// the screen rows [from, to) the conversation shows it in.
     pub q_panel: bool,
+    /// Who waits next (nextup.rs): its row into the dock and how wide it
+    /// is, and where a click takes it on screen: its row, from and to.
+    pub next_off: Option<(usize, usize)>,
+    pub next_at: Option<(usize, usize, usize)>,
     /// The task rows drawn just above the box, how wide, and whether
     /// they're opened from their one.
     pub task_rows: usize,

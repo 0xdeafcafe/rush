@@ -279,10 +279,16 @@ pub fn dock(m: &mut Model, w: usize) -> Vec<Line> {
     // A card waiting on you, last, just above the box: the first stop
     // for ↑ (paneDock's cards :3412).
     let mut card_off = None;
+    let mut next_off = None;
     if !card_rows.is_empty() {
         block(&mut out, &mut blocks);
         card_off = Some(out.len());
         out.extend(card_rows);
+    } else if let Some(next) = super::nextup::row(m, &key, typed, w) {
+        // Answered: who waits next, where the card was (Rust-only).
+        block(&mut out, &mut blocks);
+        next_off = Some((out.len(), next.width()));
+        out.push(next);
     }
     // And room before the box. In a conversation one row scrolls with the
     // transcript, so it never ends flush against the box, and one stays
@@ -364,6 +370,7 @@ pub fn dock(m: &mut Model, w: usize) -> Vec<Line> {
     c.q_off = q_off;
     c.q_rows = q_rows;
     c.q_panel = scrolls && aux > 0;
+    c.next_off = next_off;
     if decide_only {
         if !b.foot_l.spans.is_empty() {
             let mut l = line([plain("  ")]);
@@ -1315,6 +1322,7 @@ pub fn locate(m: &mut Model, out: &mut Vec<Line>) {
     };
     let found = out.iter().rposition(|l| at_column(&l.plain(), col, &edge));
     c.box_y = found;
+    c.next_at = None;
     if c.q_panel {
         // On the transcript's end: where that is on screen, if it is.
         let Some(v) = m.session.as_mut() else {
@@ -1326,11 +1334,18 @@ pub fn locate(m: &mut Model, out: &mut Vec<Line>) {
         let c = conn(m, &key);
         c.q_top = (top + t + c.q_off).wrapping_sub(start);
         c.q_shown = (top, top + rows);
+        c.next_at = c
+            .next_off
+            .map(|(at, w)| ((top + t + at).wrapping_sub(start), col, col + w))
+            .filter(|(y, ..)| (top..top + rows).contains(y));
         return;
     }
     if let Some(y) = found {
         c.q_top = (y + c.q_off).saturating_sub(c.box_off);
         c.q_shown = (0, usize::MAX);
+        c.next_at = c
+            .next_off
+            .map(|(at, w)| ((y + at).saturating_sub(c.box_off), col, col + w));
     }
 }
 

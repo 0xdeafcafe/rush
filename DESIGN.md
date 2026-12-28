@@ -4351,6 +4351,12 @@ is made. Everything below is in `rush_ui::frame`.
   list's and only picks its row). The header with a conversation open is
   the list's, as tall as Go's: a one-row header with a yellow chip was
   tried and undone as noisy.
+- **Who waits next, once you've answered** (`nextup.rs`; Rust-only).
+  Answering a card, or setting it aside, puts a row under what you sent:
+  "2 more waiting · ctrl+n tax rounding: "Merge to main"". It names the
+  agent ctrl+n goes to and what it asks (`needs_you_of`); a click on the
+  row goes there too. It leaves when you type, in another conversation,
+  or when nobody waits.
 - **← in a conversation goes back** (`session_core/keys.rs`), as Go's
   leavePane: it shuts what's open round the picked row, then lets go of
   the row, then goes to the list. Making it only shut, with esc the way
