@@ -260,7 +260,7 @@ struct DecisionForm: View {
                         .font(.subheadline)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 13)
-                        .background(Color.codeBackground, in: .rect(cornerRadius: 16, style: .continuous))
+                        .background(Color.codeBackground, in: .rect(cornerRadius: 14, style: .continuous))
                 }
             }
         }
@@ -331,7 +331,7 @@ struct ReplyBubble: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
-                    .background(Color.codeBackground, in: .rect(cornerRadius: 22, style: .continuous))
+                    .pane(.rect(cornerRadius: 20, style: .continuous), fill: Rush.you)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -358,7 +358,7 @@ struct DecidedSheet: View {
                 DecisionForm(asks: block.asks, state: $state).padding(20)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(Color.canvas)
+            .background { Backdrop() }
             .navigationTitle(block.answers.isEmpty ? "Decisions" : "Your Answers")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
@@ -372,6 +372,7 @@ struct DecidedSheet: View {
                             Text(block.answers.isEmpty ? "Send Answers" : "Send Changes").frame(maxWidth: .infinity).foregroundStyle(Rush.onAccent)
                         }
                         .buttonStyle(.glassProminent)
+                        .tint(Rush.accent)
                         .controlSize(.large)
                         .disabled(message.isEmpty)
                         Text(block.answers.isEmpty ? "Sent as a message." : "Pick something else to change an answer. It's sent as a new message; work already done isn't undone by it.")

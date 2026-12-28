@@ -5,6 +5,8 @@ import SwiftUI
 /// here; the rest is a tap away.
 struct SessionsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var type
     @State private var router = Router()
     @State private var sheet: Sheet?
     /// The session a new one is started beside: same machine, same project.
@@ -17,47 +19,74 @@ struct SessionsView: View {
     private struct Searching: Hashable {}
 
     var body: some View {
-        NavigationStack(path: $router.path) {
+        Group {
+            if width == .regular {
+                NavigationSplitView {
+                    home.navigationSplitViewColumnWidth(min: 320, ideal: 370, max: 440)
+                } detail: {
+                    NavigationStack(path: $router.path) {
+                        places(ContentUnavailableView("Pick a Session", systemImage: "sparkle", description: Text("It opens here, beside the list."))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background { Backdrop() })
+                    }
+                }
+            } else {
+                NavigationStack(path: $router.path) { places(home) }
+            }
+        }
+        .environment(router)
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .onChange(of: width, initial: true) { _, w in router.wide = w == .regular }
+    }
+
+    /// The list, and what's done from it.
+    private var home: some View {
             SessionList(startIn: { from = $0; sheet = .new }, review: review)
                 .navigationTitle(sentence)
                 .navigationSubtitle(going)
                 .toolbarTitleDisplayMode(.large)
                 .toolbar { toolbar }
                 .safeAreaBar(edge: .bottom) { start }
-                // Its own for each: one put in the place of another would keep
-                // showing, and answering, the first.
-                .navigationDestination(for: Session.self) { SessionView(session: $0).id($0.key) }
-                .navigationDestination(for: Pane.Of.self) { PaneView(of: $0) }
-                .navigationDestination(for: Searching.self) { _ in SearchView() }
-                .navigationDestination(for: Place.self) { p in
-                    if let m = app.conversation(p.session) {
-                        PastView(model: m, hit: p.hit, query: p.query)
-                            .toolbar { ToolbarItem(placement: .primaryAction) { NavigationLink("Open", value: p.session) } }
+                .sheet(item: $sheet, onDismiss: { from = nil; app.picked = nil }) { s in
+                    Group {
+                        switch s {
+                        case .new: NewSessionView(beside: from) { router.open($0) }
+                        case .others: OthersView { router.open($0) }
+                        case .feed: FeedView()
+                        case .settings: SettingsView()
+                        }
                     }
-                }
-                .sheet(item: $sheet, onDismiss: { from = nil }) { s in
-                    switch s {
-                    case .new: NewSessionView(beside: from) { router.path.append($0) }
-                    case .others: OthersView { router.path.append($0) }
-                    case .feed: FeedView()
-                    case .settings: SettingsView()
-                    }
+                    .inked()
                 }
                 .onChange(of: app.openSession, initial: true) { _, s in
-                    if let s { sheet = nil; router.path.append(s); app.openSession = nil }
+                    if let s { sheet = nil; router.open(s); app.openSession = nil }
                 }
                 .onChange(of: router.path.isEmpty) { _, home in if home { router.review = [] } }
                 #if DEBUG
                     .task {
                         let env = ProcessInfo.processInfo.environment
                         if let s = (env["RUSH_TAB"] ?? env["RUSH_SHOW"]).flatMap(Sheet.init) { sheet = s }
-                        if env["RUSH_SEARCH"] != nil { router.path.append(Searching()) }
+                        if env["RUSH_SNIFF"] != nil { try? await Task.sleep(for: .seconds(3)); app.sniff() }
+                        if env["RUSH_SEARCH"] != nil { router.open(Searching()) }
                         if env["RUSH_SHOW"] == "review" { try? await Task.sleep(for: .seconds(1)); review() }
                     }
                 #endif
-        }
-        .environment(router)
-        .scrollEdgeEffectStyle(.soft, for: .all)
+    }
+
+    /// Every screen that's gone to, on the one path.
+    private func places(_ root: some View) -> some View {
+        root
+            // Its own for each: one put in the place of another would keep
+            // showing, and answering, the first.
+            .navigationDestination(for: Session.self) { SessionView(session: $0).id($0.key) }
+            .navigationDestination(for: Pane.Of.self) { PaneView(of: $0) }
+            .navigationDestination(for: Searching.self) { _ in SearchView() }
+            .navigationDestination(for: Place.self) { p in
+                if let m = app.conversation(p.session) {
+                    PastView(model: m, hit: p.hit, query: p.query)
+                        .toolbar { ToolbarItem(placement: .primaryAction) { NavigationLink("Open", value: p.session) } }
+                }
+            }
     }
 
     /// Where it all stands, as you'd say it.
@@ -85,7 +114,7 @@ struct SessionsView: View {
         let l = app.board.needs.map { app.asker($0.session) }
         guard let first = l.first else { return }
         router.review = l
-        router.path.append(first)
+        router.open(first)
     }
 
     /// Always at the bottom, where a conversation's box is: here it starts
@@ -93,16 +122,28 @@ struct SessionsView: View {
     private var start: some View {
         Button { sheet = .new } label: {
             HStack {
-                Text("Start something new").foregroundStyle(.secondary)
+                Text("Start something new").foregroundStyle(.secondary).padding(.leading, type.isAccessibilitySize ? 0 : 46)
                 Spacer()
-                Image(systemName: "plus").fontWeight(.medium)
+                Image(systemName: "plus").fontWeight(.semibold).foregroundStyle(Rush.accent)
             }
             .padding(.horizontal, 18)
             .frame(minHeight: 48)
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        // Tinted, or the rows passing under it are read through its words.
+        .glassEffect(.regular.tint(Color.canvas.opacity(0.88)).interactive(), in: .capsule)
+        .overlay(alignment: .bottomLeading) {
+            if !type.isAccessibilitySize {
+                Bottle(
+                    height: 60, working: !app.board.working.isEmpty || app.sniffing,
+                    bare: !app.board.needs.isEmpty, strong: app.sniffing
+                )
+                .padding(.leading, 9)
+                .padding(.bottom, 5)
+            }
+        }
+        .sensoryFeedback(.impact(flexibility: .rigid), trigger: app.sniffing) { $1 }
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 8)
@@ -112,7 +153,7 @@ struct SessionsView: View {
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             @Bindable var app = app
-            Menu("Menu", systemImage: "line.3.horizontal") {
+            Menu {
                 if app.several {
                     Picker("Device", selection: $app.filter) {
                         Text("All Devices").tag(String?.none)
@@ -131,11 +172,13 @@ struct SessionsView: View {
                     Button("Sessions Rush Didn't Start", systemImage: "clock.arrow.circlepath") { sheet = .others }
                     Button("Settings", systemImage: "gearshape") { sheet = .settings }
                 }
+            } label: {
+                Label("Menu", systemImage: "line.3.horizontal").foregroundStyle(Rush.text)
             }
             .labelStyle(.iconOnly)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            NavigationLink(value: Searching()) { Label("Search", systemImage: "magnifyingglass") }
+            Button("Search", systemImage: "magnifyingglass") { router.open(Searching()) }
         }
     }
 }
@@ -152,7 +195,7 @@ private struct SearchView: View {
             } else { SearchResults(query: query) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.canvas)
+        .background { Backdrop() }
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, isPresented: $typing, prompt: "Search everything said")
@@ -164,6 +207,7 @@ private struct SearchView: View {
 
 private struct SessionList: View {
     @Environment(AppModel.self) private var app
+    @Environment(Router.self) private var router
     /// The projects unfolded, and how many of each show.
     @State private var open: [String: Int] = [:]
     @State private var failure: String?
@@ -203,29 +247,29 @@ private struct SessionList: View {
     private func rows(_ b: Board, _ shown: [Machine], _ stopped: [SessionRow], _ unread: [SessionRow]) -> some View {
         List {
             Group {
-                ForEach(shown) { m in LinkNotice(machine: m).padding(.horizontal, Hung<EmptyView, EmptyView>.margin) }
-                if let failure { Notice(text: failure, action: "OK") { self.failure = nil }.padding(.horizontal, Hung<EmptyView, EmptyView>.margin) }
+                ForEach(shown) { m in LinkNotice(machine: m).padding(.horizontal, Page.margin) }
+                if let failure { Notice(text: failure, action: "OK") { self.failure = nil }.padding(.horizontal, Page.margin) }
                 if !b.needs.isEmpty {
                     let n = open["needs"] ?? Self.asks
                     if b.needs.count > 2 { reviewAll(b.needs.count) }
                     ForEach(b.needs.prefix(n)) { r in
                         NeedRow(row: r, asker: app.asker(r.session), place: place(r, project: true, machine: true), failure: $failure)
-                            .listRowSeparator(r.id == b.needs.first?.id ? .hidden : .automatic, edges: .top)
+                            .listRowSeparator(.hidden)
                             .contextMenu { Button("New Session in \(r.session.project)", systemImage: "plus") { startIn(r.session) } }
                     }
                     if b.needs.count > n { more("Show \(b.needs.count - n) more") { open["needs"] = b.needs.count } }
                     if b.needs.count == 2 { reviewAll(2) }
                 }
                 if !stopped.isEmpty {
-                    ListTitle("Stopped")
+                    ListTitle("Stopped · \(stopped.count)")
                     some(stopped, of: "stopped", project: true)
                 }
                 if !b.working.isEmpty {
-                    ListTitle("Working")
+                    ListTitle("Working · \(b.working.count)")
                     some(b.working, of: "working", project: true)
                 }
                 if !unread.isEmpty {
-                    ListTitle("Finished", action: "Mark All Read") { all(unread, .seen) }
+                    ListTitle("Finished since you looked · \(unread.count)", action: "Clear") { all(unread, .seen) }
                     some(unread, of: "finished", project: true)
                 }
                 ForEach(b.sections) { s in
@@ -254,7 +298,7 @@ private struct SessionList: View {
         .listStyle(.plain)
         .environment(\.defaultMinListRowHeight, 1)
         .scrollContentBackground(.hidden)
-        .background(Color.canvas)
+        .background { Backdrop() }
         .animation(.snappy, value: b.needs)
         .overlay {
             if b.isEmpty {
@@ -262,6 +306,7 @@ private struct SessionList: View {
             }
         }
         .refreshable {
+            app.sniff()
             shown.forEach(app.retry)
             // Until it's answered, or it's plain that it won't soon.
             for _ in 0..<30 where app.shown.contains(where: { $0.link == .connecting }) {
@@ -274,7 +319,7 @@ private struct SessionList: View {
     private func reviewAll(_ n: Int) -> some View {
         Button(n == 2 ? "Review Both" : "Review All \(n)", action: review)
             .buttonStyle(Pill())
-            .padding(.horizontal, Hung<EmptyView, EmptyView>.margin)
+            .padding(.horizontal, Page.margin)
             .padding(.vertical, 6)
             .listRowSeparator(.hidden)
     }
@@ -283,7 +328,7 @@ private struct SessionList: View {
         Button(t, action: act)
             .font(.subheadline).foregroundStyle(.secondary).buttonStyle(.borderless)
             .frame(minHeight: 44)
-            .padding(.leading, Hung<EmptyView, EmptyView>.margin)
+            .padding(.leading, Page.margin)
             .listRowSeparator(.hidden)
     }
 
@@ -304,9 +349,9 @@ private struct SessionList: View {
     }
 
     private func row(_ r: SessionRow, _ place: String) -> some View {
-        SessionRowView(row: r, place: place)
-            // The whole row opens it, without a chevron on each.
-            .background { NavigationLink(value: app.asker(r.session)) { EmptyView() }.opacity(0) }
+        // The whole row opens it, without a chevron on each.
+        Button { router.open(app.asker(r.session)) } label: { SessionRowView(row: r, place: place) }
+            .buttonStyle(.plain)
             .swipeActions(edge: .leading) {
                 if r.session.state.atWork {
                     Button("Stop", systemImage: "stop.fill") { stop(r.session) }.tint(.red)
@@ -374,24 +419,29 @@ private struct NeedRow: View {
         return l.isEmpty ? model?.decisions?["Asks"].array ?? [] : l
     }
 
+    /// What the label says.
+    private var label: (String, String) {
+        if !decisions.isEmpty { return (decisions.count == 1 ? "Your decision" : "\(decisions.count) decisions", "signpost.right.and.left.fill") }
+        if model?.approvals.isEmpty == false { return ("Needs approval", "hand.raised.fill") }
+        if model?.questions.isEmpty == false { return ("Has a question", "questionmark.bubble.fill") }
+        return ("Needs you", "hand.raised.fill")
+    }
+
     var body: some View {
-        Hung {
-            StateMark(state: .blocked)
-        } words: {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(Text(row.session.name).fontWeight(.semibold).foregroundStyle(.primary))  \(place)").foregroundStyle(.secondary).lineLimit(2)
-                    Spacer(minLength: 4)
-                    Ago(date: row.session.updatedAt).fontWeight(.semibold).monospacedDigit().foregroundStyle(Rush.attention)
+        NeedCard(words: label.0, symbol: label.1, note: Text(Words.ago(row.session.updatedAt))) {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.session.name).font(.title3.bold()).lineLimit(2)
+                    if !place.isEmpty { Text(place).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
                 }
-                .font(.footnote)
-                asked.padding(.top, 8)
+                asked
             }
         }
-        .padding(.vertical, 16)
+        .padding(.horizontal, Page.margin)
+        .padding(.vertical, 5)
         .contentShape(.rect)
-        .onTapGesture { router.path.append(asker) }
-        .accessibilityAction(named: "Open") { router.path.append(asker) }
+        .onTapGesture { router.open(asker) }
+        .accessibilityAction(named: "Open") { router.open(asker) }
         .onAppear { follow() }
         .onDisappear { model?.stop(for: .home) }
         .onChange(of: phase) { _, p in if p == .active { follow() } else if p == .background { model?.stop(for: .home) } }
@@ -419,13 +469,13 @@ private struct NeedRow: View {
     }
 
     private func question(_ t: String, more: String?, _ act: String) -> some View {
-        HStack(alignment: .center, spacing: 16) {
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(t).font(.title3.weight(.semibold)).lineLimit(3)
+                Text(t).font(.body.weight(.medium)).lineLimit(3)
                 if let more { Text(more).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
             }
             Spacer(minLength: 0)
-            Button(act) { router.path.append(asker) }.buttonStyle(Pill(ink: true, wide: false)).fixedSize()
+            Button(act) { router.open(asker) }.buttonStyle(Pill(ink: true, wide: false)).fixedSize()
         }
     }
 
@@ -438,16 +488,16 @@ private struct NeedRow: View {
         if whole {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(ApprovalCard.title(call)).font(.title3.weight(.semibold))
-                    if let why { Text(why).font(.subheadline).foregroundStyle(.secondary) }
+                    Text(why?.firstUp ?? ApprovalCard.title(call)).font(.body.weight(.medium))
                 }
                 Text(command)
                     .font(.system(.callout, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(Color.codeBackground, in: .rect(cornerRadius: 14, style: .continuous))
-                HStack(spacing: 10) {
-                    Button("Don't Allow") { act { await model?.deny(a) } }.buttonStyle(Pill())
+                    .background(Color.codeBackground, in: .rect(cornerRadius: 12, style: .continuous))
+                Choice {
+                    Button("Deny") { act { await model?.deny(a) } }.buttonStyle(Pill())
+                } yes: {
                     Button("Allow Once") { act { await model?.allow(a) } }.buttonStyle(Pill(ink: true))
                 }
                 .disabled(busy)
@@ -513,24 +563,22 @@ private struct ProjectRow: View {
 
     var body: some View {
         Button(action: toggle) {
-            Hung {
-                EmptyView()
-            } words: {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(open ? .headline : .body).lineLimit(1)
-                        if !devices.isEmpty { Text(devices.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
-                    }
-                    Spacer(minLength: 8)
-                    if let count { Text(count, format: .number).font(.footnote).monospacedDigit().foregroundStyle(.secondary) }
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).rotationEffect(.degrees(open ? 90 : 0))
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(open ? .headline : .body).lineLimit(1)
+                    if !devices.isEmpty { Text(devices.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
                 }
-                .frame(minHeight: 28)
+                Spacer(minLength: 8)
+                if let count { Text(count, format: .number).font(.footnote).monospacedDigit().foregroundStyle(.secondary) }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).rotationEffect(.degrees(open ? 90 : 0))
             }
+            .frame(minHeight: 28)
+            .padding(.horizontal, Page.margin)
             .padding(.vertical, 8)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in Page.margin }
         .accessibilityValue(open ? "Open" : "Folded")
     }
 }
@@ -596,7 +644,7 @@ private struct SearchResults: View {
                     }
                 }
             }
-            .listRowBackground(Color.canvas)
+            .listRowBackground(Color.clear)
         }
         .screenBackground()
         .listStyle(.plain)
@@ -646,10 +694,10 @@ struct SessionRowView: View {
                     if !state.atWork { Ago(date: s.updatedAt).font(.footnote).monospacedDigit().foregroundStyle(.secondary) }
                 }
                 if let w = words(s) {
-                    Text(w).font(.subheadline).foregroundStyle(state == .blocked ? AnyShapeStyle(Rush.attention) : AnyShapeStyle(.primary.opacity(0.75))).lineLimit(2)
+                    Text(Hit.plain(w)).font(.subheadline).foregroundStyle(state == .blocked ? AnyShapeStyle(Rush.attention) : s.failed && !state.atWork ? AnyShapeStyle(Rush.failed) : AnyShapeStyle(Rush.soft)).lineLimit(2)
                 }
                 let under = [place, runs(s)].filter { !$0.isEmpty }.joined(separator: " · ")
-                if !under.isEmpty { Text(under).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+                if !under.isEmpty { Text(under).font(.footnote).foregroundStyle(Rush.faint).lineLimit(1) }
             }
         }
         .padding(.vertical, 12)
@@ -662,6 +710,8 @@ struct SessionRowView: View {
         if s.state == .blocked { return s.activity }
         if s.state.atWork { return s.detail.hasSuffix(" working") && row.runsWorking > 0 ? nil : s.activity }
         if s.failed { return s.detail.nonEmpty?.firstUp ?? "Stopped with an error" }
+        // Finished: how its last answer began.
+        if s.finished { return s.detail.nonEmpty?.firstUp }
         return nil
     }
 

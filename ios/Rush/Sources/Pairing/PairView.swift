@@ -41,7 +41,7 @@ struct PairView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background { Color.canvas.ignoresSafeArea() }
+        .background { Backdrop() }
         .sheet(isPresented: $helping) {
             NavigationStack {
                 help
@@ -79,11 +79,11 @@ struct PairView: View {
             Image("Hero")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 112)
+                .frame(width: 148)
                 .padding(.top, welcome ? 48 : 12)
                 .padding(.bottom, 8)
             Text(welcome ? "Welcome to Rush" : "Pair a Machine")
-                .font(.largeTitle.bold())
+                .font(.largeTitle.weight(.heavy)).fontWidth(.expanded)
                 .multilineTextAlignment(.center)
             Text("Connect to Rush on your Mac to follow your agents and approve their work.")
                 .font(.body)
@@ -103,6 +103,7 @@ struct PairView: View {
                 .padding(.vertical, 6)
         }
         .buttonStyle(.glassProminent)
+        .tint(Rush.accent)
         .controlSize(.extraLarge)
         .disabled(busy || !DataScannerViewController.isSupported)
     }
@@ -119,7 +120,8 @@ struct PairView: View {
                     .submitLabel(.next)
                     .onSubmit { focus = .code }
                     .padding(12)
-                    .background(Color.codeBackground, in: .rect(cornerRadius: 12))
+                    .background(Rush.raised, in: .rect(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Rush.hairline) }
                 TextField("Pairing code, e.g. K7QM-3XHP", text: $code)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
@@ -128,11 +130,12 @@ struct PairView: View {
                     .submitLabel(.go)
                     .onSubmit(typed)
                     .padding(12)
-                    .background(Color.codeBackground, in: .rect(cornerRadius: 12))
+                    .background(Rush.raised, in: .rect(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Rush.hairline) }
                 if let failure {
                     Label(failure, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Rush.failed)
                 }
                 Button(action: typed) {
                     HStack {
@@ -162,7 +165,7 @@ struct PairView: View {
 
     private func step(_ n: String, _ s: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(n).font(.footnote.bold()).foregroundStyle(.white).frame(width: 24, height: 24).background(Color.accentColor, in: .circle)
+            Text(n).font(.footnote.bold()).foregroundStyle(Rush.onAccent).frame(width: 24, height: 24).background(Rush.accent, in: .circle)
             Text(s)
         }
     }
@@ -171,11 +174,12 @@ struct PairView: View {
         VStack(spacing: 16) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 56))
-                .foregroundStyle(.green)
+                .foregroundStyle(Rush.done)
                 .symbolEffect(.bounce, value: paired)
             Text("Paired with \(a.name)").font(.title2.bold())
             Button("Done") { dismiss() }
                 .buttonStyle(.glassProminent)
+                .tint(Rush.accent)
                 .controlSize(.large)
                 .opacity(welcome ? 0 : 1)
         }

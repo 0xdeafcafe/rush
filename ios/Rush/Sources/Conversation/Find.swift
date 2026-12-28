@@ -64,7 +64,7 @@ struct HitRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(hit.by).font(.caption.weight(.semibold)).foregroundStyle(hit.who == "you" ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                Text(hit.by).font(.caption.weight(.semibold)).foregroundStyle(hit.who == "you" ? AnyShapeStyle(Rush.accent) : AnyShapeStyle(.secondary))
                 Spacer()
                 Ago(date: hit.date).font(.caption).foregroundStyle(.tertiary)
             }
@@ -150,7 +150,7 @@ struct PastView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(rows ?? []) { r in
                         RowView(row: r).equatable()
-                            .background { if r.id == lit { RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.18)).padding(-8) } }
+                            .background { if r.id == lit { RoundedRectangle(cornerRadius: 14).fill(Rush.accent.opacity(0.18)).padding(-8) } }
                     }
                 }
                 .padding(16)

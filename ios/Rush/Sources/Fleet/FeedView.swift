@@ -39,13 +39,15 @@ struct FeedView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu("More", systemImage: "ellipsis") {
+                    Menu {
                         if app.machines.count > 1 {
-                            Picker("Machine", selection: Binding(get: { app.current?.id }, set: { app.filter = $0 })) {
+                            Picker("Machine", selection: Binding(get: { app.current?.id }, set: { app.picked = $0 })) {
                                 ForEach(app.machines) { Text($0.name).tag(Optional($0.id)) }
                             }
                         }
                         Toggle("Show Resolved", isOn: $showResolved)
+                    } label: {
+                        Label("More", systemImage: "ellipsis").foregroundStyle(Rush.text)
                     }
                 }
             }
@@ -64,7 +66,7 @@ struct FeedView: View {
     private var box: some View {
         let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(alignment: .bottom, spacing: 0) {
-            TextField("Write a chirp", text: $draft, axis: .vertical)
+            TextField("Write a chirp", text: $draft, prompt: Text("Write a chirp").foregroundStyle(Rush.soft), axis: .vertical)
                 .lineLimit(1...4)
                 .padding(.leading, 16)
                 .padding(.vertical, 11)
@@ -82,7 +84,7 @@ struct FeedView: View {
                     }
                 }
                 .frame(width: 32, height: 32)
-                .background(empty || posting ? Color(uiColor: .systemFill) : .accentColor, in: .circle)
+                .background(empty || posting ? Rush.raised : Rush.accent, in: .circle)
                 .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)

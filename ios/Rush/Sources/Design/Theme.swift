@@ -1,95 +1,170 @@
 import SwiftUI
 
-/// Rush's palette: ink on paper. The accent is ink itself, black on white
-/// and white on black; a colour is there only when it means something:
-/// orange waits on you, red failed or destroys, blue is unread or a link,
-/// green is added. No gradients, no tinted surfaces.
+/// Rush's palette: the bottle. Its amber glass gives the browns and creams
+/// everything lies on, and the accent; its yellow and red label is kept for
+/// one thing, an agent that waits on you, and never decorates.
 enum Rush {
-    /// What needs you: readable on light and dark.
-    static let attention = Color(light: 0xB8_4A_00, dark: 0xFF_9F_0A)
+    static let text = Color(light: 0x21180F, dark: 0xF7EFE4)
+    static let soft = Color(light: 0x5F5245, dark: 0xBFB2A0)
+    static let faint = Color(light: 0x7B6C5C, dark: 0x9A8C7B)
+    static let hairline = Color(light: 0x7A4A10, dark: 0xFFE2B8, 0.16, 0.13)
+    /// What sits on a card or the page: code, a step, a choice. Clear
+    /// enough for the light behind it.
+    static let raised = Color(light: 0x7A4A10, dark: 0xFFE2B8, 0.09, 0.10)
+    static let pane = Color(light: 0xFFFFFF, dark: 0xFFE2B8, 0.62, 0.07)
+    /// The lit edge of a pane.
+    static let rim = Color(light: 0xFFFFFF, dark: 0xFFEBCF, 0.95, 0.24)
+    /// What you said.
+    static let you = Color(light: 0xF2A23A, dark: 0xFFA62B, 0.28, 0.22)
+    static let done = Color(light: 0x2F7D3B, dark: 0x86C98A)
+    static let failed = Color(light: 0xC4211C, dark: 0xFF7A6B)
+    /// Words about what needs you, off the label itself.
+    static let attention = Color(light: 0x8A5A00, dark: 0xFFDD00)
+    /// The label: the same by day and night, as on the bottle.
+    static let label = Color(light: 0xFFDD00, dark: 0xFFDD00)
+    static let labelInk = Color(light: 0x1A1205, dark: 0x1A1205)
+    static let labelLine = Color(light: 0xE3222B, dark: 0xE3222B)
+    /// The accent, said here as well as in the asset catalog: Color.accentColor
+    /// came out system blue on a phone.
+    static let accent = Color(light: 0xB45309, dark: 0xFFB340)
     /// Text on the accent.
-    static let onAccent = Color(uiColor: .systemBackground)
+    static let onAccent = Color(light: 0xFFFFFF, dark: 0x241500)
+
+    /// The big titles are set wide and heavy, as the label is.
+    @MainActor static func dress() {
+        let big = UIFont.systemFont(ofSize: 28, weight: .heavy, width: .expanded)
+        let ink = UIColor(text)
+        UINavigationBar.appearance().largeTitleTextAttributes = [
+            .font: UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: big, maximumPointSize: 44), .foregroundColor: ink,
+        ]
+        // The cursor, which takes the system's blue otherwise.
+        UITextField.appearance().tintColor = UIColor(accent)
+        UITextView.appearance().tintColor = UIColor(accent)
+        UINavigationBar.appearance().titleTextAttributes = [.foregroundColor: ink]
+    }
 }
 
 extension Color {
-    init(light: UInt32, dark: UInt32) {
-        func c(_ v: UInt32) -> UIColor {
+    /// The last two are how solid it is, light and dark.
+    init(light: UInt32, dark: UInt32, _ l: CGFloat = 1, _ d: CGFloat = 1) {
+        func c(_ v: UInt32, _ a: CGFloat) -> UIColor {
             UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
-                    blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+                    blue: CGFloat(v & 0xFF) / 255, alpha: a)
         }
-        self.init(uiColor: UIColor { $0.userInterfaceStyle == .dark ? c(dark) : c(light) })
+        self.init(uiColor: UIColor { $0.userInterfaceStyle == .dark ? c(dark, d) : c(light, l) })
     }
 
-    static let grouped = Color(uiColor: .systemGroupedBackground)
-    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
-    static let canvas = Color(uiColor: .systemBackground)
-    /// The one quiet surface content sits on: code, what you said, a choice.
-    static let codeBackground = Color(light: 0x000000, dark: 0xFFFFFF).opacity(0.075)
-    /// A card in a list.
-    static let row = Color(uiColor: .secondarySystemGroupedBackground)
+    /// The page.
+    static let canvas = Color(light: 0xFBF6EE, dark: 0x120D08)
+    static let codeBackground = Rush.raised
+    /// A card, on the page.
+    static let row = Color(light: 0xFFFFFF, dark: 0x2A1F14, 0.66, 0.62)
 }
 
-/// What every screen lies on: the system's own plain background, the one
-/// its grouped lists are drawn for. Colour here would mean nothing.
+/// What every screen lies on: light through the bottle. It's drawn once and
+/// stays put, so what scrolls over it, clear or frosted, picks it up.
 struct Backdrop: View {
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        Color(uiColor: .systemGroupedBackground).ignoresSafeArea().accessibilityHidden(true)
+        let dark = scheme == .dark
+        ZStack {
+            Color.canvas
+            RadialGradient(colors: [Color(light: 0xFFC766, dark: 0xB86A12).opacity(dark ? 0.42 : 0.5), .clear], center: UnitPoint(x: 0.1, y: -0.05), startRadius: 0, endRadius: 460)
+            RadialGradient(colors: [Color(light: 0xF2A65A, dark: 0x7A2E0C).opacity(dark ? 0.4 : 0.3), .clear], center: UnitPoint(x: 1.1, y: 0.95), startRadius: 0, endRadius: 520)
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
 }
 
-/// How a session stands, as a small mark in the margin: orange waits on
-/// you, a ring turns while it works, red stopped, blue is unread. One that's
-/// only resting has none, so a still screen means nothing is running.
+/// How a session stands, on a small tile at the head of its row: a spark
+/// while it works, a tick when it finished and you haven't looked, a hand on
+/// the label when it waits on you. One that's only resting is faint.
 struct StateMark: View {
     let state: SessionState
     /// It finished and you haven't looked.
     var news = false
     var failed = false
+    @ScaledMetric(relativeTo: .headline) private var size = 30
 
-    var body: some View {
-        Group {
-            if state == .blocked { dot(.orange) }
-            else if state.atWork { Ring() }
-            else if failed { Image(systemName: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red) }
-            else if news { dot(.blue) }
-            else { Color.clear.frame(width: 1, height: 1) }
-        }
-        .accessibilityElement()
-        .accessibilityLabel(failed && !state.atWork ? "Failed" : news ? "Finished, unread" : state.title)
+    private var look: (String, Color) {
+        if state == .blocked { return ("hand.raised.fill", Rush.labelInk) }
+        if state.atWork { return ("sparkle", Rush.accent) }
+        if failed { return ("exclamationmark", Rush.failed) }
+        return ("checkmark", news ? Rush.done : Rush.faint)
     }
 
-    private func dot(_ c: Color) -> some View { Circle().fill(c).frame(width: 8, height: 8) }
+    var body: some View {
+        Image(systemName: look.0)
+            .font(.footnote.weight(.bold))
+            .foregroundStyle(look.1)
+            .frame(width: min(size, 44), height: min(size, 44))
+            .background(state == .blocked ? Rush.label : Rush.raised, in: .rect(cornerRadius: 9, style: .continuous))
+            .accessibilityElement()
+            .accessibilityLabel(failed && !state.atWork ? "Failed" : news ? "Finished, unread" : state.title)
+    }
 }
 
-/// Work going on: the only thing in the app that turns.
-struct Ring: View {
-    @State private var on = false
+/// The page's margins, and where words begin beside a mark.
+enum Page { static let margin: CGFloat = 16, words: CGFloat = 58 }
+
+/// Words with their mark at the head of them.
+struct Hung<Mark: View, Words: View>: View {
+    @ViewBuilder let mark: Mark
+    @ViewBuilder let words: Words
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            mark.padding(.top, 1)
+            words.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, Page.margin)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in Page.words }
+    }
+}
+
+/// The bottle's label: yellow over a red line, its words black, heavy and
+/// leaning. Only on what waits on you.
+struct NeedLabel: View {
+    let words: String
+    let symbol: String
+    var note: Text?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(words.uppercased()).fontWidth(.expanded).italic().fontWeight(.black).lineLimit(1).minimumScaleFactor(0.7)
+            Spacer(minLength: 8)
+            if let note { note.fontWeight(.semibold).monospacedDigit() }
+        }
+        .font(.footnote)
+        .foregroundStyle(Rush.labelInk)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Rush.label)
+        .overlay(alignment: .bottom) { Rush.labelLine.frame(height: 2) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A card under the label. Answered, it peels off.
+struct NeedCard<Content: View>: View {
+    let words: String
+    let symbol: String
+    var note: Text?
+    @ViewBuilder var content: Content
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
-        Circle().trim(from: 0.22, to: 1)
-            .stroke(.secondary, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
-            .frame(width: 10, height: 10)
-            .rotationEffect(.degrees(on ? 360 : 0))
-            .animation(still ? nil : .linear(duration: 1.1).repeatForever(autoreverses: false), value: on)
-            .onAppear { on = !still }
-    }
-}
-
-/// Words with their mark hung in the margin, level with the first line, so
-/// text never shifts to make room for it.
-struct Hung<Mark: View, Words: View>: View {
-    static var margin: CGFloat { 22 }
-    @ViewBuilder let mark: Mark
-    @ViewBuilder let words: Words
-    @ScaledMetric(relativeTo: .headline) private var line = 22
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            ZStack { mark }.frame(width: Self.margin, height: line)
-            words.frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            NeedLabel(words: words, symbol: symbol, note: note)
+            content.padding(14).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.trailing, 20)
+        .clipShape(.rect(cornerRadius: 24, style: .continuous))
+        .glassEffect(.regular.tint(Color.row.opacity(0.35)), in: .rect(cornerRadius: 24, style: .continuous))
+        .transition(still ? .opacity : .asymmetric(insertion: .opacity, removal: .move(edge: .top).combined(with: .opacity)))
     }
 }
 
@@ -106,20 +181,19 @@ struct ListTitle: View {
 
     var body: some View {
         HStack {
-            Text(text).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+            Text(text).font(.footnote.bold()).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
             Spacer()
-            if let action { Button(action, action: act).font(.footnote).buttonStyle(.borderless).foregroundStyle(.secondary) }
+            if let action { Button(action, action: act).font(.footnote).buttonStyle(.borderless) }
         }
-        .padding(.leading, Hung<EmptyView, EmptyView>.margin)
-        .padding(.trailing, 20)
-        .padding(.top, 26)
+        .padding(.horizontal, Page.margin)
+        .padding(.top, 22)
         .padding(.bottom, 4)
         .listRowSeparator(.hidden)
         .id(text)
     }
 }
 
-/// A button within content: ink for the thing to do, a quiet fill for the
+/// A button within content: amber for the thing to do, a quiet fill for the
 /// other. Glass is for what floats.
 struct Pill: ButtonStyle {
     var ink = false
@@ -132,8 +206,8 @@ struct Pill: ButtonStyle {
             .lineLimit(1)
             .padding(.horizontal, 20)
             .frame(maxWidth: wide ? .infinity : nil, minHeight: 44)
-            .foregroundStyle(ink ? Color.canvas : .primary)
-            .background(ink ? Color.primary : Color(uiColor: .tertiarySystemFill), in: .capsule)
+            .foregroundStyle(ink ? Rush.onAccent : Rush.text)
+            .background(ink ? Rush.accent : Rush.raised, in: .capsule)
             .contentShape(.capsule)
             .opacity(c.isPressed ? 0.6 : on ? 1 : 0.4)
     }
@@ -142,25 +216,40 @@ struct Pill: ButtonStyle {
 extension View {
     /// A solid content surface: content is never glass (glass is for the
     /// controls that float over it).
-    func card(_ radius: CGFloat = 24) -> some View {
+    func card(_ radius: CGFloat = 20) -> some View {
         padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.row, in: .rect(cornerRadius: radius, style: .continuous))
+            .pane(.rect(cornerRadius: radius, style: .continuous))
     }
 
-    /// List rows drawn on the page itself, their marks in the margin.
+    /// Glass for what scrolls by the dozen: a clear fill and a lit rim, with
+    /// none of the blur real glass costs each frame. Real glass is for what
+    /// floats, and the few cards that wait on you.
+    func pane(_ shape: some InsettableShape, fill: Color = Rush.pane) -> some View {
+        background(fill, in: shape)
+            .overlay { shape.strokeBorder(LinearGradient(colors: [Rush.rim, Rush.rim.opacity(0.25)], startPoint: .top, endPoint: .bottom), lineWidth: 0.75) }
+    }
+
+    /// The app's own inks for primary, secondary and tertiary. A sheet
+    /// may begin again from the system's, so each says it too.
+    func inked() -> some View { foregroundStyle(Rush.text, Rush.soft, Rush.faint) }
+
+    /// Lines of a length that's read easily, in the middle of a wide screen.
+    func readable() -> some View { frame(maxWidth: 720).frame(maxWidth: .infinity) }
+
+    /// List rows drawn on the page itself.
     func hungRows() -> some View {
         listRowInsets(EdgeInsets())
-            .listRowBackground(Color.canvas)
-            .alignmentGuide(.listRowSeparatorLeading) { _ in Hung<EmptyView, EmptyView>.margin }
+            .listRowBackground(Color.clear)
+            .listRowSeparatorTint(Rush.hairline)
     }
 
     func screenBackground() -> some View {
-        scrollContentBackground(.hidden).background { Backdrop() }
+        inked().scrollContentBackground(.hidden).background { Backdrop() }
     }
 }
 
-/// A session's state in words, orange when it waits on you.
+/// A session's state in words, marked when it waits on you.
 struct StatePill: View {
     let state: SessionState
     var words: String? = nil
@@ -216,7 +305,7 @@ struct Skeleton: View {
                 }
             }
         }
-        .foregroundStyle(Color(uiColor: .systemGray4))
+        .foregroundStyle(Rush.raised)
         .opacity(late ? (dim ? 0.55 : 1) : 0)
         .padding(.horizontal, 20)
         .padding(.top, 20)

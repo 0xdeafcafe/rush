@@ -1,28 +1,57 @@
 import SwiftUI
 
-/// What an agent asks of you, on the page itself under an orange dot: what
-/// it asks is the biggest thing there, and nothing is boxed in.
+/// What an agent asks of you, on a card under the label: what it asks is the
+/// biggest thing there.
 private struct AskPanel<Content: View>: View {
-    let title: String
+    let label: String
+    var title: String = ""
     let symbol: String
+    var note: Text?
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Circle().frame(width: 7, height: 7)
-                    Text("Waiting for you")
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Rush.attention)
-                Text(title).font(.title3.weight(.semibold))
+        NeedCard(words: label, symbol: symbol, note: note) {
+            VStack(alignment: .leading, spacing: 14) {
+                if !title.isEmpty { Text(title).font(.title3.bold()) }
+                content
             }
-            .accessibilityElement(children: .combine)
-            content
         }
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 6)
+    }
+}
+
+/// No and yes, yes the wider; one over the other when the text is large.
+struct Choice<No: View, Yes: View>: View {
+    @ViewBuilder let no: No
+    @ViewBuilder let yes: Yes
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        if size.isAccessibilitySize {
+            VStack(spacing: 10) { yes; no }
+        } else {
+            Shares { no; yes }
+        }
+    }
+
+    /// Two to five of the width, and the rest.
+    private struct Shares: Layout {
+        private var gap: CGFloat { 10 }
+        func sizeThatFits(proposal p: ProposedViewSize, subviews s: Subviews, cache: inout ()) -> CGSize {
+            let w = p.width ?? 320
+            return CGSize(width: w, height: zip(s, widths(w)).map { $0.sizeThatFits(.init(width: $1, height: nil)).height }.max() ?? 0)
+        }
+        func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews s: Subviews, cache: inout ()) {
+            var x = b.minX
+            for (v, w) in zip(s, widths(b.width)) {
+                v.place(at: CGPoint(x: x, y: b.minY), proposal: .init(width: w, height: b.height))
+                x += w + gap
+            }
+        }
+        private func widths(_ w: CGFloat) -> [CGFloat] {
+            let no = ((w - gap) * 0.38).rounded()
+            return [no, w - gap - no]
+        }
     }
 }
 
@@ -36,32 +65,30 @@ struct ApprovalCard: View {
 
     var body: some View {
         let call = Call(raw: ask["Call"])
-        AskPanel(title: Self.title(call), symbol: "hand.raised.fill") {
-            if !ask["Reason"].string.isEmpty {
-                Text(ask["Reason"].string).font(.subheadline).foregroundStyle(.secondary)
-            }
+        let at = model.approvals.firstIndex(of: ask), n = model.approvals.count
+        let why = ask["Reason"].string.nonEmpty ?? call.input["Description"].string.nonEmpty
+        AskPanel(label: "Needs your OK", title: why?.firstUp ?? Self.title(call), symbol: "hand.raised.fill",
+                 note: n > 1 ? at.map { Text("\($0 + 1) of \(n)") } : nil) {
+            // Where it would happen, beside what: a glance is all this gets.
+            Text("\(Words.tool(call.name)) on \(model.info.machine), in \(Words.home(model.info.cwd))")
+                .font(.subheadline).foregroundStyle(.secondary).padding(.top, -10)
             CallBody(call: call, wrap: true)
             HStack(spacing: 10) {
-                Button { act { await model.deny(ask) } } label: {
-                    Text("Don't Allow").frame(maxWidth: .infinity)
+                Choice {
+                    Button("Deny") { act { await model.deny(ask) } }.buttonStyle(Pill())
+                } yes: {
+                    Button("Allow Once") { act { await model.allow(ask) } }.buttonStyle(Pill(ink: true))
                 }
-                .buttonStyle(.bordered)
-                Button { act { await model.allow(ask) } } label: {
-                    Text("Allow Once").frame(maxWidth: .infinity).foregroundStyle(Rush.onAccent)
-                }
-                .buttonStyle(.borderedProminent)
                 Menu {
                     Button("Always Allow \(call.name) in This Session", systemImage: "checkmark.seal") {
                         act { await model.allow(ask, always: true) }
                     }
                 } label: {
-                    Image(systemName: "ellipsis").frame(height: 22)
+                    Image(systemName: "ellipsis").frame(width: 44, height: 44).background(Rush.raised, in: .circle).contentShape(.circle)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
                 .accessibilityLabel("More choices")
             }
-            .controlSize(.large)
-            .buttonBorderShape(.capsule)
             .disabled(busy)
         }
     }
@@ -96,7 +123,7 @@ struct QuestionCard: View {
     @State private var busy = false
 
     var body: some View {
-        AskPanel(title: ask["Title"].string.nonEmpty ?? "Question", symbol: "questionmark.bubble.fill") {
+        AskPanel(label: "Has a question", title: ask["Title"].string, symbol: "questionmark.bubble.fill") {
             ForEach(Array(ask["Asks"].array.enumerated()), id: \.offset) { _, q in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(q["Text"].string).font(.body)
@@ -109,12 +136,8 @@ struct QuestionCard: View {
                     failure = await model.answer(ask, picks)
                     busy = false
                 }
-            } label: {
-                Text("Answer").frame(maxWidth: .infinity).foregroundStyle(Rush.onAccent)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .buttonBorderShape(.capsule)
+            } label: { Text("Answer") }
+            .buttonStyle(Pill(ink: true))
             .disabled(busy || picks.isEmpty)
         }
     }
@@ -146,9 +169,9 @@ struct DecisionsCard: View {
 
     var body: some View {
         let asks = decisions["Asks"].array
-        AskPanel(title: asks.count == 1 ? "Your Decision" : "\(asks.count) Decisions", symbol: "signpost.right.and.left.fill") {
+        AskPanel(label: asks.count == 1 ? "Your decision" : "\(asks.count) decisions", symbol: "signpost.right.and.left.fill") {
             DecisionForm(asks: asks, state: $model.deciding)
-            HStack(spacing: 10) {
+            Choice {
                 Button("Not Now") {
                     busy = true
                     Task {
@@ -156,15 +179,12 @@ struct DecisionsCard: View {
                         busy = false
                     }
                 }
-                .buttonStyle(.bordered)
-                Button { model.decide(decisions) } label: {
-                    Text(send(asks)).lineLimit(1).frame(maxWidth: .infinity).foregroundStyle(Rush.onAccent)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.deciding.empty)
+                .buttonStyle(Pill())
+            } yes: {
+                Button(send(asks)) { model.decide(decisions) }
+                    .buttonStyle(Pill(ink: true))
+                    .disabled(model.deciding.empty)
             }
-            .controlSize(.large)
-            .buttonBorderShape(.capsule)
             .disabled(busy)
         }
         .onAppear {
@@ -202,7 +222,7 @@ struct ChoiceRows: View {
                             }
                             .multilineTextAlignment(.leading)
                             Spacer(minLength: 0)
-                            Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(on ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                            Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(on ? AnyShapeStyle(Rush.accent) : AnyShapeStyle(.tertiary))
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
@@ -219,8 +239,8 @@ struct ChoiceRows: View {
                         }
                     }
                 }
-                .background(Color.codeBackground, in: .rect(cornerRadius: 16, style: .continuous))
-                .overlay { if on { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.primary, lineWidth: 1.5) } }
+                .background(on ? Rush.accent.opacity(0.14) : Rush.raised, in: .rect(cornerRadius: 14, style: .continuous))
+                .overlay { if on { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Rush.accent, lineWidth: 1.5) } }
             }
         }
     }

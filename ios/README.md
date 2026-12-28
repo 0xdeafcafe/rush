@@ -20,7 +20,8 @@ What it does:
   stand ("Two need you"), over one list and no tabs. What needs you comes
   first, with its answer beside it: a command is allowed there only when all
   of it shows and nothing else is asked, anything longer is opened first.
-  *Review Both* goes through them one after another. Then what stopped, what's
+  *Review Both* goes through them one after another, and one answered on its own
+  offers the next. Then what stopped, what's
   working (a session is while any subagent below it is), what has finished
   and you haven't looked at, then the rest by project, and what you put
   away. Swipe to read, put away, stop, or start another beside it: the marks
@@ -100,13 +101,26 @@ TestFlight.
 
 ## How it looks
 
-Ink on paper: black on white, white on black, the system's text styles and
-its own backgrounds. A colour means something or isn't there: orange waits on
-you, red stopped or removes, blue is unread or a link, green is added. No
-gradients, no tinted surfaces. Glass is only for what floats over content (the
-bars and the box); content sits on the page or on one flat grey. Marks hang in
-the margin, so text never moves to make room for them, and the only thing
-that turns is a ring beside what's working.
+The bottle. Warm browns by night and creams by day, with light through amber
+glass behind everything (`Backdrop`, drawn once, never moving). The accent is
+that amber. The bottle's yellow and red label (`NeedLabel`) is on one thing
+only, an agent that waits on you, and never decorates; red says failed or
+removes, green finished or added.
+
+Real glass is for what floats (the bars and the box) and the few cards that
+wait on you. What scrolls by the dozen, a step, a card, what you said, is a
+`pane`: a clear fill with a lit rim, which looks the part and costs no blur.
+Primary, secondary and tertiary text are the app's own inks (`inked`).
+
+The logo's bottle (`Bottle`) says how your agents are, in the bar that starts
+a session and at the end of a conversation: its cap is off and it fumes while
+one works, and its label is gone while something waits on you, as it's on the
+card that asks. Pulling the list down pops the cap too. It's drawn again only
+while it fumes, Rush is in front and Reduce Motion is off.
+
+On an iPad, or any wide window, the list stays at the left, the conversation
+is in the middle at a readable width, and Agents, Changes, Files or Overview
+open beside it.
 
 ## Moving between screens
 

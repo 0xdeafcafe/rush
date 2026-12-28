@@ -48,7 +48,13 @@ struct RowView: View, Equatable {
         case .plan(let todos):
             PlanRow(todos: todos)
         case .error(let e):
-            Notice(text: e, symbol: "xmark.octagon.fill")
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(Rush.failed)
+                Text(e).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }
+            .font(.subheadline)
+            .padding(14)
+            .pane(.rect(cornerRadius: 16, style: .continuous), fill: Rush.failed.opacity(0.13))
         }
     }
 }
@@ -112,7 +118,7 @@ struct YouBubble: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
-            .background(Color.codeBackground, in: .rect(cornerRadius: 22, style: .continuous))
+            .pane(.rect(cornerRadius: 20, style: .continuous), fill: Rush.you)
             .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
         }
     }
@@ -132,7 +138,7 @@ struct NoteRow: View {
             HStack(spacing: 8) {
                 Image(systemName: failed ? "exclamationmark.triangle" : "arrow.turn.down.right")
                     .font(.footnote)
-                    .foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(failed ? AnyShapeStyle(Rush.failed) : AnyShapeStyle(.secondary))
                     .frame(width: 20)
                 Text(from).fontWeight(.medium).lineLimit(1).layoutPriority(1)
                 Text(first).foregroundStyle(.secondary).lineLimit(1)
@@ -186,7 +192,7 @@ struct AgentRow: View {
                 Group {
                     if working { ProgressView().controlSize(.small) } else {
                         Image(systemName: asks ? "exclamationmark.bubble.fill" : step.failed ? "xmark.circle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(asks ? AnyShapeStyle(Rush.attention) : step.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                            .foregroundStyle(asks ? AnyShapeStyle(Rush.attention) : step.failed ? AnyShapeStyle(Rush.failed) : AnyShapeStyle(.secondary))
                     }
                 }
                 .frame(width: 20, height: 20)
@@ -198,7 +204,7 @@ struct AgentRow: View {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).frame(height: 20)
             }
             .padding(12)
-            .background(Color.codeBackground, in: .rect(cornerRadius: 14, style: .continuous))
+            .pane(.rect(cornerRadius: 16, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -228,6 +234,7 @@ struct StepsRow: View {
     @State private var open = false
     @State private var most = 20
     @State private var picked: Step?
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -237,23 +244,26 @@ struct StepsRow: View {
                 HStack(spacing: 6) {
                     mark
                     Text(words).lineLimit(1).truncationMode(words.hasPrefix("~/") ? .middle : .tail)
-                    if failures > 0 { Text("\(failures) failed").foregroundStyle(.red) }
+                    if failures > 0 { Text("\(failures) failed").foregroundStyle(Rush.failed) }
                     if running == nil { Counts(added: steps.reduce(0) { $0 + $1.call.added }, removed: steps.reduce(0) { $0 + $1.call.removed }) }
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(open ? 90 : 0))
-                    Spacer(minLength: 0)
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .pane(.capsule)
                 .frame(minHeight: 44)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            // As tall to a finger as ever, and a line to the eye.
-            .padding(.vertical, -10)
+            // As tall to a finger as ever, and a chip to the eye.
+            .padding(.vertical, -6)
             if open {
+                VStack(alignment: .leading, spacing: 0) {
                 ForEach(steps.prefix(most)) { s in
                     Button { picked = s } label: { line(s) }.buttonStyle(.plain)
                 }
@@ -264,6 +274,10 @@ struct StepsRow: View {
                         .padding(.leading, 28)
                         .buttonStyle(.borderless)
                 }
+                }
+                .padding(.horizontal, 12)
+                .pane(.rect(cornerRadius: 16, style: .continuous))
+                .padding(.top, 10)
             }
             let pics = steps.flatMap { $0.output?.images ?? [] }
             if !pics.isEmpty { PictureStrip(pics: Array(pics.suffix(12))).padding(.vertical, 4) }
@@ -277,15 +291,16 @@ struct StepsRow: View {
     @ViewBuilder
     private var mark: some View {
         if running != nil {
-            ProgressView().controlSize(.mini)
+            Image(systemName: "sparkle").font(.caption.weight(.bold)).foregroundStyle(Rush.accent)
+                .symbolEffect(.pulse, isActive: !still)
         } else {
-            Image(systemName: failures == steps.count ? "xmark" : "checkmark").font(.caption2.weight(.semibold))
+            Image(systemName: failures == steps.count ? "xmark" : steps.count == 1 ? steps[0].call.kind.symbol : "checkmark").font(.caption2.weight(.semibold))
         }
     }
 
     private var words: String {
         if let r = running { return r.call.what }
-        if steps.count == 1 { return steps[0].call.what }
+        if steps.count == 1 { return Self.one(steps[0].call) }
         var n: [String: Int] = [:], order: [String] = []
         for s in steps {
             let w = switch s.call.kind {
@@ -314,11 +329,25 @@ struct StepsRow: View {
         }.joined(separator: ", ").firstUp
     }
 
+    /// One call as something done: "Edited checkout.test.ts". The whole path
+    /// is a tap away.
+    private static func one(_ c: Call) -> String {
+        let file = c.input["Path"].string.split(separator: "/").last.map(String.init) ?? ""
+        if file.isEmpty { return c.what }
+        return switch c.kind {
+        case .read, .note: "Read \(file)"
+        case .edit: "Edited \(file)"
+        case .write: "Wrote \(file)"
+        case .delete: "Deleted \(file)"
+        default: c.what
+        }
+    }
+
     private func line(_ s: Step) -> some View {
         HStack(spacing: 8) {
             Image(systemName: s.failed ? "xmark" : s.call.kind.symbol)
                 .font(.caption)
-                .foregroundStyle(s.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(s.failed ? AnyShapeStyle(Rush.failed) : AnyShapeStyle(.tertiary))
                 .frame(width: 20)
             Text(s.call.what).font(.footnote).lineLimit(1).truncationMode(s.call.what.hasPrefix("~/") ? .middle : .tail)
             Spacer(minLength: 4)
@@ -425,7 +454,7 @@ struct WrappedCode: View {
             .textSelection(.enabled)
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .tertiarySystemBackground), in: .rect(cornerRadius: 10))
+            .background(Rush.raised, in: .rect(cornerRadius: 10))
     }
 }
 
@@ -436,7 +465,7 @@ struct OutputView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let x = output.exit, x != 0 { Text("Exit \(x)").font(.footnote.bold()).foregroundStyle(.red) }
+            if let x = output.exit, x != 0 { Text("Exit \(x)").font(.footnote.bold()).foregroundStyle(Rush.failed) }
             ForEach(Array(output.patches.enumerated()), id: \.offset) { _, p in
                 Text(Words.home(p.path)).font(.footnote.monospaced()).foregroundStyle(.secondary)
                 DiffView(p)
@@ -489,7 +518,7 @@ struct Todos: View {
                 let done = t.status == "completed", now = t.status == "in_progress"
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: done ? "checkmark.circle.fill" : now ? "circle.inset.filled" : "circle")
-                        .foregroundStyle(now ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+                        .foregroundStyle(now ? AnyShapeStyle(Rush.accent) : AnyShapeStyle(.tertiary))
                     Text(t.label).foregroundStyle(done ? .secondary : .primary)
                 }
                 .font(.subheadline)

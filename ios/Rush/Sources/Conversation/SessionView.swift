@@ -7,6 +7,8 @@ import SwiftUI
 @MainActor @Observable
 final class Router {
     var path = NavigationPath()
+    /// The list stays beside what's opened from it (iPad).
+    var wide = false
     /// What waits on you, being gone through one after another.
     var review: [Session] = []
 
@@ -14,6 +16,12 @@ final class Router {
     func next(after s: Session) -> (at: Int, of: Int, next: Session?)? {
         guard review.count > 1, let i = review.firstIndex(where: { $0.key == s.key }) else { return nil }
         return (i + 1, review.count, i + 1 < review.count ? review[i + 1] : nil)
+    }
+
+    /// From the list: over it, or beside it in the place of what was there.
+    func open(_ v: some Hashable) {
+        if wide { path = NavigationPath() }
+        path.append(v)
     }
 
     func go(to s: Session?) {
@@ -69,6 +77,8 @@ struct SessionView: View {
     @Environment(Router.self) private var router
     @State private var details = false
     @State private var finding = false
+    /// Beside the conversation, where there's room.
+    @State private var beside: Pane?
 
     var body: some View {
         Group {
@@ -78,18 +88,31 @@ struct SessionView: View {
         .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .toolbarTitleMenu { screens }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu("More", systemImage: "ellipsis") {
+                Menu {
                     Button("Find", systemImage: "magnifyingglass") { finding = true }
                     Divider()
-                    Button("Agents", systemImage: "person.2") { open(.agents) }
-                    Button("Changes", systemImage: "plusminus") { open(.changes) }
-                    Button("Files", systemImage: "square.grid.2x2") { open(.files) }
-                    Button("Overview", systemImage: "chart.bar") { open(.overview) }
-                    Divider()
-                    Button("Details", systemImage: "info.circle") { details = true }
+                    screens
+                } label: {
+                    Label("More", systemImage: "ellipsis").foregroundStyle(Rush.text)
                 }
+            }
+        }
+        .onChange(of: model?.pane) { _, p in
+            guard let p else { return }
+            model?.pane = nil
+            open(p)
+        }
+        .inspector(isPresented: Binding(get: { router.wide && beside != nil }, set: { if !$0 { beside = nil } })) {
+            if let beside {
+                NavigationStack {
+                    PaneView(of: Pane.Of(pane: beside, session: session))
+                        .id(beside)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { self.beside = nil } } }
+                }
+                .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
             }
         }
         .sheet(isPresented: $finding) { if let model { FindSheet(model: model) } }
@@ -131,7 +154,20 @@ struct SessionView: View {
         }
     #endif
 
-    private func open(_ p: Pane) { router.path.append(Pane.Of(pane: p, session: session)) }
+    /// What else there is of it.
+    @ViewBuilder
+    private var screens: some View {
+        Button("Agents", systemImage: "person.2") { open(.agents) }
+        Button("Changes", systemImage: "plusminus") { open(.changes) }
+        Button("Files", systemImage: "square.grid.2x2") { open(.files) }
+        Button("Overview", systemImage: "chart.bar") { open(.overview) }
+        Divider()
+        Button("Details", systemImage: "info.circle") { details = true }
+    }
+
+    private func open(_ p: Pane) {
+        if router.wide { beside = beside == p ? nil : p } else { router.path.append(Pane.Of(pane: p, session: session)) }
+    }
 
     /// What it finished with is read: as it's opened, and as it's left, for
     /// one that finished while you watched.
@@ -161,6 +197,9 @@ struct ConversationView: View {
     let model: ConversationModel
     var session: Session?
     @Environment(Router.self) private var router: Router?
+    @Environment(AppModel.self) private var app: AppModel?
+    /// It waited on you when it was opened: once answered, the next is offered.
+    @State private var asked = false
     @State private var failure: String?
     @State private var place = ScrollPosition(edge: .bottom)
     @State private var atEnd = true
@@ -182,13 +221,14 @@ struct ConversationView: View {
                 if model.more { earlier }
                 ForEach(model.rows) { r in
                     RowView(row: r).equatable()
-                        .background { if r.id == lit { RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.18)).padding(-8) } }
+                        .background { if r.id == lit { RoundedRectangle(cornerRadius: 14).fill(Rush.accent.opacity(0.18)).padding(-8) } }
                 }
                 Tail(model: model, failure: $failure)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, Page.margin)
             .padding(.vertical, 12)
             .scrollTargetLayout()
+            .readable()
         }
         .environment(\.assets, model.assets)
         .environment(model)
@@ -244,16 +284,21 @@ struct ConversationView: View {
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             Composer(model: model, failure: $failure)
+                .readable()
                 .overlay(alignment: .topTrailing) { if !atEnd { toEnd } }
         }
         .safeAreaBar(edge: .top, spacing: 0) {
             VStack(spacing: 8) {
                 trouble
                 if let router, let session, let r = router.next(after: session) { along(r, router) }
+                else if let router, let session, asked, model.state != .blocked, model.decisions == nil, let n = app?.board.needs.first(where: { $0.session.key != session.key }) {
+                    along("Next: \(n.session.name)", nil, "chevron.right") { router.go(to: app?.asker(n.session) ?? n.session) }
+                }
             }
         }
+        .onChange(of: model.state == .blocked || model.decisions != nil, initial: true) { _, on in if on { asked = true } }
         .scrollEdgeEffectStyle(.soft, for: .all)
-        .background(Color.canvas)
+        .background { Backdrop() }
         .sensoryFeedback(.warning, trigger: model.approvals.count + model.questions.count) { a, b in b > a }
     }
 
@@ -329,11 +374,15 @@ struct ConversationView: View {
     }
 
     private func along(_ r: (at: Int, of: Int, next: Session?), _ router: Router) -> some View {
-        Button { router.go(to: r.next) } label: {
+        along(r.next.map { "Next: \($0.name)" } ?? "Done", "\(r.at) of \(r.of)", r.next == nil ? "checkmark" : "chevron.right") { router.go(to: r.next) }
+    }
+
+    private func along(_ words: String, _ count: String?, _ symbol: String, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) {
             HStack(spacing: 8) {
-                Text("\(r.at) of \(r.of)").foregroundStyle(.secondary).monospacedDigit()
-                Text(r.next.map { "Next: \($0.name)" } ?? "Done").fontWeight(.semibold).lineLimit(1)
-                Image(systemName: r.next == nil ? "checkmark" : "chevron.right").font(.caption.weight(.semibold))
+                if let count { Text(count).foregroundStyle(.secondary).monospacedDigit() }
+                Text(words).fontWeight(.semibold).lineLimit(1)
+                Image(systemName: symbol).font(.caption.weight(.semibold))
             }
             .font(.footnote)
             .padding(.horizontal, 16)
@@ -372,8 +421,10 @@ private struct Tail: View {
     var body: some View {
         if !model.live.isEmpty {
             MarkdownView(blocks: model.live).frame(maxWidth: .infinity, alignment: .leading)
-        } else if model.state.atWork && model.phase == .live && !running {
-            working(model.info.detail.nonEmpty ?? "Working…")
+        }
+        // There for as long as it works, so it doesn't come and go between steps.
+        if model.starting || model.state.atWork && model.phase == .live {
+            working(running || !model.live.isEmpty ? "" : model.state.atWork ? model.info.detail.nonEmpty ?? "Working…" : "Working…")
         }
         ForEach(model.approvals, id: \.self) { ApprovalCard(ask: $0, model: model, failure: $failure) }
         ForEach(model.questions, id: \.self) { QuestionCard(ask: $0, model: model, failure: $failure) }
@@ -388,7 +439,7 @@ private struct Tail: View {
                 VStack(alignment: .trailing, spacing: 6) {
                     YouBubble(text: o.text, images: o.pictures.count)
                     Text("Not confirmed: \(e) It may have arrived, so check before sending it again.")
-                        .font(.footnote).foregroundStyle(.red).multilineTextAlignment(.trailing)
+                        .font(.footnote).foregroundStyle(Rush.failed).multilineTextAlignment(.trailing)
                     HStack(spacing: 20) {
                         Button("Remove", role: .destructive) { model.discard(o) }
                         Button("Send again") { model.sendAgain(o) }.fontWeight(.semibold)
@@ -401,9 +452,11 @@ private struct Tail: View {
                 Bubble(text: o.text, images: o.pictures.count, reply: model.replyIn(o.text), note: model.waits(o) ? "Queued: sends when this turn ends" : o.late ? "Still sending…" : nil)
             }
         }
-        if ended { signature }
-        // Said, so it's at work: nothing to wait for before showing it.
-        if model.starting { working("Working…") }
+        if ended { signature; shortcuts }
+        if stopped {
+            Button("Continue") { model.send("Continue", pictures: [], steer: false) }
+                .buttonStyle(Pill(ink: true, wide: false))
+        }
     }
 
     /// It has had its say, and nothing waits on you but a reply.
@@ -411,6 +464,62 @@ private struct Tail: View {
         guard model.phase == .live, !model.state.atWork, !model.starting, model.outgoing.isEmpty, model.approvals.isEmpty, model.questions.isEmpty, model.decisions == nil,
             case .say = model.rows.last?.kind else { return false }
         return true
+    }
+
+    /// It ended on an error, and nothing is trying again.
+    private var stopped: Bool {
+        guard model.phase == .live, !model.state.atWork, !model.starting, model.outgoing.isEmpty, case .error = model.rows.last?.kind else { return false }
+        return true
+    }
+
+    /// The files this answer changed, since you last wrote.
+    private var edits: (files: Int, added: Int, removed: Int) {
+        var files = Set<String>(), a = 0, d = 0
+        for r in model.rows.reversed() {
+            if case .you = r.kind { break }
+            guard case .steps(let l) = r.kind else { continue }
+            for s in l where !s.failed && s.call.added + s.call.removed > 0 {
+                files.insert(s.call.input["Path"].string)
+                a += s.call.added
+                d += s.call.removed
+            }
+        }
+        return (files.count, a, d)
+    }
+
+    /// What there is to look at after an answer.
+    @ViewBuilder
+    private var shortcuts: some View {
+        let e = edits, n = model.subs.count
+        if e.files > 0 || n > 0 {
+            HStack(spacing: 10) {
+                if e.files > 0 {
+                    shortcut("Changes", "plusminus", .changes) {
+                        Text("\(e.files) file\(e.files == 1 ? "" : "s")").fontWeight(.semibold)
+                        Counts(added: e.added, removed: e.removed)
+                    }
+                }
+                if n > 0 {
+                    let on = model.subs.values.count { SessionState(rawValue: $0["state"].string)?.atWork == true }
+                    shortcut("Agents", "person.2", .agents) { Text(on > 0 ? "\(on) working" : "\(n) finished").fontWeight(.semibold) }
+                }
+            }
+        }
+    }
+
+    private func shortcut(_ name: String, _ symbol: String, _ p: Pane, @ViewBuilder _ said: () -> some View) -> some View {
+        Button { model.pane = p } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Label(name, systemImage: symbol).font(.footnote).foregroundStyle(.secondary)
+                HStack(spacing: 6) { said() }.font(.subheadline).lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .pane(.rect(cornerRadius: 18, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
     }
 
     /// Whose words those were, and when.
@@ -429,11 +538,7 @@ private struct Tail: View {
     }
 
     private func working(_ words: String) -> some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.mini)
-            Text(words).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-        }
-        .frame(minHeight: 36)
+        ThinkingLine(words: words)
     }
 }
 
@@ -530,7 +635,7 @@ struct Composer: View {
                 .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityLabel("Attach images")
                 HStack(alignment: .bottom, spacing: 0) {
-                MessageField(placeholder: working ? "Say what's next" : waiting == nil ? "Reply" : "Or in your own words", text: $model.draft)
+                MessageField(placeholder: working ? "Say what's next" : !model.approvals.isEmpty || !model.questions.isEmpty ? "Reply instead" : waiting == nil ? "Reply" : "Or in your own words", text: $model.draft)
                     .padding(.leading, 18)
                 if working && !empty {
                     Menu("More ways to send", systemImage: "ellipsis") {
@@ -569,7 +674,7 @@ struct Composer: View {
     private var button: some View {
         if working && empty {
             Button(action: stop) {
-                round(.accentColor) { if stopping { ProgressView().tint(Color.canvas) } else { Image(systemName: "stop.fill").font(.caption).foregroundStyle(Color.canvas) } }
+                round(Rush.raised) { if stopping { ProgressView() } else { Image(systemName: "stop.fill").font(.caption).foregroundStyle(Rush.text) } }
             }
             .buttonStyle(.plain)
             .disabled(stopping)
@@ -579,8 +684,8 @@ struct Composer: View {
             Color.clear.frame(width: 18, height: 48)
         } else {
             Button { say(steer: false) } label: {
-                round(.accentColor) {
-                    Image(systemName: "arrow.up").font(.subheadline.bold()).foregroundStyle(Color.canvas)
+                round(Rush.accent) {
+                    Image(systemName: "arrow.up").font(.subheadline.bold()).foregroundStyle(Rush.onAccent)
                 }
             }
             .buttonStyle(.plain)

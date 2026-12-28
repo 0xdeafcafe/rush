@@ -69,7 +69,7 @@ struct MessageField: UIViewRepresentable {
             super.init(frame: frame, textContainer: textContainer)
             hint.font = .preferredFont(forTextStyle: .body)
             hint.adjustsFontForContentSizeCategory = true
-            hint.textColor = .placeholderText
+            hint.textColor = UIColor(Rush.soft)
             hint.isAccessibilityElement = false
             addSubview(hint)
         }

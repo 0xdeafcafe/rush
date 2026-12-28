@@ -102,10 +102,10 @@ private struct MachineRow: View {
         switch machine.link {
         case .live:
             let n = Board.tally(machine.sessions)
-            return (.green, "\(n.working) working · \(n.sessions.formatted()) sessions")
+            return (Rush.done, "\(n.working) working · \(n.sessions.formatted()) sessions")
         case .connecting: return (.gray, "Connecting…")
-        case .lost: return (.red, machine.heard.map { "Out of reach · seen " + $0.formatted(.relative(presentation: .named)) } ?? "Out of reach")
-        case .signedOut: return (.red, "Not paired any more")
+        case .lost: return (Rush.failed, machine.heard.map { "Out of reach · seen " + $0.formatted(.relative(presentation: .named)) } ?? "Out of reach")
+        case .signedOut: return (Rush.failed, "Not paired any more")
         }
     }
 }

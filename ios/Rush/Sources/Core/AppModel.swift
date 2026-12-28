@@ -12,10 +12,25 @@ final class AppModel {
     private(set) var machines: [Machine] = []
     private(set) var board = Board()
     private(set) var needsYou = 0
+    /// The machine a new session or the feed is of, when it isn't the one the
+    /// list is narrowed to: picking it there leaves the list as it was.
+    var picked: String?
+    /// The list was just pulled down: the bottle's cap is off for a moment.
+    private(set) var sniffing = false
+
+    func sniff() {
+        guard !sniffing else { return }
+        sniffing = true
+        Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            sniffing = false
+        }
+    }
     /// The machine the lists are narrowed to; nil is all of them.
     var filter: String? {
         didSet {
             UserDefaults.standard.set(filter, forKey: "machine")
+            picked = nil
             if filter != oldValue { rebuild(now: true) }
         }
     }
@@ -45,7 +60,7 @@ final class AppModel {
         for a in accounts { place(RushClient(account: a)) }
         // What was there last time, in the first frame.
         board = Board.build(shown.map(\.sessions), by: grouping)
-        needsYou = board.needs.count
+        needsYou = Board.build(machines.map(\.sessions)).needs.count
         paths.pathUpdateHandler = { [weak self] p in
             guard p.status == .satisfied else { return }
             Task { @MainActor in self?.retryLost() }
@@ -57,7 +72,7 @@ final class AppModel {
 
     var shown: [Machine] { filter.map { f in machines.filter { $0.id == f } }.flatMap { $0.isEmpty ? nil : $0 } ?? machines }
     /// The machine a new session, the feed and the devices are of.
-    var current: Machine? { machines.first { $0.id == filter } ?? machines.first }
+    var current: Machine? { machines.first { $0.id == picked ?? filter } ?? machines.first }
     var account: Account? { accounts.first { $0.id == current?.account } ?? accounts.first }
     var client: RushClient? { current.flatMap(client(for:)) }
     var machineName: String { current?.name ?? "" }
@@ -255,15 +270,17 @@ final class AppModel {
         guard building == nil else { again = true; return }
         again = false
         let lists = shown.map(\.sessions), by = grouping, old = board
+        // The badge counts what every machine asks, whichever is shown.
+        let every = filter == nil ? nil : machines.map(\.sessions)
         building = Task { [weak self] in
-            let b = await Task.detached(priority: .userInitiated) { () -> Board? in
+            let (b, asking) = await Task.detached(priority: .userInitiated) { () -> (Board?, Int) in
                 let b = Board.build(lists, by: by)
-                return b == old ? nil : b
+                return (b == old ? nil : b, every.map { Board.build($0).needs.count } ?? b.needs.count)
             }.value
             guard !Task.isCancelled, let self else { return }
+            if self.needsYou != asking { self.needsYou = asking }
             if let b {
                 self.board = b
-                if self.needsYou != b.needs.count { self.needsYou = b.needs.count }
                 self.ahead(b)
             }
             try? await Task.sleep(for: .milliseconds(600))

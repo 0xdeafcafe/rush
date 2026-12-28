@@ -24,10 +24,20 @@ struct NewSessionView: View {
 
     private var folders: [String] {
         // The repositories, not each worktree in them.
-        var seen = Set<String>()
-        return (app.current?.sessions ?? []).lazy
-            .map { Words.repository($0.cwd) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("/private/") && seen.insert($0).inserted }.prefix(8).map { $0 }
+        // Not a lazy filter: that runs twice, and what it had seen the first
+        // time made the second differ, which crashed.
+        var found: [String] = []
+        for s in app.current?.sessions ?? [] {
+            let r = Words.repository(s.cwd)
+            if !r.isEmpty && !r.hasPrefix("/private/") && !found.contains(r) { found.append(r) }
+        }
+        return found
+    }
+
+    /// Its name alone, or with whose it is when two are called the same.
+    private func short(_ f: String) -> String {
+        let name = Words.project(f)
+        return folders.count { Words.project($0) == name } > 1 ? Words.repo(f) : name
     }
 
     var body: some View {
@@ -42,29 +52,28 @@ struct NewSessionView: View {
                     }
 
                     Section {
-                        TextField("~/src/project", text: $cwd)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.system(.body, design: .monospaced))
+                        if app.machines.count > 1 {
+                            Picker("Machine", selection: Binding(get: { app.current?.id }, set: { app.picked = $0 })) {
+                                ForEach(app.machines) { Text($0.name).tag(Optional($0.id)) }
+                            }
+                        }
+                        NavigationLink {
+                            FolderPicker(folders: folders, machine: app.machineName, cwd: $cwd)
+                        } label: { FolderName(cwd: cwd) }
                         if !folders.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    ForEach(folders, id: \.self) { f in
-                                        Button(Words.project(f)) { cwd = Words.home(f) }.font(.footnote).buttonStyle(.glass)
+                                    ForEach(folders.prefix(8), id: \.self) { f in
+                                        Button(short(f)) { cwd = Words.home(f) }.font(.footnote).buttonStyle(.glass)
                                     }
                                 }
                             }
                         }
                     } header: {
-                        Text("Folder on \(app.machineName)")
+                        Text("Where")
                     }
 
                     Section("Agent") {
-                        if app.machines.count > 1 {
-                            Picker("Machine", selection: Binding(get: { app.current?.id }, set: { app.filter = $0 })) {
-                                ForEach(app.machines) { Text($0.name).tag(Optional($0.id)) }
-                            }
-                        }
                         Picker("Agent", selection: $agent) {
                             Text("Folder default").tag("")
                             ForEach(agents, id: \.self) { a in
@@ -90,7 +99,7 @@ struct NewSessionView: View {
                     }
 
                     if let failure {
-                        Section { Label(failure, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                        Section { Label(failure, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Rush.failed) }
                     }
                 }
                 .listRowBackground(Color.row)
@@ -107,6 +116,7 @@ struct NewSessionView: View {
                         if busy { ProgressView() } else { Label("Start", systemImage: "arrow.up") }
                     }
                     .buttonStyle(.glassProminent)
+                    .tint(Rush.accent)
                     .disabled(busy || cwd.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
@@ -116,7 +126,7 @@ struct NewSessionView: View {
                     app.machines.count > 1, app.current?.id != m.id
                 {
                     // Its machine first; this runs again for that one.
-                    app.filter = m.id
+                    app.picked = m.id
                     return
                 }
                 cwd = beside.map { Words.home(Words.repository($0.cwd)) } ?? folders.first.map(Words.home) ?? "~"
@@ -167,6 +177,76 @@ struct NewSessionView: View {
     }
 }
 
+/// A repository by its name, and in brackets where it is.
+private struct FolderName: View {
+    let cwd: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Words.repo(cwd)).font(.headline).foregroundStyle(Rush.text)
+            Text("(\(Words.home(cwd)))").font(.footnote).foregroundStyle(Rush.soft).lineLimit(1).truncationMode(.middle)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Which repository: those the machine has worked in, by name, or a path.
+private struct FolderPicker: View {
+    let folders: [String]
+    let machine: String
+    @Binding var cwd: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed = ""
+
+    private var path: String? {
+        let t = typed.trimmingCharacters(in: .whitespaces)
+        return t.hasPrefix("~") || t.hasPrefix("/") ? t : nil
+    }
+
+    var body: some View {
+        let found = folders.filter { Words.names(typed, $0) }
+        List {
+            Group {
+                if let path { row(path, "Use this folder") }
+                ForEach(found, id: \.self) { row($0) }
+            }
+            .listRowBackground(Color.row)
+        }
+        .screenBackground()
+        .overlay {
+            if found.isEmpty && path == nil {
+                ContentUnavailableView("Not on \(machine) Yet", systemImage: "folder", description: Text("Rush knows the repositories it has worked in there. For another, type its path, such as ~/src/project."))
+            }
+        }
+        .searchable(text: $typed, placement: .navigationBarDrawer(displayMode: .always), prompt: "Repository or path")
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .onSubmit(of: .search) { if let p = path ?? found.first { pick(p) } }
+        .navigationTitle("Where")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func row(_ f: String, _ note: String? = nil) -> some View {
+        Button { pick(f) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let note { Text(note).font(.footnote).foregroundStyle(Rush.accent) }
+                    FolderName(cwd: f)
+                }
+                Spacer()
+                if Words.home(f) == cwd { Image(systemName: "checkmark").foregroundStyle(Rush.accent).accessibilityLabel("Picked") }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pick(_ f: String) {
+        cwd = Words.home(f)
+        dismiss()
+    }
+}
+
 /// Sessions the machine's agents ran that Rush didn't start, to carry on
 /// in Rush (GET /api/others, then POST /api/sessions {"resume": id}).
 struct OthersView: View {
@@ -182,7 +262,7 @@ struct OthersView: View {
         NavigationStack {
             List {
                 Group {
-                    if let failure { Text(failure).foregroundStyle(.red) }
+                    if let failure { Text(failure).foregroundStyle(Rush.failed) }
                     ForEach((others ?? []).prefix(most), id: \.self) { o in
                         Button {
                             if o["live"].bool { failure = "It runs in a terminal there; carry it on in Rush once it ends." }
@@ -194,7 +274,7 @@ struct OthersView: View {
                                     Spacer()
                                     Ago(date: o["updatedAt"].date).font(.caption).foregroundStyle(.secondary)
                                 }
-                                Text(Words.home(o["cwd"].string)).font(.subheadline).foregroundStyle(.blue)
+                                Text(Words.home(o["cwd"].string)).font(.subheadline).foregroundStyle(.secondary)
                                 Text([Words.agent(o["agent"].string), o["account"].string, o["live"].bool ? "in a terminal" : ""]
                                     .filter { !$0.isEmpty }.joined(separator: " · "))
                                     .font(.caption).foregroundStyle(.secondary)

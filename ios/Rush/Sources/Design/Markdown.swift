@@ -150,7 +150,7 @@ func inline(_ s: String) -> AttributedString {
     for r in a.runs {
         // The code font is wider than the words around it: a size down.
         if r.inlinePresentationIntent?.contains(.code) == true { a[r.range].font = .system(.callout, design: .monospaced) }
-        if r.link != nil { a[r.range].foregroundColor = .blue }
+        if r.link != nil { a[r.range].foregroundColor = Rush.accent }
     }
     return a
 }
@@ -413,13 +413,13 @@ struct DiffView: View {
                     Text(l.number.map(String.init) ?? "").foregroundStyle(.tertiary)
                         .frame(width: CGFloat(wide) * 7.5 + 8, alignment: .trailing)
                 }
-                Text(String(l.sign)).foregroundStyle(l.sign == "+" ? .green : l.sign == "-" ? .red : .secondary).frame(width: 18)
+                Text(String(l.sign)).foregroundStyle(l.sign == "+" ? AnyShapeStyle(Rush.done) : l.sign == "-" ? AnyShapeStyle(Rush.failed) : AnyShapeStyle(.secondary)).frame(width: 18)
                 Text(l.text.isEmpty ? AttributedString(" ") : Highlight.text(l.text, language)).padding(.trailing, 12)
             }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(l.sign == "+" ? Color.green.opacity(0.13) : l.sign == "-" ? Color.red.opacity(0.13) : .clear)
+        .background(l.sign == "+" ? Rush.done.opacity(0.13) : l.sign == "-" ? Rush.failed.opacity(0.13) : .clear)
     }
 }
 
@@ -430,8 +430,8 @@ struct Counts: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            if added > 0 { Text("+\(added)").foregroundStyle(.green) }
-            if removed > 0 { Text("−\(removed)").foregroundStyle(.red) }
+            if added > 0 { Text("+\(added)").foregroundStyle(Rush.done) }
+            if removed > 0 { Text("−\(removed)").foregroundStyle(Rush.failed) }
         }
         .font(.caption.weight(.medium)).monospacedDigit()
     }

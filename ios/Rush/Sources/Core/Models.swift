@@ -406,6 +406,26 @@ enum Words {
         return p.split(separator: "/").last.map(String.init) ?? "Other"
     }
 
+    /// A repository as GitHub names it, when it's kept under its host:
+    /// ~/src/github.com/sam/rush is sam/rush. Else its folder's name.
+    static func repo(_ cwd: String) -> String {
+        let parts = repository(cwd).split(separator: "/").map(String.init)
+        if let host = parts.firstIndex(where: { $0.contains(".") && !$0.hasPrefix(".") }), parts.count > host + 2 {
+            return parts[(host + 1)...].joined(separator: "/")
+        }
+        return project(cwd)
+    }
+
+    /// Whether what was typed, a name, a GitHub link or part of a path, is
+    /// this repository.
+    static func names(_ typed: String, _ cwd: String) -> Bool {
+        var t = typed.trimmingCharacters(in: .whitespaces)
+        for p in ["https://", "http://", "git@", "github.com/", "github.com:"] where t.lowercased().hasPrefix(p) { t = String(t.dropFirst(p.count)) }
+        if t.hasSuffix(".git") { t = String(t.dropLast(4)) }
+        while t.hasSuffix("/") { t = String(t.dropLast()) }
+        return t.isEmpty || repo(cwd).localizedCaseInsensitiveContains(t) || home(cwd).localizedCaseInsensitiveContains(t)
+    }
+
     /// A model id as people say it: claude-opus-5-5 is Opus 5.5,
     /// gpt-6.2-sol is GPT 6.2 Sol.
     static func model(_ id: String) -> String {

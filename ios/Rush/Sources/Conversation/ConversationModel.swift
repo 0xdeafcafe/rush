@@ -70,6 +70,9 @@ final class ConversationModel {
     private var answered: Set<String> = []
     /// Bumped when you send, for the view to go to the end.
     private(set) var sentTick = 0
+    /// One of its screens, asked for from the conversation: whoever shows it
+    /// opens it and sets this back.
+    var pane: Pane?
     /// What's written and not sent, kept while you look elsewhere, and
     /// when the app is gone.
     var draft = "" { didSet { if draft != oldValue { keepDraft() } } }

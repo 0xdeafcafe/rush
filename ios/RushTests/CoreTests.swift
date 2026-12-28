@@ -74,6 +74,22 @@ struct WordsTests {
         #expect(Words.home(p) == want)
     }
 
+    @Test(arguments: [
+        ("/Users/sam/src/github.com/sam/rush", "sam/rush"), ("/Users/sam/src/github.com/sam/rush/.claude/worktrees/a1", "sam/rush"),
+        ("~/src/github.com/sam/rush", "sam/rush"), ("/Users/sam/src/rush", "rush"), ("/srv/my.app", "my.app"), ("/Users/sam", "Home"),
+    ])
+    func repo(_ p: String, _ want: String) {
+        #expect(Words.repo(p) == want)
+    }
+
+    @Test(arguments: [
+        ("rush", true), ("Sam/Rush", true), ("https://github.com/sam/rush.git", true), ("git@github.com:sam/rush.git", true),
+        ("~/src", true), ("", true), ("other", false),
+    ])
+    func names(_ typed: String, _ want: Bool) {
+        #expect(Words.names(typed, "/Users/sam/src/github.com/sam/rush") == want)
+    }
+
     @Test(arguments: [(999, "999"), (1500, "1.5k"), (25_000, "25k"), (1_200_000, "1.2M")])
     func tokens(_ n: Int, _ want: String) {
         #expect(Words.tokens(n) == want)

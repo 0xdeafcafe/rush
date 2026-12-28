@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 /// The session's subagents: each one's state, model and last words, its
@@ -23,7 +22,7 @@ struct AgentsPane: View {
                 if let n = subs?.count, n > most {
                     Button("Show \(n - most) more") { most += 50 }
                         .font(.subheadline).foregroundStyle(.secondary).buttonStyle(.borderless)
-                        .padding(.leading, Hung<EmptyView, EmptyView>.margin).padding(.vertical, 12)
+                        .padding(.leading, Page.margin).padding(.vertical, 12)
                 }
             }
             .hungRows()
@@ -31,7 +30,7 @@ struct AgentsPane: View {
         .listStyle(.plain)
         .environment(\.defaultMinListRowHeight, 1)
         .scrollContentBackground(.hidden)
-        .background(Color.canvas)
+        .background { Backdrop() }
         .overlay {
             if subs == nil {
                 if let failure { Failed(title: "Couldn't Load Agents", text: failure) { self.failure = nil; Task { await load() } } } else { Skeleton() }
@@ -174,7 +173,7 @@ struct ChangesPane: View {
             Group {
                 if let failure, files != nil { Notice(text: failure, action: "Retry") { Task { await load() } } }
                 if let files, !files.isEmpty {
-                    Section("\(files.count) changed") {
+                    Section("\(files.count) changed since the last commit in \(Words.project(model.info.cwd))") {
                         ForEach(files.prefix(most)) { FileDiff(file: $0) }
                         if files.count > most { Button("Show more") { most += 50 }.badge(files.count - most) }
                     }
@@ -244,8 +243,8 @@ struct FileDiff: View {
             HStack {
                 Text(file.name).font(.subheadline).lineLimit(1).truncationMode(.head)
                 Spacer(minLength: 8)
-                Text("+\(file.add)").foregroundStyle(.green)
-                Text("−\(file.del)").foregroundStyle(.red)
+                Text("+\(file.add)").foregroundStyle(Rush.done)
+                Text("−\(file.del)").foregroundStyle(Rush.failed)
             }
             .font(.footnote.monospacedDigit())
         }
@@ -301,7 +300,7 @@ struct OverviewPane: View {
                 Text("\(Int(pct * 100))%").font(.title3.bold())
             }
             .gaugeStyle(.accessoryCircularCapacity)
-            .tint(pct >= 0.8 ? Color.red : .primary)
+            .tint(pct >= 0.8 ? Rush.failed : Rush.accent)
             .scaleEffect(1.4)
             .frame(width: 80, height: 80)
             VStack(alignment: .leading, spacing: 4) {
@@ -335,14 +334,23 @@ struct OverviewPane: View {
         let rows: [(String, Int)] = [("Input", v["input"].int), ("Output", v["output"].int), ("Cache read", v["cacheRead"].int), ("Cache write", v["cacheWrite"].int)]
         return VStack(alignment: .leading, spacing: 10) {
             Text("Tokens").font(.headline)
-            Chart(rows, id: \.0) { r in
-                BarMark(x: .value("Tokens", r.1), y: .value("Kind", r.0))
-                    .foregroundStyle(Color.primary.opacity(0.75))
-                    .annotation(position: .trailing) { Text(Words.tokens(r.1)).font(.caption2).foregroundStyle(.secondary) }
+            let most = Double(max(1, rows.map(\.1).max() ?? 1))
+            ForEach(rows, id: \.0) { r in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(r.0).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(Words.tokens(r.1)).monospacedDigit()
+                    }
+                    .font(.subheadline)
+                    Capsule().fill(Rush.raised).frame(height: 6)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(Rush.accent).frame(height: 6).scaleEffect(x: r.1 > 0 ? max(0.02, Double(r.1) / most) : 0, anchor: .leading)
+                        }
+                        .accessibilityHidden(true)
+                }
+                .accessibilityElement(children: .combine)
             }
-            .chartXAxis(.hidden)
-            .chartYAxis { AxisMarks { AxisValueLabel() } }
-            .frame(height: 140)
         }
         .card()
     }
@@ -376,7 +384,7 @@ struct OverviewPane: View {
                     HStack {
                         Text(t["name"].string).lineLimit(1)
                         Spacer()
-                        if t["failed"].int > 0 { Text("✗\(t["failed"].int)").foregroundStyle(.red) }
+                        if t["failed"].int > 0 { Text("✗\(t["failed"].int)").foregroundStyle(Rush.failed) }
                         Text("\(t["calls"].int)").monospacedDigit()
                         if t["secs"].double > 0 {
                             Text("\(Int(t["secs"].double))s").foregroundStyle(.secondary).frame(width: 50, alignment: .trailing)
@@ -507,7 +515,7 @@ struct DetailsSheet: View {
                                         Button("Now") {
                                             act(["op": "queue_send", "index": .number(Double(i)), "was": .string(m)])
                                         }
-                                        .tint(.accentColor)
+                                        .tint(Rush.accent)
                                     }
                             }
                         }
@@ -515,7 +523,7 @@ struct DetailsSheet: View {
                     Section {
                         Button("Stop this session", systemImage: "stop.circle", role: .destructive) { act(["op": "stop"]) }
                     }
-                    if let failure { Section { Text(failure).foregroundStyle(.red) } }
+                    if let failure { Section { Text(failure).foregroundStyle(Rush.failed) } }
                 }
                 .listRowBackground(Color.row)
             }
