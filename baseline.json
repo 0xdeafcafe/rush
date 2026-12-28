@@ -1,6 +1,6 @@
 {
- "commit": "7563be2e64163928c629c04337885a35c0eb998f",
- "at": "2026-12-28T06:08:19Z",
+ "commit": "d1db1af527903f8074ea7df141783e1f34d7cbd3",
+ "at": "2026-12-28T17:21:50Z",
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
