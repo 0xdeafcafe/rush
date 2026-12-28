@@ -44,6 +44,7 @@
 		CF5E498B1CDAB11FA2B0B5EA /* SessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFD13B760BF35703A1D2002E /* SessionsView.swift */; };
 		D72F2295B1CA94DC4DED826C /* ConversationFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20840FAA84560B6AB46AF2C0 /* ConversationFeed.swift */; };
 		D78C42068F531D38DCBA0EAD /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 47596FD2564F8F7156A2FCC8 /* Assets.xcassets */; };
+		E3F6F4160D41C9A572515B6B /* Whence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 608DA0A93630FA19CE9ED94E /* Whence.swift */; };
 		E9F1EC67DFB07F088723849F /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56AE144106768BA44D71E9A5 /* FeedView.swift */; };
 		EDC3C07C07E8E425E030625B /* Alerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8EA2D0889E9531881CE4719 /* Alerts.swift */; };
 /* End PBXBuildFile section */
@@ -99,6 +100,7 @@
 		5B84656F02990C5F4366B2D5 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		5D0B94935504D7B00ABDD1BB /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		5EC62B7F3EB47DBAA5673AF8 /* RushNotify.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RushNotify.entitlements; sourceTree = "<group>"; };
+		608DA0A93630FA19CE9ED94E /* Whence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whence.swift; sourceTree = "<group>"; };
 		685F92D46F1DD93D8187DE3C /* RushApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RushApp.swift; sourceTree = "<group>"; };
 		6CF98235B40DE011A732BDA8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		6D0D239465B632879D54ECB4 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -149,6 +151,7 @@
 				C0617B3974AD6159192166D0 /* Highlight.swift */,
 				58FA7873223C68B89C96E17A /* Markdown.swift */,
 				26A9B47B1A096BC7F658C4C2 /* Theme.swift */,
+				608DA0A93630FA19CE9ED94E /* Whence.swift */,
 			);
 			path = Design;
 			sourceTree = "<group>";
@@ -433,6 +436,7 @@
 				0E62FCC61E94DBCC83412CFA /* SettingsView.swift in Sources */,
 				8F3243C9C6256B80375FBC9A /* Theme.swift in Sources */,
 				26C6B99295390DBA3D641D68 /* Transcript.swift in Sources */,
+				E3F6F4160D41C9A572515B6B /* Whence.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -249,11 +249,14 @@ private struct SessionList: View {
             Group {
                 ForEach(shown) { m in LinkNotice(machine: m).padding(.horizontal, Page.margin) }
                 if let failure { Notice(text: failure, action: "OK") { self.failure = nil }.padding(.horizontal, Page.margin) }
+                #if DEBUG
+                    if ProcessInfo.processInfo.environment["RUSH_NEED"] != nil { SampleNeeds() }
+                #endif
                 if !b.needs.isEmpty {
                     let n = open["needs"] ?? Self.asks
                     if b.needs.count > 2 { reviewAll(b.needs.count) }
                     ForEach(b.needs.prefix(n)) { r in
-                        NeedRow(row: r, asker: app.asker(r.session), place: place(r, project: true, machine: true), failure: $failure)
+                        NeedRow(row: r, asker: app.asker(r.session), whence: Whence(project: r.session.project, machine: app.shown.count > 1 ? r.session.machine : ""), failure: $failure)
                             .listRowSeparator(.hidden)
                             .contextMenu { Button("New Session in \(r.session.project)", systemImage: "plus") { startIn(r.session) } }
                     }
@@ -332,25 +335,20 @@ private struct SessionList: View {
             .listRowSeparator(.hidden)
     }
 
-    /// Where it is, said only as far as nothing above it does.
-    private func place(_ r: SessionRow, project: Bool, machine: Bool) -> String {
-        [project ? r.session.project : "", machine && app.shown.count > 1 ? r.session.machine : ""].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
     /// The first of l, and a way to more. told is whether the heading above
     /// already says which machine; project whether each row says its own.
     @ViewBuilder
     private func some(_ l: [SessionRow], of id: String, told: Bool = false, project: Bool = false) -> some View {
         let n = open[id] ?? Self.page
         ForEach(l.prefix(n)) { r in
-            row(r, place(r, project: project, machine: !told))
+            row(r, Whence(project: project ? r.session.project : "", machine: !told && app.shown.count > 1 ? r.session.machine : ""))
         }
         if l.count > n { more("Show \(min(Self.page * 3, l.count - n)) more") { open[id] = n + Self.page * 3 } }
     }
 
-    private func row(_ r: SessionRow, _ place: String) -> some View {
+    private func row(_ r: SessionRow, _ whence: Whence) -> some View {
         // The whole row opens it, without a chevron on each.
-        Button { router.open(app.asker(r.session)) } label: { SessionRowView(row: r, place: place) }
+        Button { router.open(app.asker(r.session)) } label: { SessionRowView(row: r, whence: whence) }
             .buttonStyle(.plain)
             .swipeActions(edge: .leading) {
                 if r.session.state.atWork {
@@ -404,10 +402,11 @@ private struct NeedRow: View {
     @Environment(AppModel.self) private var app
     @Environment(Router.self) private var router
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var size
     let row: SessionRow
     /// The run below it that asks, or itself.
     let asker: Session
-    let place: String
+    let whence: Whence
     @Binding var failure: String?
     @State private var model: ConversationModel?
     @State private var busy = false
@@ -431,8 +430,8 @@ private struct NeedRow: View {
         NeedCard(words: label.0, symbol: label.1, note: Text(Words.ago(row.session.updatedAt))) {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(row.session.name).font(.title3.bold()).lineLimit(2)
-                    if !place.isEmpty { Text(place).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
+                    if !whence.isEmpty { whence }
+                    Text(row.session.name).font(.title3.bold()).lineLimit(size.isAccessibilitySize ? nil : 2)
                 }
                 asked
             }
@@ -462,20 +461,24 @@ private struct NeedRow: View {
         } else if let q = model?.questions.first {
             question(q["Asks"].array.first?["Text"].string.nonEmpty ?? q["Title"].string.nonEmpty ?? "It has a question", more: nil, "Answer")
         } else if model?.starting == true {
-            Text("Answered").font(.subheadline).foregroundStyle(.secondary)
+            Text("Answered").font(.subheadline).foregroundStyle(NeedLabel.detail)
         } else {
             question(row.session.activity, more: row.session.detail.nonEmpty, "Open")
         }
     }
 
     private func question(_ t: String, more: String?, _ act: String) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        let stacked = size.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             VStack(alignment: .leading, spacing: 4) {
-                Text(t).font(.body.weight(.medium)).lineLimit(3)
-                if let more { Text(more).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+                Text(t).font(.body.weight(.medium)).lineLimit(stacked ? nil : 3)
+                if let more { Text(more).font(.subheadline).foregroundStyle(NeedLabel.detail).lineLimit(stacked ? nil : 2) }
             }
-            Spacer(minLength: 0)
-            Button(act) { router.open(asker) }.buttonStyle(Pill(ink: true, wide: false)).fixedSize()
+            if !stacked { Spacer(minLength: 0) }
+            Button(act) { router.open(asker) }
+                .buttonStyle(NeedButton(prominent: true, wide: stacked))
+                .fixedSize(horizontal: !stacked, vertical: true)
         }
     }
 
@@ -492,13 +495,14 @@ private struct NeedRow: View {
                 }
                 Text(command)
                     .font(.system(.callout, design: .monospaced))
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 11)
                     .background(Color.codeBackground, in: .rect(cornerRadius: 12, style: .continuous))
                 Choice {
-                    Button("Deny") { act { await model?.deny(a) } }.buttonStyle(Pill())
+                    Button("Deny") { act { await model?.deny(a) } }.buttonStyle(NeedButton())
                 } yes: {
-                    Button("Allow Once") { act { await model?.allow(a) } }.buttonStyle(Pill(ink: true))
+                    Button("Allow Once") { act { await model?.allow(a) } }.buttonStyle(NeedButton(prominent: true))
                 }
                 .disabled(busy)
                 .sensoryFeedback(.success, trigger: busy) { $1 }
@@ -609,7 +613,7 @@ private struct SearchResults: View {
                 if !rows.isEmpty {
                     Section("Sessions") {
                         ForEach(rows.prefix(most)) { r in
-                            NavigationLink(value: r.session) { SessionRowView(row: r, place: [r.session.project, app.shown.count > 1 ? r.session.machine : ""].filter { !$0.isEmpty }.joined(separator: " · ")) }
+                            NavigationLink(value: r.session) { SessionRowView(row: r, whence: Whence(project: r.session.project, machine: app.shown.count > 1 ? r.session.machine : "")) }
                         }
                         if rows.count > most { Button("Show more") { most += 40 }.badge(rows.count - most) }
                     }
@@ -675,10 +679,47 @@ private struct SearchResults: View {
     }
 }
 
+#if DEBUG
+    /// The cards that wait on you, with made-up words (RUSH_NEED): a real one
+    /// is gone as soon as it's answered.
+    private struct SampleNeeds: View {
+        var body: some View {
+            card("Your decision", "signpost.right.and.left.fill", "Polish the app icon", "studio", "MacBook Pro") {
+                HStack {
+                    Text("Bottle colour").font(.body.weight(.medium))
+                    Spacer()
+                    Button("Decide") {}.buttonStyle(NeedButton(prominent: true, wide: false)).fixedSize()
+                }
+            }
+            card("Needs approval", "hand.raised.fill", "Check the offline cache", "atlas", "Desktop") {
+                Text("Run the cache tests").font(.body.weight(.medium))
+                Choice { Button("Deny") {}.buttonStyle(NeedButton()) } yes: {
+                    Button("Allow Once") {}.buttonStyle(NeedButton(prominent: true))
+                }
+            }
+        }
+
+        private func card(_ label: String, _ symbol: String, _ name: String, _ project: String, _ machine: String, @ViewBuilder _ asked: () -> some View) -> some View {
+            NeedCard(words: label, symbol: symbol, note: Text("2m")) {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Whence(project: project, machine: machine)
+                        Text(name).font(.title3.bold())
+                    }
+                    asked()
+                }
+            }
+            .padding(.horizontal, Page.margin)
+            .padding(.vertical, 5)
+            .listRowSeparator(.hidden)
+        }
+    }
+#endif
+
 /// One session in a list: its name, what it's doing or said, and where.
 struct SessionRowView: View {
     let row: SessionRow
-    var place = ""
+    var whence = Whence()
 
     var body: some View {
         let s = row.session
@@ -689,20 +730,25 @@ struct SessionRowView: View {
         } words: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(s.name).font(loud ? .headline : .body).lineLimit(2)
+                    if whence.isEmpty { name(s, loud) } else { whence }
                     Spacer(minLength: 4)
                     if !state.atWork { Ago(date: s.updatedAt).font(.footnote).monospacedDigit().foregroundStyle(.secondary) }
                 }
+                if !whence.isEmpty { name(s, loud) }
                 if let w = words(s) {
                     Text(Hit.plain(w)).font(.subheadline).foregroundStyle(state == .blocked ? AnyShapeStyle(Rush.attention) : s.failed && !state.atWork ? AnyShapeStyle(Rush.failed) : AnyShapeStyle(Rush.soft)).lineLimit(2)
                 }
-                let under = [place, runs(s)].filter { !$0.isEmpty }.joined(separator: " · ")
+                let under = runs(s)
                 if !under.isEmpty { Text(under).font(.footnote).foregroundStyle(Rush.faint).lineLimit(1) }
             }
         }
         .padding(.vertical, 12)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+
+    private func name(_ s: Session, _ loud: Bool) -> some View {
+        Text(s.name).font(loud ? .headline : .body).lineLimit(2)
     }
 
     /// What it's doing, or what became of it, when there's anything to say.

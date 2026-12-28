@@ -124,47 +124,144 @@ struct Hung<Mark: View, Words: View>: View {
     }
 }
 
-/// The bottle's label: yellow over a red line, its words black, heavy and
-/// leaning. Only on what waits on you.
+/// One reflection across the bevel, catching the light again at the far edge.
+private let needRim = LinearGradient(
+    colors: [.white.opacity(0.95), .white.opacity(0.06), .white.opacity(0.01), .white.opacity(0.87)],
+    startPoint: .topLeading, endPoint: .bottomTrailing
+)
+
+/// The bottle's yellow label under the lip of the glass. Its red rule
+/// follows the curve of the paper.
 struct NeedLabel: View {
+    static let detail = Color(light: 0x422D1D, dark: 0xFBE7CF)
     let words: String
     let symbol: String
     var note: Text?
+    let solid: Bool
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).accessibilityHidden(true)
-            Text(words.uppercased()).fontWidth(.expanded).italic().fontWeight(.black).lineLimit(1).minimumScaleFactor(0.7)
-            Spacer(minLength: 8)
-            if let note { note.fontWeight(.semibold).monospacedDigit() }
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 8,
+                                           bottomTrailingRadius: 8, topTrailingRadius: 20)
+        let stacked = size.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
+        layout {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).accessibilityHidden(true)
+                Text(words.uppercased()).fontWidth(.expanded).italic().fontWeight(.black)
+                    .lineLimit(stacked ? nil : 1).minimumScaleFactor(0.7)
+            }
+            if !stacked { Spacer(minLength: 8) }
+            if let note { note.fontWeight(.semibold).monospacedDigit().layoutPriority(1) }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .font(.footnote)
         .foregroundStyle(Rush.labelInk)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 11)
         .padding(.vertical, 6)
-        .background(Rush.label)
-        .overlay(alignment: .bottom) { Rush.labelLine.frame(height: 2) }
+        .background {
+            shape.fill(Rush.labelLine).offset(y: 2.5)
+            shape.fill(Rush.label)
+            if !solid {
+                shape.fill(LinearGradient(
+                    colors: [.orange.opacity(0.24), .white.opacity(0.6), .clear, .clear, .orange.opacity(0.24), .white.opacity(0.24)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ))
+                shape.strokeBorder(needRim, lineWidth: 0.75)
+            }
+        }
+        .padding(.bottom, 2.5)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
 }
 
-/// A card under the label. Answered, it peels off.
+/// A single pane of glass. Bound the light behind the type even where
+/// the glass crosses a black or white row. Answered, it peels off.
 struct NeedCard<Content: View>: View {
     let words: String
     let symbol: String
     var note: Text?
     @ViewBuilder var content: Content
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let solid = opaque || contrast == .increased
+        let shape = RoundedRectangle(cornerRadius: 25, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
-            NeedLabel(words: words, symbol: symbol, note: note)
-            content.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            NeedLabel(words: words, symbol: symbol, note: note, solid: solid)
+                .padding([.top, .horizontal], 5)
+            content
+                .foregroundStyle(Rush.text)
+                .padding(.horizontal, 15).padding(.top, 9).padding(.bottom, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .clipShape(.rect(cornerRadius: 24, style: .continuous))
-        .glassEffect(.regular.tint(Color.row.opacity(0.35)), in: .rect(cornerRadius: 24, style: .continuous))
+        .background {
+            if solid {
+                shape.fill(Color.canvas)
+                shape.strokeBorder(Rush.soft, lineWidth: 1)
+            } else {
+                shape.fill(LinearGradient(colors: [
+                    Color(light: 0xFFDE92, dark: 0x663004, 0.8, 0.9),
+                    Color(light: 0xFFF9E6, dark: 0x291501, 0.7, 0.77),
+                    Color(light: 0xFFFFFF, dark: 0x120802, 0.69, 0.74),
+                    Color(light: 0xFFF3DC, dark: 0x301907, 0.72, 0.8),
+                    Color(light: 0xFFCF80, dark: 0x603104, 0.82, 0.9),
+                ], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .glassEffect(.regular, in: shape)
+                .shadow(color: .brown.opacity(0.15), radius: 5, y: 3)
+                shape.strokeBorder(LinearGradient(
+                    colors: [.white.opacity(0.35), .clear, .clear, .orange.opacity(0.32)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ), lineWidth: 3)
+                shape.strokeBorder(needRim, lineWidth: 1)
+            }
+        }
         .transition(still ? .opacity : .asymmetric(insertion: .opacity, removal: .move(edge: .top).combined(with: .opacity)))
+    }
+}
+
+/// Catch the same light as the card without another layer of glass.
+struct NeedButton: ButtonStyle {
+    var prominent = false
+    var wide = true
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func makeBody(configuration c: Configuration) -> some View {
+        let solid = opaque || contrast == .increased
+        let amber = Color(light: 0xFFA61A, dark: 0xFFB340)
+        let quiet = Color(light: 0xF0DFC7, dark: 0x543819)
+        let primary = prominent && enabled
+        c.label
+            .font(.callout.weight(.semibold))
+            .lineLimit(nil)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, wide ? 10 : 20)
+            .padding(.vertical, 8)
+            .frame(maxWidth: wide ? .infinity : nil, minHeight: 44)
+            .foregroundStyle(primary ? Rush.labelInk : Rush.text)
+            .background {
+                if solid {
+                    Capsule().fill(primary ? amber : quiet)
+                    Capsule().strokeBorder(enabled ? Rush.text : Rush.soft, lineWidth: 1)
+                } else {
+                    Capsule().fill(primary ? amber.opacity(0.97) : quiet.opacity(0.76))
+                        .shadow(color: .brown.opacity(0.21), radius: 3, y: 2)
+                    if enabled {
+                        Capsule().fill(LinearGradient(
+                            colors: [.white.opacity(primary ? 0.46 : 0.09), .clear, .clear, .orange.opacity(0.16)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        ))
+                        Capsule().strokeBorder(needRim, lineWidth: 1)
+                    }
+                }
+                if c.isPressed { Capsule().fill(.black.opacity(0.12)) }
+            }
+            .contentShape(.capsule)
     }
 }
 

@@ -13,7 +13,10 @@ private struct AskPanel<Content: View>: View {
         NeedCard(words: label, symbol: symbol, note: note) {
             VStack(alignment: .leading, spacing: 14) {
                 if !title.isEmpty { Text(title).font(.title3.bold()) }
-                content
+                // Nested forms use .secondary, which halves the foreground
+                // alpha. Keep those hints near full strength over glass.
+                content.foregroundStyle(Rush.text.opacity(1.8))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.top, 6)
@@ -71,13 +74,13 @@ struct ApprovalCard: View {
                  note: n > 1 ? at.map { Text("\($0 + 1) of \(n)") } : nil) {
             // Where it would happen, beside what: a glance is all this gets.
             Text("\(Words.tool(call.name)) on \(model.info.machine), in \(Words.home(model.info.cwd))")
-                .font(.subheadline).foregroundStyle(.secondary).padding(.top, -10)
+                .font(.subheadline).foregroundStyle(NeedLabel.detail).padding(.top, -10)
             CallBody(call: call, wrap: true)
             HStack(spacing: 10) {
                 Choice {
-                    Button("Deny") { act { await model.deny(ask) } }.buttonStyle(Pill())
+                    Button("Deny") { act { await model.deny(ask) } }.buttonStyle(NeedButton())
                 } yes: {
-                    Button("Allow Once") { act { await model.allow(ask) } }.buttonStyle(Pill(ink: true))
+                    Button("Allow Once") { act { await model.allow(ask) } }.buttonStyle(NeedButton(prominent: true))
                 }
                 Menu {
                     Button("Always Allow \(call.name) in This Session", systemImage: "checkmark.seal") {
@@ -137,7 +140,7 @@ struct QuestionCard: View {
                     busy = false
                 }
             } label: { Text("Answer") }
-            .buttonStyle(Pill(ink: true))
+            .buttonStyle(NeedButton(prominent: true))
             .disabled(busy || picks.isEmpty)
         }
     }
@@ -179,10 +182,10 @@ struct DecisionsCard: View {
                         busy = false
                     }
                 }
-                .buttonStyle(Pill())
+                .buttonStyle(NeedButton())
             } yes: {
                 Button(send(asks)) { model.decide(decisions) }
-                    .buttonStyle(Pill(ink: true))
+                    .buttonStyle(NeedButton(prominent: true))
                     .disabled(model.deciding.empty)
             }
             .disabled(busy)

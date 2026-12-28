@@ -81,7 +81,9 @@ curl -s -X POST -H "Authorization: Bearer $(RUSH_HOME=$RH rush remote token)" \
 
 Debug builds read `RUSH_PAIR` (a pairing link), `RUSH_TAB`, `RUSH_OPEN` (a
 session id), `RUSH_SHOW` (`agents`, `changes`, `files`, `overview`, `details`,
-`find`, `new` or `review`), `RUSH_AT` (a heading to scroll to), `RUSH_SEARCH` and `RUSH_FAKE_ASK` from the launch environment, so the
+`find`, `new` or `review`), `RUSH_AT` (a heading to scroll to), `RUSH_SEARCH`, `RUSH_NEED` (sample cards that wait on you), `RUSH_DARK`, `RUSH_SNIFF` (as if
+the list were pulled) and `RUSH_GRAB` (seconds, then Rush draws its own window
+to `Documents/grab.png`) from the launch environment, so the
 simulator (no camera, no scripted taps) can be driven with
 `SIMCTL_CHILD_RUSH_…` variables and `xcrun simctl launch`.
 
@@ -106,6 +108,9 @@ glass behind everything (`Backdrop`, drawn once, never moving). The accent is
 that amber. The bottle's yellow and red label (`NeedLabel`) is on one thing
 only, an agent that waits on you, and never decorates; red says failed or
 removes, green finished or added.
+
+A row begins with where its agent is (`Whence`): the project, then the
+machine, each with its own mark. It's left out where the heading says it.
 
 Real glass is for what floats (the bars and the box) and the few cards that
 wait on you. What scrolls by the dozen, a step, a card, what you said, is a
