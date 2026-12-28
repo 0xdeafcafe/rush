@@ -1,8 +1,8 @@
 {
- "commit": "d1db1af527903f8074ea7df141783e1f34d7cbd3",
+ "commit": "c6ecfec3b499c07ac847ded9d8df219a6b387b86",
  "ref": "main",
- "run": "52339440082",
- "at": "2026-12-28T17:21:50Z",
+ "run": "52346556543",
+ "at": "2026-12-28T17:51:08Z",
  "window_s": 60,
  "metrics": {
   "binary: rush, release": {
@@ -67,11 +67,11 @@
   },
   "frame, the list: rows (Model::frame), allocations": {
    "kind": "allocs",
-   "value": 2837
+   "value": 2838
   },
   "frame, the list: rows (Model::frame), bytes": {
    "kind": "bytes",
-   "value": 502459
+   "value": 502462
   },
   "host: CPU to start, s": {
    "kind": "info",
@@ -79,11 +79,11 @@
   },
   "host: footprint": {
    "kind": "footprint",
-   "value": 3818816
+   "value": 3835200
   },
   "host: idle CPU": {
    "kind": "cpu",
-   "value": 0.0019
+   "value": 0.0018
   },
   "host: idle wake-ups": {
    "kind": "wakeups",
@@ -143,11 +143,11 @@
   },
   "menubar feed: CPU to start, s": {
    "kind": "info",
-   "value": 0.198
+   "value": 0.166
   },
   "menubar feed: footprint": {
    "kind": "footprint",
-   "value": 13321600
+   "value": 13468928
   },
   "menubar feed: idle CPU": {
    "kind": "cpu",
@@ -263,19 +263,19 @@
   },
   "plugind: CPU to start, s": {
    "kind": "info",
-   "value": 0.065
+   "value": 0.063
   },
   "plugind: footprint": {
    "kind": "footprint",
-   "value": 4851072
+   "value": 4900160
   },
   "plugind: idle CPU": {
    "kind": "cpu",
-   "value": 0.0132
+   "value": 0.0135
   },
   "plugind: idle wake-ups": {
    "kind": "wakeups",
-   "value": 17.7
+   "value": 20.6
   },
   "plugind: threads": {
    "kind": "threads",
@@ -527,19 +527,19 @@
   },
   "ui: CPU to start, s": {
    "kind": "info",
-   "value": 1.796
+   "value": 1.832
   },
   "ui: footprint": {
    "kind": "footprint",
-   "value": 31311296
+   "value": 29967936
   },
   "ui: idle CPU": {
    "kind": "cpu",
-   "value": 0.3308
+   "value": 0.3954
   },
   "ui: idle wake-ups": {
    "kind": "wakeups",
-   "value": 248.4
+   "value": 300.6
   },
   "ui: threads": {
    "kind": "threads",
@@ -554,7 +554,7 @@
    "threads seen": [
     9
    ],
-   "ps cpu over the window": 0.01
+   "ps cpu over the window": 0.02
   },
   "host": {
    "threads seen": [
@@ -573,7 +573,7 @@
     12,
     13
    ],
-   "ps cpu over the window": 0.33
+   "ps cpu over the window": 0.4
   }
  }
 }
