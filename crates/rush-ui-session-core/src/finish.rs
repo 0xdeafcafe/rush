@@ -9,13 +9,17 @@
 //! already running, never the other way. One that starts waiting on you,
 //! stalls or stops on an error is a system notification too, unless
 //! you're looking at it, rush is quiet or it follows another; the menu
-//! bar posts the first kind itself when it runs. After Go's
+//! bar posts the first kind itself when it runs. A problem with the
+//! account (a usage limit, a login refused) stops every agent on it
+//! within minutes, so those are gathered and said once (say_stops;
+//! Rust-only). After Go's
 //! internal/ui/model.go:1946-2033 (notify, with ebc71a57: Busy counts as
 //! working; notifyLater), profiles.go:82 (limitHandled), clanker.go:429-552
 //! (fxKind, clkFX, fxLen, react) and feed.go:21 noteEvent. clanker.rs
 //! draws the reactions and ticks them on (clkFX.draw, tint, onFXTick).
 
 use rush_core::agent::{Agent, State};
+use rush_core::time::Ms;
 use rush_fleet::Predicates;
 
 use crate::model::Model;
@@ -94,17 +98,83 @@ fn notify_later(f: &mut Finish, a: &Agent, title: String, body: String, unless_m
     });
 }
 
+/// How long a stop on an account problem waits for others on the same one.
+const GATHER: Ms = 45_000;
+
+/// How long more agents stopping on a problem already said are only noted
+/// in the feed.
+const SAID_FOR: Ms = 30 * 60_000;
+
+/// The account problem that stopped an agent, the same for every agent it
+/// stops; None for an error that's the agent's own.
+fn account_problem(a: &Agent) -> Option<String> {
+    let h = a.spend.halt.as_ref()?;
+    matches!(
+        h.kind.as_str(),
+        "rate_limit" | "authentication_failed" | "billing_error" | "oauth_org_not_allowed"
+    )
+    .then(|| format!("{}\0{}\0{}\0{}", a.kind, a.job.account, h.kind, h.text))
+}
+
+/// The agent you're looking at, while rush has focus: it isn't notified of.
+fn looking_at(m: &Model) -> String {
+    if m.term_focused {
+        super::open_key(m).unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
+/// Whether an account problem waits to be said.
+pub fn stops_wait(m: &Model) -> bool {
+    m.kept
+        .peek::<Finish>()
+        .is_some_and(|f| f.stops.values().any(|s| s.told == 0))
+}
+
+/// Says each account problem gathered for long enough, in one
+/// notification however many agents it stopped. One going again by then,
+/// or that you're looking at, isn't counted.
+pub fn say_stops(m: &mut Model) {
+    let now = m.clock.unwrap_or_else(rush_core::time::now);
+    let quiet = crate::accounts::cfg(m).quiet || m.following();
+    let looking = looking_at(m);
+    let mut f = std::mem::take(m.kept::<Finish>());
+    let mut stops = std::mem::take(&mut f.stops);
+    stops.retain(|_, s| {
+        if s.told != 0 {
+            return now - s.told < SAID_FOR;
+        }
+        if now - s.since < GATHER {
+            return true;
+        }
+        let still: Vec<&Agent> = m
+            .agents
+            .iter()
+            .filter(|a| a.halted() && a.key != looking && s.keys.contains(&a.key))
+            .collect();
+        let Some(a) = still.first().filter(|_| !quiet) else {
+            return false;
+        };
+        let title = match still.len() {
+            1 => format!("{} stopped", a.display_name),
+            n => format!("{n} agents stopped"),
+        };
+        notify_later(&mut f, a, title, a.halt_reason(now), false);
+        s.told = now;
+        true
+    });
+    f.stops = stops;
+    *m.kept::<Finish>() = f;
+}
+
 /// With each reading of the list (notify).
 pub fn on_fleet(m: &mut Model) {
     let now = m.clock.unwrap_or_else(rush_core::time::now);
     let mut f = std::mem::take(m.kept::<Finish>());
     let first = f.last_state.is_empty();
     // Not for the agent you're looking at while rush has focus.
-    let looking = if m.term_focused {
-        super::open_key(m).unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let looking = looking_at(m);
     let quiet = crate::accounts::cfg(m).quiet || m.following();
     for a in m.agents.iter().filter(|a| !a.checking) {
         let prev = f.last_state.get(&a.key).copied().unwrap_or("");
@@ -136,6 +206,11 @@ pub fn on_fleet(m: &mut Model) {
             } else if prev == "working" && st == State::Done.as_str() {
                 react(&mut f.fx, Fx::Done);
                 note(&mut f, a, now, "✓", "finished".into());
+                // Its account works again: the problem coming back is news.
+                if !failing {
+                    f.stops
+                        .retain(|_, s| s.told == 0 || !s.keys.contains(&a.key));
+                }
             }
         }
         let watching = a.key == looking;
@@ -196,13 +271,26 @@ pub fn on_fleet(m: &mut Model) {
             && !watching
             && !handled
         {
-            notify_later(
-                &mut f,
-                a,
-                format!("{} stopped", a.display_name),
-                a.halt_reason(now),
-                false,
-            );
+            if let Some(problem) = account_problem(a) {
+                let s = f.stops.entry(problem).or_default();
+                if s.told != 0 && now - s.told >= SAID_FOR {
+                    *s = Default::default();
+                }
+                if s.since == 0 {
+                    s.since = now;
+                }
+                if !s.keys.contains(&a.key) {
+                    s.keys.push(a.key.clone());
+                }
+            } else {
+                notify_later(
+                    &mut f,
+                    a,
+                    format!("{} stopped", a.display_name),
+                    a.halt_reason(now),
+                    false,
+                );
+            }
         }
     }
     *m.kept::<Finish>() = f;

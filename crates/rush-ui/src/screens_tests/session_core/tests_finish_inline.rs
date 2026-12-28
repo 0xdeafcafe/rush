@@ -220,3 +220,129 @@ fn a_handled_limit_is_noted_quietly() {
         }
     ));
 }
+
+fn stopped(name: &str, kind: &str, text: &str) -> Agent {
+    let mut a = working_agent();
+    a.key = name.into();
+    a.display_name = name.into();
+    a.pid = 0;
+    a.job.state = State::Done;
+    a.spend.halt = Some(rush_core::agent::Halt {
+        kind: kind.into(),
+        text: text.into(),
+        at: 1_790_000_000_000,
+    });
+    a
+}
+
+/// Reads the list with each of `now` in place of the agent of its name.
+fn change(m: &mut Model, now: &[Agent]) {
+    for a in now {
+        *m.agents.iter_mut().find(|b| b.key == a.key).unwrap() = a.clone();
+    }
+    on_fleet(m);
+}
+
+fn at_work(names: &[&str]) -> Model {
+    let mut m = crate::new_model("test");
+    m.clock = Some(1_790_000_000_000);
+    m.agents = names
+        .iter()
+        .map(|n| {
+            let mut a = stopped(n, "", "");
+            a.spend.halt = None;
+            a.job.state = State::Working;
+            a
+        })
+        .collect();
+    on_fleet(&mut m);
+    m
+}
+
+fn later(m: &mut Model, secs: i64) {
+    *m.clock.as_mut().unwrap() += secs * 1000;
+    say_stops(m);
+}
+
+fn said(title: &str, body: &str) -> (String, String) {
+    (title.into(), body.into())
+}
+
+const REFUSED: (&str, &str) = ("authentication_failed", "Claude refused your subscription");
+
+/// Agents one account problem stops, seconds apart, are one notification;
+/// more it stops soon after are only noted in the feed.
+#[test]
+fn one_problem_is_said_once() {
+    let mut m = at_work(&["a", "b", "c", "d"]);
+    let stop = |n| stopped(n, REFUSED.0, REFUSED.1);
+    change(&mut m, &[stop("a")]);
+    assert!(stops_wait(&m));
+    later(&mut m, 4);
+    change(&mut m, &[stop("b")]);
+    later(&mut m, 27);
+    change(&mut m, &[stop("c")]);
+    assert!(told(&mut m).is_empty(), "others are waited for");
+    later(&mut m, 15);
+    assert_eq!(told(&mut m), [said("3 agents stopped", REFUSED.1)]);
+    assert!(!stops_wait(&m), "nothing left to wake for");
+    later(&mut m, 400);
+    change(&mut m, &[stop("d")]);
+    later(&mut m, 60);
+    assert!(told(&mut m).is_empty(), "the same problem, said already");
+    let noted = m.kept::<Finish>().events.iter();
+    assert_eq!(noted.filter(|e| e.glyph == "✗").count(), 4);
+}
+
+/// Different problems each get their own, and an agent's own error is
+/// said at once under its name.
+#[test]
+fn different_problems_are_said_apart() {
+    let mut m = at_work(&["a", "b", "c", "d"]);
+    change(
+        &mut m,
+        &[
+            stopped("a", REFUSED.0, REFUSED.1),
+            stopped("b", "billing_error", "Your credit ran out"),
+            stopped("c", "model_not_found", "No such model"),
+            stopped("d", "model_not_found", "No such model"),
+        ],
+    );
+    assert_eq!(
+        told(&mut m),
+        [
+            said("c stopped", "No such model"),
+            said("d stopped", "No such model")
+        ]
+    );
+    later(&mut m, 45);
+    let mut two = told(&mut m);
+    two.sort();
+    assert_eq!(
+        two,
+        [
+            said("a stopped", REFUSED.1),
+            said("b stopped", "Your credit ran out")
+        ]
+    );
+}
+
+/// One going again before it's said isn't counted, and a problem that
+/// comes back after its account worked again is news.
+#[test]
+fn a_problem_over_is_forgotten() {
+    let mut m = at_work(&["a", "b"]);
+    let going = m.agents.clone();
+    let stop = |n| stopped(n, REFUSED.0, REFUSED.1);
+    change(&mut m, &[stop("a"), stop("b")]);
+    change(&mut m, &going[..1]);
+    later(&mut m, 45);
+    assert_eq!(told(&mut m), [said("b stopped", REFUSED.1)]);
+    change(&mut m, &going);
+    let mut done = going[1].clone();
+    done.job.state = State::Done;
+    change(&mut m, &[done]);
+    change(&mut m, &[stop("a")]);
+    later(&mut m, 45);
+    assert_eq!(told(&mut m), [said("a stopped", REFUSED.1)]);
+}

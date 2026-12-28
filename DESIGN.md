@@ -4453,6 +4453,14 @@ is made. Everything below is in `rush_ui::frame`.
   lookups on, and drawn again once it lands (`linkinfo::landed`); the
   session being drawn holds it in scope (`Scope`, in `Renderer::render`
   and `window`).
+- **An account problem is one notification** (finish.rs `say_stops`).
+  Agents halted on `rate_limit`, `authentication_failed`,
+  `billing_error` or `oauth_org_not_allowed` with the same agent kind,
+  account and words are gathered for 45 s from the first, then said once,
+  counting only those still halted. The same problem is then quiet for
+  30 min, or until an agent it stopped finishes a turn. A chore every
+  5 s, wanted only while one waits, says it, as an idle list sends no
+  readings. Any other error is said at once, by agent.
 - **The list and the Session side by side.** `list.rs` groups each
   section by project (Settings' split by project) and draws the rail look
   or the classic; `list_extras/split.rs` decides the layout as Go's

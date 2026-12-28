@@ -193,6 +193,14 @@ pub fn register(x: &mut Ext) {
     moveto::register(x);
     x.on_fleet.push(turnwants::on_fleet);
     x.on_fleet.push(finish::on_fleet);
+    // The list may not change again once they've all stopped.
+    x.chores.push(rush_ui_base::chores::Chore {
+        at: 5,
+        every: 5,
+        lead_only: false,
+        when: finish::stops_wait,
+        run: finish::say_stops,
+    });
     // The agent you were in when rush last closed, opened again.
     reopen::register(x);
     // What sessions out of sight for a while hold of their runs, let go.

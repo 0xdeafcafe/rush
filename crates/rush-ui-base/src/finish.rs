@@ -19,6 +19,17 @@ use crate::style::one_line;
 /// The feed keeps this many lines.
 const KEPT: usize = 30;
 
+/// An account problem and the agents it stopped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stopped {
+    /// When it stopped the first of them.
+    pub since: Ms,
+    /// When it was said; 0 while others it stops are waited for.
+    pub told: Ms,
+    /// The keys of the agents it stopped, first to last.
+    pub keys: Vec<String>,
+}
+
 /// What the last reading said of each agent.
 #[derive(Default)]
 pub struct Finish {
@@ -34,6 +45,9 @@ pub struct Finish {
     /// The decisions each agent was last notified of, by key: the same
     /// asked again isn't said again (toldCard).
     pub told_card: HashMap<String, String>,
+    /// The account problems that stopped agents of late, by problem: what
+    /// several stop on is said once.
+    pub stops: HashMap<String, Stopped>,
     /// The notifications posted, as (title, body), in a test's sandbox,
     /// where none is really sent.
     pub told: Vec<(String, String)>,
