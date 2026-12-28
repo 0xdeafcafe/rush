@@ -108,7 +108,7 @@ fn read(dir: &std::path::Path, entries: &[String], current: &str) -> Vec<LoginVi
 }
 
 /// The user's three readings: second with no 5-hour window at all,
-/// rogerio's sent with no reset time, alex's a real one.
+/// another's sent with no reset time, alex's a real one.
 fn three(dir: &std::path::Path, current: &str) -> Vec<LoginView> {
     read(
         dir,
@@ -149,7 +149,7 @@ fn readings_have_no_five_hour_window_where_there_is_no_limit() {
     }
     assert!(q(&ls, "alex").window("five_hour").is_some());
     assert!(!q(&ls, "alex").no_five_hour());
-    // rogerio's weekly is full, and that alone makes it out; never 0%.
+    // another's weekly is full, and that alone makes it out; never 0%.
     assert_eq!(q(&ls, "another").used(""), 100.0);
     assert_eq!(q(&ls, "second").used(""), 66.0);
 }
@@ -253,7 +253,7 @@ fn header_draws_no_five_hour_meter() {
     };
     let l = queue_line(&qu, NOW, 200).plain();
     assert!(l.starts_with("✻ ▸ second ▰▰▰▰▱▱"), "{l:?}");
-    // rogerio is out for its week, not for five hours: back when its week
+    // another is out for its week, not for five hours: back when its week
     // resets.
     assert!(l.contains("another") && l.contains("out ↻17h"), "{l:?}");
     let mut low = q(&ls, "second").clone();
@@ -350,7 +350,7 @@ fn auto_switch_with_mixed_accounts() {
         &[
             entry("second", None, 99.0, 100 * HOUR),
             entry("alex", Some((true, 10.0, 2 * HOUR)), 40.0, 100 * HOUR),
-            // rogerio: no 5-hour limit, its week full: never picked.
+            // another: no 5-hour limit, its week full: never picked.
             entry("another", Some((true, 0.0, 0)), 100.0, 17 * HOUR),
         ],
         "second",

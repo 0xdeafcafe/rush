@@ -6,7 +6,7 @@ Status: proposed implementation plan, revised after detailed self-review, 2026-1
 
 Run agents on a server and control them from a local Rush terminal. Also open one web app on a phone or laptop to see and control Rush-managed agents across several machines. Agents continue when a client disconnects. Each machine remains responsible for its own execution and files.
 
-The user's concrete deployment is a private app at `https://rush.home.example.com`, reached over Tailscale, combining agents from laptops and servers. The product must also support Cloudflare Tunnel as an alternative browser access path. Both integrations are **bundled plugins, opt-in and disabled by default**. They may coexist. Ordinary local Rush remains useful with neither enabled.
+One deployment this is planned for is a private app at `https://rush.home.example.com`, reached over Tailscale, combining agents from laptops and servers. The product must also support Cloudflare Tunnel as an alternative browser access path. Both integrations are **bundled plugins, opt-in and disabled by default**. They may coexist. Ordinary local Rush remains useful with neither enabled.
 
 Agreed requirements:
 
@@ -243,7 +243,7 @@ Two modes:
 | Tailnet hostname | Configure an owned Serve endpoint to the loopback hub; display the resulting `.ts.net` HTTPS URL | Tailscale Serve |
 | Existing custom-domain proxy | Check tailnet reachability and configured origin; no Serve mutation needed | Operator's proxy and DNS |
 
-For the user's private custom domain, recommend the second mode. The plugin can validate the expected host, certificate, and hub identity from a connected client, and generate a precise setup checklist. It cannot issue a `forbes.red` certificate through Tailscale's `.ts.net` certificate facility.
+For the user's private custom domain, recommend the second mode. The plugin can validate the expected host, certificate, and hub identity from a connected client, and generate a precise setup checklist. It cannot issue a `example.com` certificate through Tailscale's `.ts.net` certificate facility.
 
 Serve setup must inspect existing configuration first. Allocate an unused endpoint or report a conflict, record only the mapping Rush owns, and remove only that mapping when disabled. Prefer a supervised foreground Serve lifecycle if it demonstrably cleans up the owned mapping; otherwise use explicit persisted ownership/reconciliation. Validate behavior against the supported CLI version before committing to exact flags. A failed cleanup must remain visible and be retryable without a blanket `serve reset`. Do not change Funnel, advertised routes, exit-node selection, tailnet membership, or unrelated services. [Serve command](https://tailscale.com/docs/reference/tailscale-cli/serve).
 
@@ -279,13 +279,13 @@ For the private custom-domain deployment:
 2. Run Tailscale on that server and the clients/nodes that need it.
 3. Point the custom hostname at the hub's Tailscale address using DNS-only public DNS, or a private resolver configured with Tailscale split DNS. Reuse the user's existing DNS approach where possible.
 4. Terminate HTTPS at the existing reverse proxy on the tailnet interface; forward to a loopback Rush ingress. If the proxy runs on a different host, secure and authenticate that hop rather than exposing unauthenticated HTTP on the LAN.
-5. Use a certificate for the exact name or `*.home.example.com`. A certificate for only `home.example.com` or `*.forbes.red` is insufficient.
+5. Use a certificate for the exact name or `*.home.example.com`. A certificate for only `home.example.com` or `*.example.com` is insufficient.
 6. If no matching certificate exists, automate ACME DNS-01 with a narrowly scoped DNS provider credential; public DNS validation can work while the application stays private. Private split DNS still needs publicly verifiable ACME challenge records or delegation.
 7. Validate from a real phone over cellular with Tailscale, not just from the server itself. Verify DNS, certificate chain/name, allowed origin, login, streaming, sleep/resume, and deep links.
 
 MagicDNS cannot store arbitrary custom records; Tailscale's DNS settings can direct selected domains to another resolver. [DNS in Tailscale](https://tailscale.com/docs/reference/dns-in-tailscale). Its automatic certificates are for the tailnet namespace. [Tailscale HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates). DNS-01 and proxy-specific provider modules must be configured, not assumed. [Let's Encrypt challenges](https://letsencrypt.org/docs/challenge-types/), [Caddy HTTPS](https://caddyserver.com/docs/automatic-https).
 
-Cloudflare alternative: the public hostname resolves through Cloudflare to the named tunnel and its edge certificate. Verify coverage for the exact name. For a full Cloudflare zone at `forbes.red`, default Universal SSL generally covers the apex and first-level subdomains, not `rush.home.example.com`; advanced/Total TLS or a different supported zone/certificate setup may be required. The actual zone configuration is unknown. Do not promise this nested hostname is covered free by default. [Universal SSL limitations](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/).
+Cloudflare alternative: the public hostname resolves through Cloudflare to the named tunnel and its edge certificate. Verify coverage for the exact name. For a full Cloudflare zone at `example.com`, default Universal SSL generally covers the apex and first-level subdomains, not `rush.home.example.com`; advanced/Total TLS or a different supported zone/certificate setup may be required. The actual zone configuration is unknown. Do not promise this nested hostname is covered free by default. [Universal SSL limitations](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/).
 
 OS service installation is explicit. Plan systemd user/service units on Linux and launchd on macOS, including working directory, restricted state permissions, logs, and restart backoff. Do not assume a macOS login keychain is available before user login. Hub-only operation should not depend on provider logins. Agents executing after reboot must meet provider credential availability and explicit resume policy. Containers are an optional hub deployment, not a prerequisite; mounting host Docker sockets is unnecessary.
 
@@ -516,7 +516,7 @@ Validation layers: unit/property-style tests for reducers/policy/idempotency; Un
 | Which always-on machine hosts the hub? | Reuse home server/VPS, no provider credentials needed for hub-only role | User/operator before deployment; does not block core contracts |
 | Who serves DNS and HTTPS for `home.example.com` today? | Reuse current proxy/certificate if exact coverage exists | User/operator before custom-domain setup |
 | iPhone, Android, or both for first release? | Design both; test both before claiming both | User preference can prioritize; actual device access gates validation |
-| Is the Cloudflare zone `forbes.red` or delegated/partial differently? | Validate exact certificate and Access setup | Operator before P8 deployment |
+| Is the Cloudflare zone `example.com` or delegated/partial differently? | Validate exact certificate and Access setup | Operator before P8 deployment |
 | Store/WS/frontend dependencies and cost | Pure-Go embedded store, maintained WS library, small static SPA | P0 measurement; pin before implementation depends on them |
 | Supported provider/version matrix | Start with real Claude/Codex managed sessions, capability-based others | Maintainer executes real-provider gates; no inferred parity |
 | Serve ownership and shutdown on supported OS/CLI versions | Supervised owned endpoint, conflict detection, bounded cleanup | P0/P5 probe; no destructive fallback |

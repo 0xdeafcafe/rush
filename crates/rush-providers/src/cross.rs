@@ -924,14 +924,11 @@ mod tests {
             name: "GLM in Claude Code".into(),
             dir: home.path().to_string_lossy().into_owned(),
         };
-        let (cwd, sid) = (
-            "/Users/me/Source/github.com/0xdeafcafe/rush",
-            "d2eea96b-f6e0-4faa-914a-50f811af25d8",
-        );
+        let (cwd, sid) = ("/Users/me/src/rush", "d2eea96b-f6e0-4faa-914a-50f811af25d8");
         // Located: the pair's folder, in Claude Code's own layout.
         let want = home
             .path()
-            .join("projects/-Users-me-Source-github-com-0xdeafcafe-rush")
+            .join("projects/-Users-me-src-rush")
             .join(format!("{sid}.jsonl"))
             .to_string_lossy()
             .into_owned();

@@ -469,14 +469,14 @@ server in front of those hosts. This is the simpler plan that replaced
   app and `rush session --on … list --others`. A resume uses the agent's
   default account there, not necessarily the one the session was found under.
 
-## Custom domain (e.g. `rush.home.example.com` over Tailscale)
+## Custom domain (e.g. `rush.example.com` over Tailscale)
 
 A Tailscale certificate only covers `*.ts.net`. Either use the `.ts.net` name
 that serve prints when reached over Tailscale, or put your own reverse proxy (Caddy and
 similar) on the hub's tailnet address. Give that proxy a certificate for the
-exact name, or for `*.home.example.com`, issued with ACME DNS-01. Point DNS
+exact name, or for `*.example.com`, issued with ACME DNS-01. Point DNS
 for the name at the hub's tailnet IP, either DNS-only public records or split
-DNS, and proxy to `127.0.0.1:7878`. Set `"origin": "https://rush.home.example.com"`
+DNS, and proxy to `127.0.0.1:7878`. Set `"origin": "https://rush.example.com"`
 in `remote.json` so push subscriptions use that one origin. A pairing link
 still gives the `.ts.net` address while serve is reached over Tailscale: the
 iPhone app and rush sign in to serve itself, which a proxy with a sign-in of
