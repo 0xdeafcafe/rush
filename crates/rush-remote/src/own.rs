@@ -4,7 +4,9 @@
 //! serve, started at login, and to nothing in an SSH session: rush there
 //! couldn't pair a device. Being able to open the socket is what the
 //! token's file was before the keychain (0600), with no secret written
-//! down. It answers only what [`Server::own`] lists. Rust-only.
+//! down. It answers only what [`Server::own`] lists. The sign-in of a
+//! machine connected over SSH goes to the keychain the same way: serve
+//! puts it there, and never says one. Rust-only.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -17,7 +19,8 @@ use crate::ctx::Ctx;
 use crate::http::Response;
 use crate::server::Server;
 
-/// The most a question may be: a method and a path with a device's id.
+/// The most a question may be: a method and a path, with a device's id or
+/// a machine's sign-in.
 const ASK_MOST: u64 = 1024;
 /// How long one that connects has to ask.
 const ASK_WITHIN: Duration = Duration::from_secs(5);
@@ -102,4 +105,14 @@ pub(crate) fn ask(p: &Path, method: &str, path: &str) -> Option<(u16, Vec<u8>)> 
     let mut body = Vec::new();
     r.read_to_end(&mut body).ok()?;
     Some((status.trim().parse().ok()?, body))
+}
+
+/// Has this machine's serve put a machine's sign-in in the keychain as
+/// key; whether it did.
+pub(crate) fn keep(key: &str, token: &str) -> bool {
+    // One word of a path: a sign-in that isn't is no serve's of ours.
+    let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    !token.is_empty()
+        && token.bytes().all(word)
+        && ask(&path(), "POST", &format!("/api/keep/{key}/{token}")).is_some_and(|(s, _)| s == 200)
 }

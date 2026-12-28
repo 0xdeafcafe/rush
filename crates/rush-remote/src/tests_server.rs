@@ -1362,6 +1362,57 @@ fn rush_here_pairs_a_device_while_the_keychain_is_shut() {
     assert!(e.contains("isn't answering"), "{e}");
 }
 
+/// Connecting another machine over SSH, where the keychain is shut: serve,
+/// which it opens to, puts the sign-in there. With no serve to ask, it's
+/// signed out again and nothing is written down. Serve puts nothing else
+/// there, and nothing over what's there.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_machine_connects_while_the_keychain_is_shut() {
+    use rush_state::vault::keychain::{Pretend, set_pretend};
+    let _h = home();
+    let there = Arc::new(server(vec![]));
+    let (url, stop) = on_loopback(there.clone().handler());
+    set_pretend(Some(Pretend::Refuses));
+
+    let (code, _) = there.pairs.issue();
+    let e = crate::connect::connect(&url, &code).unwrap_err();
+    assert!(e.contains("keychain"), "{e}");
+    assert!(crate::config::load_raw().unwrap().peers.is_empty());
+    assert!(there.devs.all().is_empty(), "signed out there again");
+
+    let (here, ctx, at) = (server(Vec::new()), Ctx::new(), crate::own::path());
+    crate::own::listen(here, &ctx, &at).unwrap();
+    // Both ends are this folder's here, so it's kept as connect keeps it.
+    let mut p = Peer {
+        token: "s-ecret_1".into(),
+        paired: true,
+        ..Peer::default()
+    };
+    p.keep().unwrap();
+    assert_eq!(p.token, "", "remote.json says no secret");
+    assert_eq!(p.secret().unwrap(), "s-ecret_1", "it's used here at once");
+
+    set_pretend(None); // as serve has it
+    let v = rush_state::vault();
+    let kept = v.get(&p.key).unwrap();
+    assert_eq!(kept, b"s-ecret_1");
+    for key in [
+        p.key.as_str(),
+        "remote-token",
+        "machine-1",
+        "machine-../../etc/x",
+    ] {
+        let r = crate::own::ask(&at, "POST", &format!("/api/keep/{key}/abc")).unwrap();
+        assert_ne!(r.0, 200, "{key}");
+    }
+    assert_eq!(v.get(&p.key).unwrap(), kept);
+    assert!(!crate::own::keep("machine-0123456789abcdef", "a/b"));
+    ctx.cancel();
+    until("the socket goes with serve", || !at.exists());
+    stop.cancel();
+}
+
 /// Waits for ok, at most 15s: what it waits on is a thread of its own.
 fn until(what: &str, ok: impl Fn() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(15);

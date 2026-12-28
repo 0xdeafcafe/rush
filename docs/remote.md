@@ -128,7 +128,9 @@ server in front of those hosts. This is the simpler plan that replaced
   Machines reach each other over Tailscale, with no enrolment or node channel.
 - **Rush on the machine itself** asks serve for a pairing code, the paired
   devices and to unpair one over `serve.sock` in rush's folder, which only
-  you can open: over SSH macOS won't give it the token.
+  you can open: over SSH macOS won't give it the token. A machine connected
+  over SSH has its sign-in put in the keychain by serve the same way; the
+  socket never says one.
 - **Auth.** Each serve has one random token in the keychain, or `remote-token` (0600) where there's none. Native
   clients (rush on another machine, a hub) send it as `Authorization: Bearer`.
   A device signs in once, with the token or a pairing code, at `/api/login`,
