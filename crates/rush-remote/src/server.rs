@@ -351,7 +351,7 @@ impl Server {
             // Only this machine makes codes: a device that could would let
             // itself back in once it's unpaired (Rust-only).
             ["api", "pair"] if cookie.is_some() => fail(403, "pair a device on the machine itself"),
-            ["api", "pair"] => allow(m == "POST", "POST").unwrap_or_else(|| self.pair(r)),
+            ["api", "pair"] => allow(m == "POST", "POST").unwrap_or_else(|| self.pair()),
             ["api", "devices"] => allow(get, "GET, HEAD").unwrap_or_else(|| self.list_devices()),
             ["api", "devices", id, "revoke"] if !id.is_empty() => {
                 allow(m == "POST", "POST").unwrap_or_else(|| self.revoke_device(id, cookie))
@@ -882,10 +882,25 @@ impl Server {
         out
     }
 
+    /// What rush on this machine may ask over the socket only you can open
+    /// (own.rs), needing no token: a pairing code, the devices, and to
+    /// unpair one.
+    pub(crate) fn own(&self, method: &str, path: &str) -> Response {
+        let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        match (method, segs.as_slice()) {
+            ("POST", ["api", "pair"]) => self.pair(),
+            ("GET", ["api", "devices"]) => self.list_devices(),
+            ("POST", ["api", "devices", id, "revoke"]) if !id.is_empty() => {
+                self.revoke_device(id, None)
+            }
+            _ => fail(404, "that isn't answered here"),
+        }
+    }
+
     /// A code that pairs a device, and where it opens it.
-    fn pair(&self, _r: &Request) -> Response {
+    fn pair(&self) -> Response {
         let (code, until) = self.pairs.issue();
-        let base = self.reached_at();
+        let base = crate::expose::pairs_at(&self.config);
         let mut out = Pairing {
             code: code.clone(),
             base: base.clone(),
@@ -909,12 +924,6 @@ impl Server {
             out.host_key = crate::sshkey::fingerprint();
         }
         write_json(&out)
-    }
-
-    /// The address phones reach this serve at: remote.json's origin, else
-    /// the tailnet's name for it while it's reached over Tailscale.
-    fn reached_at(&self) -> String {
-        crate::expose::reached_at(&self.config)
     }
 
     fn list_devices(&self) -> Response {
@@ -1773,6 +1782,12 @@ impl Server {
                 .name("serve-attach".into())
                 .spawn(move || crate::attach::attach_peers(&c, &l))
                 .map_err(|e| e.to_string())?;
+        }
+        // Only the serve rush here would ask: not one tried beside it.
+        if crate::load_config().is_ok_and(|c| c.listen == self.config.listen)
+            && let Err(e) = crate::own::listen(self.clone(), &ctx, &crate::own::path())
+        {
+            say(&log, &format!("rush serve: no socket for rush here: {e}\n"));
         }
         let exposed = expose(&ctx, self.config.clone(), addr.port(), log.clone(), sshd);
         let s = self.clone();

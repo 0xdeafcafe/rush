@@ -195,9 +195,30 @@ pub fn update_kept() -> Result<bool, String> {
 
 const NOT_ANSWERING: &str = "rush serve isn't answering: turn Remote mode on";
 
-/// One request to this machine's serve, with its token.
+/// One request to this machine's serve: over the socket only you can open
+/// (own.rs), else, to one from before that, with its token.
 fn local_call<T: DeserializeOwned>(post: bool, path: &str) -> Result<T, String> {
+    let method = if post { "POST" } else { "GET" };
+    let (status, b) = match crate::own::ask(&crate::own::path(), method, path) {
+        Some(r) => r,
+        None => with_token(post, path)?,
+    };
+    if status != 200 {
+        let e: crate::server::ErrorBody = serde_json::from_slice(&b).unwrap_or_default();
+        return Err(if e.error.is_empty() {
+            crate::client::status_line(status)
+        } else {
+            e.error
+        });
+    }
+    serde_json::from_slice(&b).map_err(|e| e.to_string())
+}
+
+fn with_token(post: bool, path: &str) -> Result<(u16, Vec<u8>), String> {
     let cfg = load_config()?;
+    if !up() {
+        return Err(NOT_ANSWERING.into()); // whatever the keychain says
+    }
     let tok = token()?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
@@ -220,22 +241,14 @@ fn local_call<T: DeserializeOwned>(post: bool, path: &str) -> Result<T, String> 
             .call()
     };
     let mut res = res.map_err(|_| NOT_ANSWERING.to_string())?;
-    let status = res.status();
+    let status = res.status().as_u16();
     let b = res
         .body_mut()
         .with_config()
         .limit(4 << 20)
         .read_to_vec()
         .map_err(|e| e.to_string())?;
-    if status != 200 {
-        let e: crate::server::ErrorBody = serde_json::from_slice(&b).unwrap_or_default();
-        return Err(if e.error.is_empty() {
-            crate::client::status_line(status.as_u16())
-        } else {
-            e.error
-        });
-    }
-    serde_json::from_slice(&b).map_err(|e| e.to_string())
+    Ok((status, b))
 }
 
 /// The devices paired with this machine, through its serve.

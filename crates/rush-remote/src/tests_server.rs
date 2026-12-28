@@ -1316,6 +1316,52 @@ fn this_machines_token_is_kept_in_the_keychain() {
     assert_eq!(crate::config::token().unwrap(), new);
 }
 
+/// Over SSH the keychain gives rush nothing, this machine's token neither:
+/// it still gets a pairing code from its own serve, and the devices, over
+/// the socket only you can open, which answers nothing else.
+#[test]
+fn rush_here_pairs_a_device_while_the_keychain_is_shut() {
+    use rush_state::vault::keychain::{Pretend, set_pretend};
+    use std::os::unix::fs::PermissionsExt;
+    let _h = home();
+    // One no serve is at: not the default, where yours is.
+    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+    update_config(|c| c.listen = free.unwrap().to_string()).unwrap();
+    set_pretend(Some(Pretend::Opens));
+    crate::config::renew_token().unwrap();
+    set_pretend(Some(Pretend::Refuses));
+    assert!(crate::config::token().is_err(), "the keychain is shut");
+
+    let (s, ctx, at) = (server(Vec::new()), Ctx::new(), crate::own::path());
+    std::fs::write(&at, "left behind").unwrap();
+    crate::own::listen(s.clone(), &ctx, &at).unwrap();
+    let mode = std::fs::metadata(&at).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let code = crate::service::local_pairing().unwrap().code;
+    let login = format!(r#"{{"code":"{code}","device":"phone"}}"#);
+    let json = ("Content-Type", "application/json");
+    assert_eq!(call(&s, "POST", "/api/login", &login, &[json]).status, 200);
+    let devs = crate::service::local_devices().unwrap();
+    assert_eq!(devs.len(), 1, "{devs:?}");
+    for (method, path) in [
+        ("GET", "/api/sessions"),
+        ("POST", "/api/sessions"),
+        ("GET", "/api/pair"),
+        ("POST", "/m/box/api/pair"),
+        ("POST", "/api/devices//revoke"),
+    ] {
+        let r = crate::own::ask(&at, method, path).unwrap();
+        assert_eq!(r.0, 404, "{method} {path}");
+    }
+    set_pretend(None);
+
+    ctx.cancel();
+    until("the socket goes with serve", || !at.exists());
+    let e = crate::service::local_pairing().unwrap_err();
+    assert!(e.contains("isn't answering"), "{e}");
+}
+
 /// Waits for ok, at most 15s: what it waits on is a thread of its own.
 fn until(what: &str, ok: impl Fn() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(15);

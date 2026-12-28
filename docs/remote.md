@@ -126,6 +126,9 @@ server in front of those hosts. This is the simpler plan that replaced
   machines (`name`, `url`, `token`). The hub proxies `/m/<name>/api/…` to them
   with their token. Peers come from local config only, never from requests.
   Machines reach each other over Tailscale, with no enrolment or node channel.
+- **Rush on the machine itself** asks serve for a pairing code, the paired
+  devices and to unpair one over `serve.sock` in rush's folder, which only
+  you can open: over SSH macOS won't give it the token.
 - **Auth.** Each serve has one random token in the keychain, or `remote-token` (0600) where there's none. Native
   clients (rush on another machine, a hub) send it as `Authorization: Bearer`.
   A device signs in once, with the token or a pairing code, at `/api/login`,
@@ -474,7 +477,11 @@ similar) on the hub's tailnet address. Give that proxy a certificate for the
 exact name, or for `*.home.example.com`, issued with ACME DNS-01. Point DNS
 for the name at the hub's tailnet IP, either DNS-only public records or split
 DNS, and proxy to `127.0.0.1:7878`. Set `"origin": "https://rush.home.example.com"`
-in `remote.json` so links and push subscriptions use that one origin. Web Push
+in `remote.json` so push subscriptions use that one origin. A pairing link
+still gives the `.ts.net` address while serve is reached over Tailscale: the
+iPhone app and rush sign in to serve itself, which a proxy with a sign-in of
+its own doesn't let them. Your tailnet's access rules have to let your devices
+reach that port (8443 unless `remote.json` says another). Web Push
 on an iPhone works only after the app is added to the Home Screen, and the
 phone needs the tailnet to open the app.
 

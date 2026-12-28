@@ -25,6 +25,7 @@ pub mod git;
 pub mod http;
 pub mod oidc;
 pub mod others;
+mod own;
 pub mod pair;
 pub mod plugins;
 pub mod push;

@@ -233,6 +233,21 @@ pub fn reached_at(cfg: &Config) -> String {
     tailnet_url(cfg)
 }
 
+/// The address a pairing link gives: the tailnet's own while serve is
+/// reached over Tailscale, else as [`reached_at`] has it. What pairs is
+/// the iPhone app and rush, which sign in to serve itself; an origin is
+/// the address browsers use, and may have a proxy with a sign-in of its
+/// own in front. Rust-only.
+pub fn pairs_at(cfg: &Config) -> String {
+    let over = crate::config::current().reach == crate::config::REACH_TAILSCALE;
+    pick(over, || tailnet_url(cfg), || reached_at(cfg))
+}
+
+fn pick(over: bool, tail: impl Fn() -> String, or: impl Fn() -> String) -> String {
+    let at = if over { tail() } else { String::new() };
+    if at.is_empty() { or() } else { at }
+}
+
 /// The tailnet's https address for this serve, as `tailscale status
 /// --json` names this machine; "" when it can't say (pair.go reachedAt).
 pub fn tailnet_url(cfg: &Config) -> String {
@@ -640,6 +655,15 @@ esac
                     tailscale_up(c, &bin, 8443, &format!("http://127.0.0.1:{serve}"), &l)
                 })),
             )
+        }
+    }
+
+    #[test]
+    fn a_pairing_link_gives_the_tailnets_address_before_the_browsers() {
+        let (tail, web) = ("https://box.ts.net:8443", "https://rush.example.com");
+        for (over, t, want) in [(true, tail, tail), (true, "", web), (false, tail, web)] {
+            let got = pick(over, || t.into(), || web.into());
+            assert_eq!(got, want, "over Tailscale: {over}, its name: {t:?}");
         }
     }
 
