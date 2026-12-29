@@ -4537,6 +4537,12 @@ fn err_advice(err: &str) -> (&'static str, &'static str) {
             "it said no more than that; after a login switch it's often the conversation not where it looked · send a message to try again",
         );
     }
+    if t.contains("failed to resume session") || t.contains("no conversation found") {
+        return (
+            "Claude Code wouldn't open this conversation",
+            "it's kept as it was, and your message wasn't read; fix what it names, then send a message to try again",
+        );
+    }
     if t.contains("exited mid-turn") {
         return (
             "The agent stopped mid-turn",

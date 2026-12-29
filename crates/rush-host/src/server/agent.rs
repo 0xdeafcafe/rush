@@ -804,7 +804,7 @@ impl Host {
         if u.again
             || conn.hearer().is_none()
             || e.turns != 0
-            || !e.err.is_empty()
+            || (!e.err.is_empty() && e.reason != "during_execution")
             || !e.text.trim().is_empty()
         {
             return;

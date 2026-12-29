@@ -1021,6 +1021,26 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_that_never_began_says_why() {
+        let end = |turns: i64| {
+            let line = format!(
+                r#"{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":{turns},"errors":["Failed to resume session: not here"]}}"#
+            );
+            let Event::TurnEnd(e) = n(&mut Neutral::new(), &line).remove(0) else {
+                panic!()
+            };
+            (e.reason, e.err)
+        };
+        let reason = String::from("during_execution");
+        assert_eq!(
+            end(0),
+            (reason.clone(), "Failed to resume session: not here".into())
+        );
+        // One that ran: what's in errors is its log, not why it ended.
+        assert_eq!(end(3), (reason, String::new()));
+    }
+
+    #[test]
     fn turn_reasons() {
         for (sub, want) in [
             ("success", "done"),

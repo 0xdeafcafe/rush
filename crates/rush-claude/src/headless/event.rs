@@ -459,6 +459,8 @@ fn decode_line(line: &str) -> Result<Event, DecodeError> {
                 usage: RawUsage,
                 #[serde(deserialize_with = "nd")]
                 origin: Origin,
+                #[serde(deserialize_with = "nd")]
+                errors: Vec<String>,
             }
             #[derive(Deserialize, Default)]
             #[serde(default)]
@@ -466,7 +468,12 @@ fn decode_line(line: &str) -> Result<Event, DecodeError> {
                 #[serde(deserialize_with = "nd")]
                 kind: String,
             }
-            let r: R = serde_json::from_str(line)?;
+            let mut r: R = serde_json::from_str(line)?;
+            // A turn that never began (a conversation it won't resume) says
+            // why only here. After one that ran, these are its log.
+            if r.is_error && r.num_turns == 0 && r.result.trim().is_empty() {
+                r.result = r.errors.join("\n");
+            }
             Ok(Event::Result(TurnResult {
                 subtype: r.subtype,
                 is_error: r.is_error,
