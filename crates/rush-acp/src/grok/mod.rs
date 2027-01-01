@@ -75,8 +75,8 @@ impl Grok {
         Grok {
             agent: Agent {
                 id: Kind::from(KIND),
-                title: "Grok CLI".into(),
-                company: "xAI (Grok)".into(),
+                title: "Grok".into(),
+                company: "xAI".into(),
                 command: "grok".into(),
                 args: vec!["agent".into(), "stdio".into()],
                 home: ".grok".into(),
@@ -168,6 +168,7 @@ impl Adapter for Grok {
             (Feature::Pricing, y("xAI's list prices")),
             (Feature::Compact, y("its own /compact")),
             (Feature::Plan, y("its plan mode, approved in rush")),
+            (Feature::Effort, y("low to extra high")),
             (Feature::Subagents, y("their steps shown under the call")),
             (
                 Feature::Background,

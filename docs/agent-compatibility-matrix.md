@@ -22,7 +22,7 @@ Levels are the repository’s own labels: full / tested / preview. They describe
 | glm | GLM | ZCode | preview | Current |
 | glm-claude | GLM | Claude Code | preview | Current |
 | glm-pi | GLM | Pi | preview | Current |
-| grok | xAI (Grok) | Grok CLI | tested | Current |
+| grok | xAI | Grok | tested | Current |
 | kimi | Moonshot | Kimi CLI | tested | Current |
 | ollama | Ollama | Claude Code | tested | Current |
 | ollama-codex | Ollama | Codex | tested | Current |
