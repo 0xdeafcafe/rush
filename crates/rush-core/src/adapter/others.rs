@@ -69,7 +69,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    /// Where Settings › Config can put a model, in the order it goes round.
+    /// Where Models › Config can put a model, in the order it goes round.
     pub const PLACES: [Tier; 4] = [Tier::Top, Tier::Workhorse, Tier::Quick, Tier::ByName];
 
     pub const ALL: [Tier; 3] = [Tier::Top, Tier::Workhorse, Tier::Quick];

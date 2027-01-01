@@ -482,7 +482,10 @@ impl Adopter for Claude {
             live: Mutex::new(crate::usage::Usage::default()),
             stale: AtomicBool::new(false),
             ended: AtomicBool::new(false),
-            neutral: Mutex::new(Neutral { calls: p.calls }),
+            neutral: Mutex::new(Neutral {
+                calls: p.calls,
+                ..Neutral::default()
+            }),
             serving: AtomicUsize::new(0),
             served: AtomicUsize::new(0),
         });
