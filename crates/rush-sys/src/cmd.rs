@@ -48,7 +48,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Start(e) => e.fmt(f),
-            Error::Timeout => f.write_str("signal: killed"),
+            Error::Timeout => f.write_str("took too long"),
         }
     }
 }
@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(o.out, b"hi\nerr\n");
         let e = output_within(Command::new("sleep").arg("30"), Duration::from_millis(50));
         assert!(matches!(e, Err(Error::Timeout)));
-        assert_eq!(Error::Timeout.to_string(), "signal: killed");
+        assert_eq!(Error::Timeout.to_string(), "took too long");
         let e = output_within(&mut Command::new("/no/such/program"), five);
         assert!(matches!(e, Err(Error::Start(_))));
     }

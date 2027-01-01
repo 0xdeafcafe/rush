@@ -771,7 +771,7 @@ pub fn refresh(
             } else {
                 q.failures += 1;
             }
-            q.problem = e;
+            q.problem = said(e);
             q.failed_at = time::now();
             let _ = record_failure(path, key, &q, q.failed_at);
             q
@@ -787,6 +787,25 @@ pub fn refresh(
             got
         }
     }
+}
+
+/// What a read that ran into its time limit says, whoever was asked.
+pub const TOO_LONG: &str = "took too long, will try again";
+
+/// Why a read failed, for a person: one that ran out of time says just
+/// that, not which call of which program it was in, or how it was ended.
+fn said(e: String) -> String {
+    const LATE: [&str; 4] = [
+        "took too long",             // a program rush ended (rush_sys::cmd)
+        "no answer in time",         // a program asked over a pipe
+        "context deadline exceeded", // as Go says it
+        "timed out",
+    ];
+    let low = e.to_ascii_lowercase();
+    if LATE.iter().any(|w| low.contains(w)) {
+        return TOO_LONG.into();
+    }
+    e
 }
 
 /// Whether a failed read's why is about the sign-in ("not signed in",
@@ -1419,6 +1438,57 @@ mod tests {
             ("request timed out", false),
         ] {
             assert_eq!(sign_in_problem(e), want, "{e}");
+        }
+    }
+
+    /// A provider's read ended at its time limit says so in plain words,
+    /// beside the older reading; any other failure is said as it came.
+    #[test]
+    fn a_read_out_of_time_says_so() {
+        struct Up;
+        impl Network for Up {
+            fn run(&self, _: &str) -> bool {
+                true
+            }
+            fn done(&self, _: &str, _: Option<&str>) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quotas.json");
+        let hour_ago = time::now() - 3_600_000;
+        for (key, e, want) in [
+            ("grok", "grok usage: took too long", TOO_LONG),
+            ("antigravity", "agy usage: took too long", TOO_LONG),
+            (
+                "codex",
+                "codex: account/rateLimits/read got no answer in time",
+                TOO_LONG,
+            ),
+            ("acp", "context deadline exceeded", TOO_LONG),
+            ("http", "request timed out", TOO_LONG),
+            (
+                "other",
+                "usage request returned 500",
+                "usage request returned 500",
+            ),
+            ("out", "not signed in", "not signed in"),
+        ] {
+            let old = Quota {
+                fetched_at: hour_ago,
+                windows: vec![Window {
+                    percent: 63.0,
+                    ..Window::default()
+                }],
+                ..Quota::default()
+            };
+            record(&path, key, &old).unwrap();
+            let q = refresh(&path, key, false, &Up, || Err(e.into()));
+            assert_eq!(q.problem, want, "{key}");
+            assert_eq!(
+                (q.fetched_at, q.windows[0].percent),
+                (hour_ago, 63.0),
+                "{key}: the older reading stays"
+            );
+            assert_eq!(load(&path)[key].problem, want, "{key}: for every window");
         }
     }
 

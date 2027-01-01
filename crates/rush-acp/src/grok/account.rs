@@ -212,3 +212,17 @@ impl QuotaSource for Grok {
         quota_of(&out, now()).map_err(fail)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A grok ended at its time limit says so in plain words.
+    #[test]
+    fn ended_at_its_limit_it_took_too_long() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let e = says(cmd, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(e, "grok 30: took too long");
+    }
+}
