@@ -181,3 +181,50 @@ fn a_headless_run_is_told_nothing_rush_draws() {
         }
     }
 }
+
+/// The conversation an agent replays as it resumes is recorded once, your
+/// messages as you sent them, a turn each.
+#[test]
+fn a_replayed_conversation_is_recorded_once() {
+    let _home = Home::new();
+    let (_, h) = started("past", "kimi", false);
+    let said = |role: &str, text: &str| {
+        Event::Message(event::Message {
+            role: role.into(),
+            parts: vec![event::Part {
+                text: text.into(),
+                ..event::Part::default()
+            }],
+            ..event::Message::default()
+        })
+    };
+    let past = vec![
+        said(
+            "user",
+            "<system-reminder>\nbe brief\n</system-reminder>\n\nhello",
+        ),
+        said("assistant", "hi"),
+        said("user", "and now?"),
+        said("assistant", "done"),
+    ];
+    let mut st = h.lock();
+    for _ in 0..2 {
+        h.record_past(&mut st, past.clone());
+        let mut dec = crate::Decoder::default();
+        let got: Vec<String> = st
+            .ring
+            .iter()
+            .flat_map(|l| dec.decode(l).unwrap())
+            .filter_map(|l| match l {
+                crate::Line::Sent(s) => Some(format!("you: {}", s.text)),
+                crate::Line::Event(Event::Message(m)) => Some(m.parts[0].text.clone()),
+                crate::Line::Event(Event::TurnEnd(_)) => Some("end".into()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            got,
+            ["you: hello", "hi", "end", "you: and now?", "done", "end"]
+        );
+    }
+}

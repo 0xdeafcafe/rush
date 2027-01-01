@@ -133,6 +133,11 @@ pub trait Conn: Send + Sync {
     fn taps(&self) -> bool {
         false
     }
+    /// The conversation its agent replayed as it resumed, whole messages,
+    /// given once: for an agent whose past nothing else can read. Rust-only.
+    fn past(&self) -> Vec<Event> {
+        Vec::new()
+    }
     /// Ends the background tasks its agent's own records say have ended,
     /// though no word of it came over its connection, and says which (Go's
     /// `interface{ EndTasks() []string }`, which the host asks of a Conn:

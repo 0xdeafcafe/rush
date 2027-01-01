@@ -1298,6 +1298,14 @@ fn ask_text(q: &event::Question) -> String {
     if t.is_empty() { q.title.clone() } else { t }
 }
 
+/// What you wrote of a message whose agent takes no system prompt: rush's
+/// own goes atop the first (State::untold).
+fn without_untold(said: &str) -> &str {
+    said.strip_prefix("<system-reminder>\n")
+        .and_then(|s| s.split_once("\n</system-reminder>\n\n"))
+        .map_or(said, |(_, rest)| rest)
+}
+
 /// input with the line on stale views (viewstale::note) at its end, none
 /// when note is "".
 pub(crate) fn with_views_note(input: String, note: &str) -> String {
@@ -2140,7 +2148,41 @@ impl Host {
         st.info.error.clear();
         let f = json!({"ev": ev, "cause": st.starting, "agent": c.kind, "pid": st.info.claude_pid, "cwd": c.cwd, "home": st.info.home, "login": st.info.login, "profile": c.account.dir});
         self.event(st, "agent-started", f);
+        // What came before this host, when only the agent has it.
+        self.record_past(st, conn.past());
         Ok(())
+    }
+
+    /// Records the conversation an agent replayed: each message of yours
+    /// begins a turn, which ends before the next. One that rested and came
+    /// back says again what the ring holds: nothing is recorded.
+    fn record_past(&self, st: &mut State, past: Vec<Event>) {
+        if past.is_empty() || st.ring.iter().any(|l| is_echo(l) || is_whole_message(l)) {
+            return;
+        }
+        let end = || {
+            Event::TurnEnd(event::TurnEnd {
+                reason: "done".into(),
+                ..event::TurnEnd::default()
+            })
+        };
+        for (i, ev) in past.into_iter().enumerate() {
+            let said = match &ev {
+                Event::Message(m) if m.role == "user" && m.parent.is_empty() && !m.injected => {
+                    m.parts.iter().map(|p| p.text.as_str()).collect()
+                }
+                _ => String::new(),
+            };
+            if said.is_empty() {
+                self.record_event(st, ev);
+                continue;
+            }
+            if i > 0 {
+                self.record_event(st, end());
+            }
+            self.record(st, lines::echo_line(without_untold(&said), &[], None));
+        }
+        self.record_event(st, end());
     }
 
     /// A new start's key, with o's tap and the sink it says what it says
