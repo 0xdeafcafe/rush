@@ -20,7 +20,7 @@ Some of it is already neutral and needs no work: `proc`, `cellw`, `fswait`, most
 
 | Word | Meaning | Examples |
 |---|---|---|
-| **Agent** (kind) | A program that does coding work, and the adapter that drives it. | `claude`, `codex`, `copilot`, `kimi`, `vibe`, `gemini` |
+| **Agent** (kind) | A program that does coding work, and the adapter that drives it. | `claude`, `codex`, `copilot`, `kimi`, `grok`, `vibe`, `gemini` |
 | **Profile** | One config home for one agent: where its settings, transcripts and sessions live. | `~/.claude`, `~/.codex`, `~/.copilot`, `CLAUDE_CONFIG_DIR=…` |
 | **Account** | Who pays, and whose quota is used. A credential with a plan. | A Claude Max sign-in, a ChatGPT Plus sign-in, a GitHub Copilot seat, a Moonshot API key |
 | **Session** | One conversation run by one agent, in one profile, on one account. | A live `claude -p`, a Codex thread, a past transcript |
@@ -180,7 +180,7 @@ Steps 1–3 are mostly mechanical and quick. Steps 5–7 are the real work.
 
 ## Where it stands (2026-09-29)
 
-Codex, Copilot, DeepSeek, Gemini, GLM, Kimi, OpenCode and Vibe run in rush mode alongside Claude Code. An agent shows only once its program is installed (`agent.Installed`, looked for on PATH and where installers put programs, again every few minutes); until then it is registered but absent from every list, picker and meter. Start one with `#with codex` in the Prompt, or `rush session start --agent codex`. Their sessions are listed with their agent's name: rush-hosted ones, past Codex sessions (a message resumes one), and Codex running in a terminal, followed as it goes. Codex has been tried for real, including an approval answered through rush. The ACP agents have only been checked as far as their handshakes, because none was signed in here; DeepSeek and GLM only against recorded fixtures, as neither was installed.
+Codex, Copilot, DeepSeek, Gemini, GLM, Grok, Kimi, OpenCode and Vibe run in rush mode alongside Claude Code. An agent shows only once its program is installed (`agent.Installed`, looked for on PATH and where installers put programs, again every few minutes); until then it is registered but absent from every list, picker and meter. Start one with `#with codex` in the Prompt, or `rush session start --agent codex`. Their sessions are listed with their agent's name: rush-hosted ones, past Codex sessions (a message resumes one), and Codex running in a terminal, followed as it goes. Codex has been tried for real, including an approval answered through rush. The ACP agents have only been checked as far as their handshakes, because none was signed in here; DeepSeek and GLM only against recorded fixtures, as neither was installed.
 
 How it's built, which differs from the plan above in places:
 
@@ -243,7 +243,7 @@ Track A as built:
 
 ### Track B: providers and profiles
 
-- **Provider family always visible.** Every session row, the session header and the top bar show the provider with its own glyph and colour (Claude, Codex, Copilot, DeepSeek, GLM, Kimi, Vibe, Gemini, OpenCode), along with the account and the profile in use.
+- **Provider family always visible.** Every session row, the session header and the top bar show the provider with its own glyph and colour (Claude, Codex, Copilot, DeepSeek, GLM, Grok, Kimi, Vibe, Gemini, OpenCode), along with the account and the profile in use.
 - **Profiles** (`state.Config.Profiles`) are named lists of providers plus a policy:
   - `providers`: ordered provider kinds. Accounts within each provider rotate as they do now.
   - `mix`: `stay` (only the first installed provider; when all its accounts are out, wait) or `mix` (new sessions go to the next provider once every account of the current one is out).

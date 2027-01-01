@@ -22,6 +22,7 @@ Each harness was checked against the version installed on 2026-11-15.
 | Vibe 3.1 | `agents.spawn`, TOML profiles via `VIBE_AGENT_PATHS` | A profile can name a model, but only on an endpoint Vibe talks to directly | — | MCP `spawn_agent` (`OTHERS_NOTE`) |
 | OpenCode 1.17 | `task` tool, agents in `OPENCODE_CONFIG_CONTENT` | An agent is a model on one of OpenCode's providers | — | MCP `spawn_agent` (`OTHERS_NOTE`) |
 | Copilot | Agent files picked up via `--add-dir` | An agent file can only run Copilot's models, so this would be one hop | — | MCP `spawn_agent` (`OTHERS_NOTE`) |
+| Grok CLI 2.0 | `spawn_subagent`, on its own models | No way to add types at launch | — | MCP `spawn_agent` (`OTHERS_NOTE`) |
 | Gemini CLI, dsh, ZCode | Gemini has A2A remote agents; dsh and ZCode have none rush can reach | — | — | MCP `spawn_agent` (`OTHERS_NOTE`) |
 | Pi 1.5 (every provider) | None (an extension could add one) | — | — | Shell stand-ins (`agents_prompt`), as before |
 | Antigravity | None rush can reach | — | — | Shell stand-ins (`agents_prompt`), as before |

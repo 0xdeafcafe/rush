@@ -17,7 +17,7 @@
   <tr>
     <td width="50%" valign="top">
       <b>Every agent at a glance</b><br>
-      What each one is doing, in words, with its cost, tokens, time, CPU and RAM. Claude Code, Codex, Copilot, Gemini, Kimi, OpenCode, Vibe, DeepSeek, GLM and Ollama, in one list.
+      What each one is doing, in words, with its cost, tokens, time, CPU and RAM. Claude Code, Codex, Copilot, Gemini, Grok, Kimi, OpenCode, Vibe, DeepSeek, GLM and Ollama, in one list.
     </td>
     <td width="50%" valign="top">
       <b>Sessions you can read</b><br>
@@ -121,6 +121,7 @@ rush runs any agent it has an adapter for, and shows only the ones you have inst
 | Codex | its own `codex app-server` | tested |
 | Copilot | the Copilot CLI, signed in with `gh`'s token; its coding agent's sessions on GitHub too, with their repo and PR | tested |
 | Kimi | Agent Client Protocol, Kimi Code 2 session history | tested |
+| Grok (xAI) | the Grok CLI over the Agent Client Protocol, on the sign-in it keeps | tested |
 | Gemini, OpenCode, Vibe | over the Agent Client Protocol | preview |
 | DeepSeek | `dsh`, DeepSeek's own agent | preview |
 | GLM | ZCode, Z.ai's own agent, through `zcode-acp-server` | preview |
@@ -346,7 +347,7 @@ rush session list --json [--meta k=v]...
 rush queue send|remove <id> <n> [--was TEXT]
 ```
 
-`start` runs the default provider (or the provider `--profile` names) unless `--agent` names one (`codex`, `copilot`, `kimi`…). It uses the model, effort, permission mode and limit settings from Settings unless a flag gives them (for another agent, its own), and prints the session's info with `"alive"` added. With `--session-id` it is idempotent: a session already running is printed, not started again. A stopped one needs `--resume`, which brings the same conversation back. `--env` values reach the agent on every start of it, restarts and resumes included. `--meta` tags the session; `list --meta` filters on the tags. `send` hands the message to the turn under way without stopping it (the agent reads it at its next step) rather than queueing it; idle, it's sent as usual, and `--now` stops the turn to send it.
+`start` runs the default provider (or the provider `--profile` names) unless `--agent` names one (`codex`, `copilot`, `grok`, `kimi`…). It uses the model, effort, permission mode and limit settings from Settings unless a flag gives them (for another agent, its own), and prints the session's info with `"alive"` added. With `--session-id` it is idempotent: a session already running is printed, not started again. A stopped one needs `--resume`, which brings the same conversation back. `--env` values reach the agent on every start of it, restarts and resumes included. `--meta` tags the session; `list --meta` filters on the tags. `send` hands the message to the turn under way without stopping it (the agent reads it at its next step) rather than queueing it; idle, it's sent as usual, and `--now` stops the turn to send it.
 
 `send` reads the message from stdin. An image the text names as `[Image #N]` (the Nth `--image`) goes right after that marker; the others go with the message as before. If the session is stopped it resumes with the message, as sending from the view does. `info` exits 1 with `{"error":"not found"}` for an id with no session. `answer` settles what the session waits on, as its card in the view does: a question gets the text on stdin as the answer to its first ask, and a tool call it asks permission for is allowed. `--deny` declines either (a refused call gets stdin's text as the reason). `--request` names the request, by its id or its tool call's id, so an answer meant for one that was settled meanwhile is refused rather than landing on the next; `info --json` shows `"state":"blocked"` while it waits, and lists a permission it waits on under `asking`. `rush queue` comes from the `queue` plugin bundled with rush: `send` sends the message queued at place `n` (from 0, as `info` lists the queue) now, and `remove` drops it; `--was` names it by its text, so it's still the one meant if the queue moved. `alive` is whether the session's host is running. A host retained for queued or scheduled work counts as alive even with its runtime stopped; a fully sleeping session reports `sleeping: true` and `alive: false` but keeps its saved conversation.
 
@@ -548,6 +549,14 @@ Shell chain timing also works for other harnesses when Rush can match an observa
 
 Projects › Temporary includes running and older sessions, with each temp-folder path. Sizes appear as each folder finishes measuring, including when Projects is opened from a hosted session. Running sessions must be stopped before their temp files can be deleted. Stopped-session sizes are rechecked periodically so external cleanup does not leave a stale total indefinitely.
 
+
+### Grok
+
+Install the Grok CLI from x.ai and sign in from Models › Providers › xAI (Grok), or with `grok login`. Rush runs `grok agent stdio` on your own `~/.grok`, so the sign-in, the settings and the sessions are the CLI's. The provider's page shows whose account it is, the plan, and how much of its week is used. Sign out is there too, and signs the CLI out everywhere on the machine.
+
+Grok's own models can be picked with their effort (low to extra high). Permissions are the CLI's Agent, Plan and Ask, and rush's own yolo, which answers every ask with yes, once. Plans come as a message you approve or send back; questions, background commands and subagents show as they do for other agents. `XAI_API_KEY` in rush's environment is used when nobody is signed in.
+
+Grok keeps past conversations in databases rush doesn't read: the CLI replays a session started in rush when you write to it after its host stopped, and conversations started elsewhere aren't listed.
 
 ### Antigravity CLI replaces Gemini CLI
 
