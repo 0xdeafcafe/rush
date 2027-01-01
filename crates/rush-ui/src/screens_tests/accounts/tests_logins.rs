@@ -789,6 +789,23 @@ fn a_slow_login_holds_none_of_the_others() {
     run_until(&mut m, &lp, |m| peek(m).acted);
 }
 
+/// A window opening reads the logins and their last limits from disk and
+/// starts nothing else: who each agent is signed in as, which runs their
+/// programs, waits for the page that shows it or the list.
+#[test]
+fn a_window_opening_only_reads_the_disk() {
+    let (mut m, k, _d) = model(Fake::default());
+    cfg_mut(&mut m).logins.push(login("a"));
+    let lp: Loop<Note> = Loop::new();
+    m.tx = Some(lp.sender());
+    super::state::load_now(&mut m);
+    run_until(&mut m, &lp, |m| peek(m).logins.len() == 1);
+    assert!(!peek(&m).asked);
+    assert!(k.asked().is_empty(), "{:?}", k.asked());
+    super::state::asked_for(&mut m);
+    assert!(peek(&m).asked);
+}
+
 /// A following rush's network-back re-read never refreshes a sign-in on
 /// its own: the readings go through the vault's refresh, which renews
 /// only while renews() says this rush leads (lead::hold_renewals), and

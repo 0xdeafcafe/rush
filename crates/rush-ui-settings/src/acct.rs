@@ -106,6 +106,8 @@ pub struct Accounts {
     pub sign_in_key: fn(&mut Model, &AcctRow, &str) -> Out,
     /// Spends one of an account's earned resets.
     pub use_reset: fn(&mut Model, &AcctRow) -> Out,
+    /// Providers opened: what's due of the limits and sign-ins is read.
+    pub opened: fn(&mut Model),
     /// Reads every provider's limits again.
     pub fetch: fn(&mut Model) -> Out,
     /// Reads who each agent is signed in as again.
@@ -139,6 +141,7 @@ pub const STAND_IN: Accounts = Accounts {
     login_key: |m, _, _| not_here(m, ""),
     sign_in_key: |m, _, _| not_here(m, ""),
     use_reset: |m, _| not_here(m, ""),
+    opened: |_| {},
     fetch: |m| not_here(m, ""),
     find_sign_ins: |_| Out::Idle,
     spill_to: |_| {},

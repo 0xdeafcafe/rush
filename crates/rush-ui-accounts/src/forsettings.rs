@@ -64,6 +64,7 @@ pub fn provide() {
             Some(a) if loaded(m) => use_reset(m, &a),
             _ => (sacct::STAND_IN.use_reset)(m, r),
         },
+        opened: super::state::asked_for,
         fetch: |m| {
             if !loaded(m) {
                 return (sacct::STAND_IN.fetch)(m);

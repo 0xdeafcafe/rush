@@ -28,8 +28,10 @@ pub fn load_read_only(m: &mut Model) {
 /// As a window opens: rush's config and every account's limits as they
 /// were last read, from disk, so the accounts are there from the first
 /// frames whatever the list's first reading takes (the better part of a
-/// minute on a busy machine); then the limits and who each agent is
-/// signed in as asked again. Only with a loop.
+/// minute on a busy machine). Only files of a few KB: what starts programs
+/// or goes over the network waits for the page that shows it (asked_for)
+/// or the list's first reading, or it would take the processor from the
+/// window's first frames. Only with a loop.
 pub fn load_now(m: &mut Model) {
     crate::bridge::sync(m);
     if m.sender().is_none() {
@@ -38,21 +40,24 @@ pub fn load_now(m: &mut Model) {
     // What opened before this may have read the config already, for its
     // own settings: the readings are still to come.
     if accounts(m).store.is_some() {
-        read(m);
-        return ask_again(m);
+        return read(m);
     }
     if std::mem::replace(&mut accounts(m).loading, true) {
         return;
     }
     m.later(Store::load, |m, s| {
         loaded(m, s);
-        ask_again(m);
         Out::Draw
     });
 }
 
-/// Who each agent is signed in as, and every limit, asked afresh.
-fn ask_again(m: &mut Model) {
+/// The accounts' page opened: who each agent is signed in as, unless it's
+/// been asked, and every limit read again that is due, without waiting for
+/// the list. Only with a loop.
+pub fn asked_for(m: &mut Model) {
+    if m.sender().is_none() || accounts(m).store.is_none() {
+        return;
+    }
     ask_sign_ins(m);
     m.act(crate::frame::ext::Act::FetchNow);
 }
