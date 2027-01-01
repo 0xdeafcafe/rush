@@ -12,6 +12,7 @@
 //! profile.go:46 soak) are here.
 
 mod flags;
+mod help;
 mod hosted;
 mod install;
 mod memory;
@@ -134,6 +135,11 @@ fn main() {
 
 /// Runs the command args name; its exit status.
 fn run(args: &[String]) -> i32 {
+    // Asked how a command is used, rush says so and runs nothing.
+    if let Some(text) = help::asked(args, |n| rush_plugin::cli_plugins().contains_key(n)) {
+        print_quiet(|w| write!(w, "{text}"));
+        return 0;
+    }
     let reg = rush_core::adapter::global();
     // Not locked: a host's threads write to them while it runs.
     let (mut stdin, mut stdout, mut stderr) =

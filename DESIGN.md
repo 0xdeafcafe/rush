@@ -6814,6 +6814,17 @@ named `claude` as inert workers, blocked on stdin. They never invoke a model or
 read the real home; cleanup closes and reaps the fixture workers. The original
 raster screenshot route remains available for the README.
 
+## Asking a command how it's used (Rust-only)
+
+`--help` or `-h` among a command's arguments prints its usage and runs
+nothing (`help.rs`, looked at before `run` picks a command): most
+commands take their arguments by hand, and `rush reload --help` must not
+reload. Left alone are another program's arguments: all of `spawn`'s,
+those after a `--`, and the command `gate run` and `gate shim` are given.
+A plugin's command is answered from its manifest. `help.rs` has a usage
+for every command, and its test reads `run`'s names, so a new command
+without one fails.
+
 ## Reading the events log (where it parts from Go)
 
 `rush events` and `rush why` (rush-events `cli.rs`, `query.rs`) read the
