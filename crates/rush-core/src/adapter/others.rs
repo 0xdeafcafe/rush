@@ -143,7 +143,7 @@ const QUICK_WORDS: &[&str] = &[
     "air",
 ];
 const VISION_WORDS: &[&str] = &[
-    "opus", "sonnet", "haiku", "fable", "mythos", "gpt", "gemini", "vision", "vl",
+    "opus", "sonnet", "haiku", "fable", "mythos", "gpt", "gemini", "grok", "vision", "vl",
 ];
 const LONG_WORDS: &[&str] = &["1m", "gemini", "long"];
 /// A window this long or longer is long context.
@@ -323,6 +323,7 @@ mod tests {
             ("kimi-code/k3-256k", 0, false, Tier::Workhorse, vec![]),
             ("glm-5.3", 0, false, Tier::Workhorse, vec![]),
             ("glm-5.3-flash", 0, false, Tier::Quick, vec![CHEAP]),
+            ("grok-4.7", 256_000, false, Tier::Workhorse, vec![VISION]),
             ("devstral", 0, false, Tier::Quick, vec![CHEAP]),
             ("mistral-medium-3.5", 0, false, Tier::Workhorse, vec![]),
             ("qwen3-coder:30b", 0, true, Tier::Quick, vec![CHEAP]),

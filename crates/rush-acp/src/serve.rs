@@ -20,10 +20,55 @@ use crate::rpc::{
 };
 use crate::session::{Inner, go_quote, lock};
 
+/// A request for the user's approval: the agent's request id, and whether
+/// it's of Grok's plan, which has an answer of its own.
+pub(crate) struct Ask {
+    pub id: Box<RawValue>,
+    pub plan: bool,
+}
+
+impl Ask {
+    /// The reply that picks option; none cancels.
+    pub(crate) fn answer(&self, option: &str) -> Value {
+        if self.plan {
+            let approved = option == crate::grok::live::APPROVE;
+            return json!({"outcome": if approved { "approved" } else { "cancelled" }});
+        }
+        let outcome = if option.is_empty() {
+            json!({"outcome": "cancelled"})
+        } else {
+            json!({"optionId": option, "outcome": "selected"})
+        };
+        json!({ "outcome": outcome })
+    }
+}
+
 /// A form the agent asked the user to fill in, as a Question.
 pub(crate) struct Elicitation {
     pub id: Box<RawValue>,
     fields: HashMap<String, Field>,
+    /// Grok's: answered by each question's own text, with the labels
+    /// picked.
+    by_question: bool,
+}
+
+impl Elicitation {
+    pub(crate) fn by_question(id: Box<RawValue>) -> Elicitation {
+        Elicitation {
+            id,
+            fields: HashMap::new(),
+            by_question: true,
+        }
+    }
+
+    /// The reply that answers nothing: action is ACP's word for why.
+    pub(crate) fn refused(&self, action: &str) -> Value {
+        if self.by_question {
+            json!({"outcome": "cancelled"})
+        } else {
+            json!({ "action": action })
+        }
+    }
 }
 
 struct Field {
@@ -34,17 +79,22 @@ struct Field {
 }
 
 /// A request id as rush's approval and question ids.
-fn request_key(id: &RawValue) -> String {
+pub(crate) fn request_key(id: &RawValue) -> String {
     id.get().trim_matches('"').to_string()
 }
 
 impl Inner {
     pub(crate) fn serve(&self, id: Box<RawValue>, method: &str, params: Option<&RawValue>) {
-        let no_fs = lock(&self.mu).o.no_fs;
+        let (no_fs, grok) = {
+            let st = lock(&self.mu);
+            (st.o.no_fs, st.o.adapter == crate::grok::KIND)
+        };
         let params = params.map_or("null", RawValue::get);
         match method {
             "session/request_permission" => self.permission(id, params),
             "elicitation/create" => self.elicit(id, params),
+            "_x.ai/ask_user_question" if grok => self.grok_asks(id, params),
+            "_x.ai/exit_plan_mode" if grok => self.grok_plans(id, params),
             "fs/read_text_file" | "fs/write_text_file" if !no_fs => {
                 let method = method.to_string();
                 let params = params.to_string();
@@ -78,11 +128,13 @@ impl Inner {
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct P {
+            #[serde(rename = "sessionId")]
+            session: String,
             #[serde(rename = "toolCall")]
             tool_call: ToolCall,
             options: Option<Vec<PermissionOption>>,
         }
-        let p = match serde_json::from_str::<P>(params) {
+        let mut p = match serde_json::from_str::<P>(params) {
             Ok(p) => p,
             Err(e) => {
                 let _ = self.rpc.reply(
@@ -97,22 +149,31 @@ impl Inner {
         let mut st = lock(&self.mu);
         // The call may not have been announced yet; the approval needs it
         // to hang off.
+        if st.o.adapter == crate::grok::KIND {
+            crate::grok::live::tidy(&mut p.tool_call, st.ready);
+            if let Some(parent) = st.children.get(&p.session) {
+                p.tool_call.parent = parent.clone();
+            }
+        }
         let cid = self.track(&mut st, p.tool_call);
         let c = st.calls[&cid].c.clone();
-        if trusted(&st.o.trusted, &c) {
-            for o in &options {
-                if o.kind == "allow_once" || o.kind == "allow_always" {
-                    let _ = self.rpc.reply(
-                        &id,
-                        Some(&json!({"outcome": {"optionId": o.option_id, "outcome": "selected"}})),
-                        None,
-                    );
-                    return;
-                }
+        if st.approving || trusted(&st.o.trusted, &c) {
+            // Once, when it can be: an agent keeps an always for its other
+            // sessions.
+            let allow = |kind: &str| options.iter().find(|o| o.kind == kind);
+            if let Some(o) = allow("allow_once").or_else(|| allow("allow_always")) {
+                let _ = self.rpc.reply(
+                    &id,
+                    Some(&json!({"outcome": {"optionId": o.option_id, "outcome": "selected"}})),
+                    None,
+                );
+                return;
             }
         }
         let key = request_key(&id);
-        lock(&self.amu).approvals.insert(key.clone(), id);
+        lock(&self.amu)
+            .approvals
+            .insert(key.clone(), Ask { id, plan: false });
         let a = event::Approval {
             id: key,
             path: c.input.path.clone(),
@@ -139,7 +200,7 @@ impl Inner {
         };
         let cancelled = RpcError::new(CODE_CANCELLED, "cancelled");
         let rid = match (approval, question) {
-            (Some(rid), _) => rid,
+            (Some(ask), _) => ask.id,
             (None, Some(q)) => q.id,
             (None, None) => return,
         };
@@ -266,9 +327,14 @@ impl Inner {
             fields.insert(name, f);
             q.asks.push(ask);
         }
-        lock(&self.amu)
-            .questions
-            .insert(key, Elicitation { id, fields });
+        lock(&self.amu).questions.insert(
+            key,
+            Elicitation {
+                id,
+                fields,
+                by_question: false,
+            },
+        );
         let _st = lock(&self.mu);
         self.emit(Event::Question(q));
     }
@@ -287,9 +353,14 @@ impl Inner {
             )));
         };
         if answers.is_empty() {
-            return self
-                .rpc
-                .reply(&e.id, Some(&json!({"action": "decline"})), None);
+            return self.rpc.reply(&e.id, Some(&e.refused("decline")), None);
+        }
+        if e.by_question {
+            return self.rpc.reply(
+                &e.id,
+                Some(&json!({"answers": answers, "outcome": "accepted"})),
+                None,
+            );
         }
         let mut content = Map::new();
         for (name, got) in answers {

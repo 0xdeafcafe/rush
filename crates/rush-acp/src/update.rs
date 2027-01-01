@@ -41,6 +41,10 @@ pub(crate) struct CallState {
     /// Its input came as its text content (Kimi's): that text is no
     /// output.
     pub input_text: bool,
+    /// The call whose subagent makes this one.
+    pub parent: String,
+    /// What Grok calls the background run it goes on as.
+    pub run: String,
 }
 
 impl Inner {
@@ -53,11 +57,13 @@ impl Inner {
             "session/update" => {
                 #[derive(Deserialize)]
                 struct N<'a> {
+                    #[serde(rename = "sessionId", default)]
+                    session: String,
                     #[serde(borrow)]
                     update: &'a RawValue,
                 }
                 if let Ok(n) = serde_json::from_str::<N>(params.get()) {
-                    self.update(n.update);
+                    self.update(&n.session, n.update);
                 }
             }
             "$/cancel_request" => {
@@ -70,12 +76,19 @@ impl Inner {
                     self.withdraw(p.request_id);
                 }
             }
+            // Its session/update is the same as ACP's, which comes as well.
+            _ if method.starts_with("_x.ai/")
+                && method != "_x.ai/session/update"
+                && lock(&self.mu).o.adapter == crate::grok::KIND =>
+            {
+                self.grok_says(params);
+            }
             _ => {}
         }
     }
 
     /// Turns one session/update into events.
-    fn update(&self, raw: &RawValue) {
+    fn update(&self, session: &str, raw: &RawValue) {
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct U {
@@ -86,6 +99,11 @@ impl Inner {
             return;
         };
         let mut st = lock(&self.mu);
+        let grok = st.o.adapter == crate::grok::KIND;
+        if grok && !session.is_empty() && !st.id.is_empty() && session != st.id {
+            self.child_update(&mut st, session, &u.session_update, raw);
+            return;
+        }
         match u.session_update.as_str() {
             k @ ("agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk") => {
                 let Ok(c) = serde_json::from_str::<Chunk>(raw.get()) else {
@@ -99,10 +117,20 @@ impl Inner {
                     "user_message_chunk" => ("user", PartKind::Text),
                     _ => ("assistant", PartKind::Text),
                 };
+                let hidden = c.meta.is_some_and(|m| m.hide_from_scrollback);
+                if st.open.as_ref().is_some_and(|m| m.injected != hidden) {
+                    self.flush(&mut st);
+                }
                 self.chunk(&mut st, role, kind, &c.message_id, c.content);
+                if let Some(m) = &mut st.open {
+                    m.injected = hidden;
+                }
             }
             "tool_call" | "tool_call_update" => {
-                if let Ok(tc) = serde_json::from_str::<ToolCall>(raw.get()) {
+                if let Ok(mut tc) = serde_json::from_str::<ToolCall>(raw.get()) {
+                    if grok {
+                        crate::grok::live::tidy(&mut tc, st.ready);
+                    }
                     self.track(&mut st, tc);
                 }
             }
@@ -305,6 +333,9 @@ impl Inner {
             },
             ..CallState::default()
         });
+        if !tc.parent.is_empty() {
+            c.parent = tc.parent.clone();
+        }
         if let Some(t) = &tc.title {
             c.c.title = t.clone();
         }
@@ -367,9 +398,14 @@ impl Inner {
         }
         if !c.sent {
             c.sent = true;
-            self.flush(st);
+            if c.parent.is_empty() {
+                self.flush(st);
+            } else {
+                self.flush_child(st, &c.parent);
+            }
             self.emit(Event::Message(event::Message {
                 role: "assistant".into(),
+                parent: c.parent.clone(),
                 model: model_now,
                 parts: vec![event::Part {
                     kind: PartKind::ToolCall,
@@ -432,8 +468,10 @@ impl Inner {
                 ..event::Part::default()
             }];
             parts.extend(result_images(&c.content));
+            self.flush_child(st, &id);
             self.emit(Event::Message(event::Message {
                 role: "user".into(),
+                parent: c.parent.clone(),
                 parts,
                 ..event::Message::default()
             }));
@@ -451,6 +489,9 @@ impl Inner {
         if finished {
             self.backgrounded(st, &id, &text);
             self.task_notices(st, &text);
+            if st.ready && st.o.adapter == crate::grok::KIND {
+                self.grok_started(st, &id, &text);
+            }
         }
         id
     }
@@ -685,6 +726,8 @@ pub(crate) fn read_input(
             "file_path",
             "filePath",
             "absolute_path",
+            "target_file",
+            "target_directory",
             "filename",
             "file",
         ]),
@@ -712,6 +755,7 @@ pub(crate) fn read_input(
     // Kimi's run_in_background, Copilot's async mode.
     let mode = m.get("mode").and_then(Value::as_str);
     let bg = m.get("run_in_background") == Some(&Value::Bool(true))
+        || m.get("is_background") == Some(&Value::Bool(true))
         || mode == Some("async")
         || mode == Some("background");
     match k {

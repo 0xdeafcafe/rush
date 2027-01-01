@@ -1272,3 +1272,55 @@ fn the_sink_hears_the_end_once_the_agent_goes() {
         "sent to a session that's gone"
     );
 }
+
+/// Grok goes with the thread that started it (PR_SET_PDEATHSIG), and keeps
+/// its conversations where rush can't read them: a session resumed from a
+/// thread that ends runs on, and hands over what the agent replayed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_resumed_agent_outlives_the_thread_that_started_it() {
+    let d = tempfile::tempdir().unwrap();
+    let script = r#"reply() { id=$(printf '%s' "$1" | sed 's/.*"id":\([0-9]*\).*/\1/'); printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$2"; }
+say() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"%s","content":{"type":"text","text":"%s"}}}}\n' "$1" "$2"; }
+read -r l; reply "$l" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}'
+read -r l; say user_message_chunk hello; say agent_message_chunk hi; reply "$l" '{}'
+read -r l; say agent_message_chunk again; reply "$l" '{"stopReason":"end_turn"}'
+cat >/dev/null"#;
+    let agent = program(d.path(), "agent", script);
+    let (tx, rx) = channel();
+    let o = Options {
+        command: "setpriv".into(),
+        args: vec!["--pdeathsig".into(), "TERM".into(), agent],
+        dir: d.path().to_string_lossy().into_owned(),
+        resume: "s1".into(),
+        adapter: crate::grok::KIND.into(),
+        within: Some(Duration::from_secs(10)),
+        ..Options::default()
+    };
+    let s = std::thread::spawn(move || Session::start(o, Arc::new(Tagged { key: (), tx })))
+        .join()
+        .unwrap()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    s.send(Input {
+        text: "more".into(),
+        ..Input::default()
+    })
+    .unwrap();
+    let text = |ev: &Event| match ev {
+        Event::Message(m) => Some(format!("{}: {}", m.role, m.parts[0].text)),
+        Event::TurnEnd(e) => Some(e.reason.clone()),
+        _ => None,
+    };
+    let mut live = Vec::new();
+    while live.last().is_none_or(|l| l != "done") {
+        let Said::Event((), ev) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+            panic!("the agent went: {live:?}");
+        };
+        live.extend(text(&ev));
+    }
+    assert_eq!(live, ["assistant: again", "done"]);
+    let past: Vec<_> = s.past().iter().filter_map(text).collect();
+    assert_eq!(past, ["user: hello", "assistant: hi"]);
+    assert!(s.past().is_empty());
+}

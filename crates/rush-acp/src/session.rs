@@ -13,21 +13,22 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use rush_core::adapter::{self, Answerer, Conn, Input, Sink};
+use rush_core::agent::TokenUsage;
 use rush_core::event::{self, Event, PermissionMode};
 use serde_json::json;
 use serde_json::value::RawValue;
 
 use crate::protocol::{
-    ConfigOption, ConfigValue, ContentBlock, Info, InitializeResult, Mode, PROTOCOL_VERSION,
-    PromptResult, SessionResult,
+    ConfigOption, ConfigValue, ContentBlock, Info, InitializeResult, MetaUsage, Mode,
+    PROTOCOL_VERSION, PromptResult, SessionResult,
 };
 use crate::rpc::{self, Error, Handler, Rpc};
-use crate::serve::Elicitation;
+use crate::serve::{Ask, Elicitation};
 use crate::update::CallState;
 
 /// How to run an ACP agent and which session to open.
@@ -52,6 +53,9 @@ pub struct Options {
     /// The tools allowed without asking, as the agent names them:
     /// mcp__rush__spawn_agent.
     pub trusted: Vec<String>,
+    /// A mode of rush's own in which it allows every ask itself, for an
+    /// agent with none.
+    pub approves: Option<Mode>,
     /// The agent finds a subagent's own run by the call that started it
     /// (Go asks the registry whether the adapter is a ChildFinder).
     pub finds_children: bool,
@@ -74,6 +78,11 @@ pub(crate) struct Inner {
     cwd: Mutex<String>,
     pid: AtomicI32,
     stderr: Arc<Tail>,
+    /// The session is open: what the agent says is said now.
+    live: AtomicBool,
+    /// The conversation a resumed agent replayed, for the host to take, when
+    /// nothing else keeps it.
+    past: Mutex<Option<Vec<Event>>>,
     /// Set once the agent has gone, and told.
     exited: (Mutex<bool>, Condvar),
     /// Closed: what the session says goes nowhere now.
@@ -88,11 +97,11 @@ pub(crate) struct Inner {
     pub(crate) mu: Mutex<State>,
 }
 
-/// What waits on the user: approval id → the agent's request id, and the
+/// What waits on the user: approval id → the agent's request, and the
 /// forms asked.
 #[derive(Default)]
 pub(crate) struct Waiting {
-    pub approvals: HashMap<String, Box<RawValue>>,
+    pub approvals: HashMap<String, Ask>,
     pub questions: HashMap<String, Elicitation>,
 }
 
@@ -114,6 +123,15 @@ pub(crate) struct State {
     pub legacy: String,
     pub commands: Vec<String>,
     pub cost: f64,
+    /// rush allows every ask itself: the session is in o.approves while the
+    /// agent is in its first mode.
+    pub approving: bool,
+    /// Each model's context, when the agent says.
+    pub windows: HashMap<String, i64>,
+    /// Grok's subagents: session id → the call that started it.
+    pub children: HashMap<String, String>,
+    /// What each is saying, by that call, until another message begins.
+    pub child_open: HashMap<String, event::Message>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,14 +158,46 @@ impl Session {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
+        // The thread that reads the agent starts it, and outlives it: Linux
+        // tells a program that asked to go with its parent (Grok) as soon as
+        // the thread that started it ends.
+        let (started, child) = mpsc::channel();
+        let (serve, served) = mpsc::channel::<(Arc<Inner>, Option<rush_sys::pgguard::Guard>)>();
+        std::thread::Builder::new()
+            .name("acp-read".into())
+            .spawn(move || {
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = started.send(Err(e));
+                        return;
+                    }
+                };
+                let pipes = (
+                    child.id() as i32,
+                    child.stdin.take().expect("piped"),
+                    child.stderr.take().expect("piped"),
+                );
+                let stdout = child.stdout.take().expect("piped");
+                let _ = started.send(Ok(pipes));
+                let Ok((inner, guard)) = served.recv() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                };
+                inner.rpc.read(stdout, inner.as_ref());
+                let _ = child.wait();
+                if let Some(g) = guard {
+                    g.release();
+                }
+                inner.ended();
+            })
+            .map_err(Error::from)?;
+        let (pid, stdin, mut stderr) = child
+            .recv()
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
             .map_err(|e| Error::other(format!("exec: {:?}: {e}", o.command)))?;
-        let stdin = child.stdin.take().expect("piped");
-        let stdout = child.stdout.take().expect("piped");
-        let mut stderr = child.stderr.take().expect("piped");
         let s = Session::new(o, Box::new(stdin), sink);
-        let pid = child.id() as i32;
         s.inner.pid.store(pid, Ordering::SeqCst);
         let tail = s.inner.stderr.clone();
         std::thread::Builder::new()
@@ -163,18 +213,7 @@ impl Session {
             })
             .map_err(Error::from)?;
         let guard = rush_sys::pgguard::watch(pid);
-        let inner = s.inner.clone();
-        std::thread::Builder::new()
-            .name("acp-read".into())
-            .spawn(move || {
-                inner.rpc.read(stdout, inner.as_ref());
-                let _ = child.wait();
-                if let Some(g) = guard {
-                    g.release();
-                }
-                inner.ended();
-            })
-            .map_err(Error::from)?;
+        let _ = serve.send((s.inner.clone(), guard));
         if let Err(err) = s.begin() {
             s.abandon();
             // The agent's own answer says why; else what it last said on
@@ -231,6 +270,8 @@ impl Session {
                 cwd: Mutex::new(String::new()),
                 pid: AtomicI32::new(0),
                 stderr: Arc::new(Tail::default()),
+                live: AtomicBool::new(false),
+                past: Mutex::new(None),
                 exited: (Mutex::new(false), Condvar::new()),
                 closed: AtomicBool::new(false),
                 shutting: AtomicBool::new(false),
@@ -292,6 +333,8 @@ impl Session {
             info.name = a.name.clone();
             info.title = a.title.clone();
             info.version = a.version.clone();
+        } else if let Some(m) = &init.meta {
+            info.version = m.agent_version.clone();
         }
         *lock(&inner.info) = info.clone();
         let cwd = absolute(&dir)?;
@@ -307,7 +350,12 @@ impl Session {
             res
         } else if info.load_session || info.resume {
             // session/load replays the conversation as updates first.
-            lock(&inner.mu).id = resume.clone();
+            let mut st = lock(&inner.mu);
+            st.id = resume.clone();
+            if st.o.adapter == crate::grok::KIND {
+                *lock(&inner.past) = Some(Vec::new());
+            }
+            drop(st);
             params["sessionId"] = json!(resume);
             let method = if info.load_session {
                 "session/load"
@@ -324,11 +372,20 @@ impl Session {
         };
         let mut st = lock(&inner.mu);
         inner.flush(&mut st);
+        inner.live.store(true, Ordering::SeqCst);
         if let Some(m) = res.modes {
             st.modes = m.available_modes;
             st.mode = m.current_mode_id;
         }
+        if let Some(m) = st.o.approves.clone() {
+            st.modes.push(m);
+        }
         if let Some(m) = res.models {
+            st.windows = m
+                .available_models
+                .into_iter()
+                .filter_map(|m| Some((m.model_id, m.meta?.total_context_tokens)))
+                .collect();
             st.legacy = m.current_model_id;
         }
         set_config(&mut st, res.config_options);
@@ -409,20 +466,15 @@ impl Session {
     /// Answers an Approval with one of its options. No option cancels it.
     pub fn answer_approval(&self, approval_id: &str, option_id: &str) -> Result<(), Error> {
         let id = lock(&self.inner.amu).approvals.remove(approval_id);
-        let Some(id) = id else {
+        let Some(ask) = id else {
             return Err(Error::other(format!(
                 "acp: no approval {} waiting",
                 go_quote(approval_id)
             )));
         };
-        let outcome = if option_id.is_empty() {
-            json!({"outcome": "cancelled"})
-        } else {
-            json!({"optionId": option_id, "outcome": "selected"})
-        };
         self.inner
             .rpc
-            .reply(&id, Some(&json!({ "outcome": outcome })), None)
+            .reply(&ask.id, Some(&ask.answer(option_id)), None)
     }
 
     /// Cancels the turn. Approvals still waiting are withdrawn, as ACP asks
@@ -435,20 +487,14 @@ impl Session {
             .send("session/cancel", Some(&json!({ "sessionId": id })))?;
         let w = std::mem::take(&mut *lock(&inner.amu));
         let _st = lock(&inner.mu);
-        for (aid, rid) in w.approvals {
-            let _ = inner.rpc.reply(
-                &rid,
-                Some(&json!({"outcome": {"outcome": "cancelled"}})),
-                None,
-            );
+        for (aid, ask) in w.approvals {
+            let _ = inner.rpc.reply(&ask.id, Some(&ask.answer("")), None);
             inner.emit(Event::ApprovalCancelled(event::ApprovalCancelled {
                 id: aid,
             }));
         }
         for (qid, q) in w.questions {
-            let _ = inner
-                .rpc
-                .reply(&q.id, Some(&json!({"action": "cancel"})), None);
+            let _ = inner.rpc.reply(&q.id, Some(&q.refused("cancel")), None);
             inner.emit(Event::ApprovalCancelled(event::ApprovalCancelled {
                 id: qid,
             }));
@@ -500,21 +546,32 @@ impl Session {
 
     /// Puts the session in one of its Modes.
     pub fn switch_mode(&self, mode: &str) -> Result<(), Error> {
-        let (known, via_option, id) = {
+        let (known, via_option, id, approving, now) = {
             let st = lock(&self.inner.mu);
             let known = st.modes.iter().any(|m| m.id == mode);
             let opt = option(&st.config, "mode").map(|o| o.id.clone());
             let via = opt.filter(|_| st.modes.is_empty());
-            (known, via, st.id.clone())
+            let approving = st.o.approves.as_ref().is_some_and(|m| m.id == mode);
+            let now = st.mode.clone();
+            (known, via, st.id.clone(), approving, now)
         };
         if known {
-            self.inner.rpc.call(
-                "session/set_mode",
-                Some(&json!({"modeId": mode, "sessionId": id})),
-                None,
-            )?;
+            // rush's own mode is the agent's first one, its asks allowed.
+            let to = if approving {
+                lock(&self.inner.mu).modes[0].id.clone()
+            } else {
+                mode.to_string()
+            };
+            if !approving || to != now {
+                self.inner.rpc.call(
+                    "session/set_mode",
+                    Some(&json!({"modeId": to, "sessionId": id})),
+                    None,
+                )?;
+            }
             let mut st = lock(&self.inner.mu);
-            st.mode = mode.to_string();
+            st.mode = to;
+            st.approving = approving;
             self.inner.emit_init(&st);
             return Ok(());
         }
@@ -599,6 +656,14 @@ impl Inner {
     /// Hands ev to the sink, unless the session is closed. Called under the
     /// session's lock, which keeps the order.
     pub(crate) fn emit(&self, ev: Event) {
+        if !self.live.load(Ordering::SeqCst)
+            && let Some(past) = lock(&self.past).as_mut()
+        {
+            if matches!(ev, Event::Message(_)) {
+                past.push(ev);
+            }
+            return;
+        }
         if !self.closed.load(Ordering::SeqCst) {
             self.sink.event(ev);
         }
@@ -663,6 +728,16 @@ impl Inner {
             end.tokens.cache_write_5m = u.cached_write_tokens;
             end.tokens.reasoning = u.thought_tokens;
         }
+        if let Some(m) = res.meta {
+            if let Some(u) = &m.usage {
+                end.tokens = turn_tokens(u);
+                if st.o.adapter == crate::grok::KIND {
+                    st.cost += crate::grok::cost(&model(&st), &end.tokens);
+                    end.cost = st.cost;
+                }
+            }
+            self.context(&st, &m);
+        }
         self.emit(Event::TurnEnd(end));
     }
 
@@ -677,7 +752,7 @@ impl Inner {
             model: model(st),
             cwd: lock(&self.cwd).clone(),
             mode: mode_name(st),
-            mode_id: st.mode.clone(),
+            mode_id: mode_id(st).to_string(),
             modes: permission_modes(st),
             version: lock(&self.info).version.clone(),
             effort: effort(st),
@@ -774,15 +849,38 @@ pub(crate) fn permission_modes(st: &State) -> Vec<PermissionMode> {
     out
 }
 
+/// A turn's tokens as Grok counts them, with those read from the cache in
+/// the input.
+pub(crate) fn turn_tokens(u: &MetaUsage) -> TokenUsage {
+    TokenUsage {
+        input: (u.input_tokens - u.cached_read_tokens).max(0),
+        output: u.output_tokens,
+        cache_read: u.cached_read_tokens,
+        cache_write_5m: u.cache_creation_tokens,
+        reasoning: u.reasoning_tokens,
+        ..TokenUsage::default()
+    }
+}
+
+/// The mode the session is in: rush's own while it allows every ask and
+/// the agent is in its first.
+fn mode_id(st: &State) -> &str {
+    match (&st.o.approves, st.modes.first()) {
+        (Some(own), Some(first)) if st.approving && first.id == st.mode => &own.id,
+        _ => &st.mode,
+    }
+}
+
 /// The mode the session is in, by its name when it has one: some agents'
 /// mode ids are URLs.
 fn mode_name(st: &State) -> String {
+    let id = mode_id(st);
     for m in &st.modes {
-        if m.id == st.mode && !m.name.is_empty() {
+        if m.id == id && !m.name.is_empty() {
             return m.name.to_lowercase();
         }
     }
-    st.mode.clone()
+    id.to_string()
 }
 
 /// Keeps the last few KB of stderr for error messages.
@@ -900,6 +998,9 @@ impl Conn for Session {
     fn pid(&self) -> Option<i32> {
         let p = self.process();
         (p > 0).then_some(p)
+    }
+    fn past(&self) -> Vec<Event> {
+        lock(&self.inner.past).take().unwrap_or_default()
     }
     fn end_tasks(&self) -> Vec<String> {
         crate::tasks_ended::end_tasks(&self.inner)

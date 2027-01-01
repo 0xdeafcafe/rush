@@ -560,6 +560,19 @@ Claude, fleet, the other adapters) builds on these.
   `Agent` (Go's `cli`) and its Driver hands it the start its
   `acp_options` ready (gh's token and COPILOT_HOME; no mode and
   DSH_HOME).
+- **Grok runs over ACP** on the user's own `~/.grok`, so its sign-in,
+  settings and sessions are the CLI's. What Grok adds to ACP (background
+  commands, subagents' steps, questions, plans, a turn it begins itself)
+  is read in `rush-acp/src/grok/live.rs`. Yolo is rush's own mode
+  (`Options::approves`): the agent stays in its first and rush allows
+  each ask once. The account, plan and weekly allowance come from
+  `grok whoami` and `grok usage`, never from its credentials file; a
+  turn's cost is its tokens at list price. Grok keeps past conversations
+  in SQLite blobs rush doesn't read, so there is no list of them: the
+  conversation `session/load` replays is held back (`Conn::past`) and
+  the host records it only when its own ring is empty. Grok asks the
+  kernel to end it with the thread that started it, so an ACP agent is
+  started by the thread that reads it to its end.
 - **Native** is the transcript half of Go's Native (`messages`,
   `kind_of`, `call`, `output`); the host's half, reading a live session's
   lines (`line`, `message`, `neutral`), is `NativeStream`; rush-claude
@@ -5766,7 +5779,7 @@ it reads:
 |---|---|
 | Claude Code (and providers riding it) | `--append-system-prompt`, every start |
 | Codex | the thread's `developerInstructions`: `thread/start`, `thread/resume` and `thread/fork` alike |
-| ACP agents (Kimi, Copilot, Gemini, OpenCode, Vibe, dsh) | no system prompt in ACP (Kimi Code's `session/new` takes none; its `--agent-file` can't be combined with a resume): atop the first message of a new session, in `<system-reminder>`, which the conversation strips from what you said; a resume finds it in the agent's own history |
+| ACP agents (Kimi, Copilot, Gemini, Grok, OpenCode, Vibe, dsh) | no system prompt in ACP (Kimi Code's `session/new` takes none; its `--agent-file` can't be combined with a resume): atop the first message of a new session, in `<system-reminder>`, which the conversation strips from what you said; a resume finds it in the agent's own history |
 
 Claude Code's own prompt says how to write for its terminal (short,
 GitHub-flavored Markdown in a monospace font, no emojis, `file:line`).

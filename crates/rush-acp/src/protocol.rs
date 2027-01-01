@@ -56,6 +56,16 @@ pub(crate) struct InitializeResult {
     pub auth_methods: Option<Vec<AuthMethod>>,
     #[serde(rename = "agentInfo")]
     pub agent_info: Option<AgentInfo>,
+    #[serde(rename = "_meta")]
+    pub meta: Option<InitializeMeta>,
+}
+
+/// What Grok says of itself, in place of agentInfo.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct InitializeMeta {
+    #[serde(rename = "agentVersion")]
+    pub agent_version: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -119,6 +129,25 @@ pub(crate) struct Modes {
 pub(crate) struct Models {
     #[serde(rename = "currentModelId")]
     pub current_model_id: String,
+    #[serde(rename = "availableModels")]
+    pub available_models: Vec<Model>,
+}
+
+/// A model of the picker, and how much context Grok says it has.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct Model {
+    #[serde(rename = "modelId")]
+    pub model_id: String,
+    #[serde(rename = "_meta")]
+    pub meta: Option<ModelMeta>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct ModelMeta {
+    #[serde(rename = "totalContextTokens")]
+    pub total_context_tokens: i64,
 }
 
 /// One value a setting can take, or a group of them.
@@ -178,6 +207,18 @@ pub(crate) struct Chunk {
     pub content: ContentBlock,
     #[serde(rename = "messageId")]
     pub message_id: String,
+    #[serde(rename = "_meta")]
+    pub meta: Option<ChunkMeta>,
+}
+
+/// What Grok says of a message beside its words.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ChunkMeta {
+    /// The call whose subagent is told this.
+    pub task_call_id: String,
+    /// Grok wrote it for the model, not the user.
+    pub hide_from_scrollback: bool,
 }
 
 /// A tool_call, a tool_call_update, or the call a permission request is
@@ -200,12 +241,25 @@ pub(crate) struct ToolCall {
     /// Vibe's word for what the tool does: "subagent" for its task.
     #[serde(rename = "_meta")]
     pub meta: Option<Meta>,
+    /// The call whose subagent makes this one.
+    #[serde(skip)]
+    pub parent: String,
 }
 
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 pub(crate) struct Meta {
     pub effect_kind: String,
+    /// Grok's own name for the tool, and what it does.
+    #[serde(rename = "x.ai/tool")]
+    pub tool: ToolMeta,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+pub(crate) struct ToolMeta {
+    pub name: String,
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -253,6 +307,29 @@ pub(crate) struct PromptResult {
     #[serde(rename = "stopReason")]
     pub stop_reason: String,
     pub usage: Option<PromptUsage>,
+    #[serde(rename = "_meta")]
+    pub meta: Option<PromptMeta>,
+}
+
+/// What Grok says a turn took, in place of usage.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct PromptMeta {
+    /// How full the context is now.
+    pub total_tokens: i64,
+    pub model_id: String,
+    pub usage: Option<MetaUsage>,
+}
+
+/// A turn's tokens: those read from the cache are in input_tokens too.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct MetaUsage {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub reasoning_tokens: i64,
 }
 
 #[derive(Deserialize, Default)]

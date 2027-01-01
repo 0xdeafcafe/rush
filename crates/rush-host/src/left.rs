@@ -117,6 +117,7 @@ const HARNESS_DIRS: &[&str] = &[
     ".claude",
     ".codex",
     ".gemini",
+    ".grok",
     ".kimi",
     ".pi",
     ".copilot",
