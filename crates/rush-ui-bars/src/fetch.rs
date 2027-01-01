@@ -123,16 +123,21 @@ fn read_again(m: &mut Model, asked: bool) {
     if m.sender().is_none() || m.ext.calls.hosted_id()(m).is_some() {
         return;
     }
+    // Before rush's config is loaded there are no logins to read: a round
+    // started then would leave them for the next, EVERY later.
+    if crate::accounts::loaded_config(m).is_none() {
+        return;
+    }
     let now = rush_core::time::now();
     let st = m.kept::<Fetch>();
     if !st.due(now, asked) {
         return;
     }
-    st.busy += 1;
     st.at = now;
     let c = cfg(m).clone();
     let jobs: Vec<Job> = agent_order(m)
         .into_iter()
+        .filter(|a| a.plan_reader().is_some() || a.quota_source().is_some())
         .filter_map(|a| {
             let kept = if a.reads_any_account() {
                 c.sign_ins_of(a.kind().as_str())
@@ -157,27 +162,38 @@ fn read_again(m: &mut Model, asked: bool) {
     } else {
         Vec::new()
     };
-    m.later(
-        move || {
-            let mut got = read_all(&jobs);
-            got.readings.extend(read_logins(&c, &logins));
-            keep_fresh(&fresh);
-            got
-        },
-        |m, got| {
-            let st = m.kept::<Fetch>();
-            st.busy = st.busy.saturating_sub(1);
-            // What each read said, why it failed included, kept as Go's
-            // usageMsg and quotaMsg keep it: the shared files only hold
-            // the good ones.
-            for (k, u) in got.readings {
-                crate::accounts::set_fetched(m, k, u);
-            }
-            crate::accounts::set_quotas(m, got.quotas);
-            rush_ui_accounts::state::read(m);
-            Out::Idle
-        },
-    );
+    // Each account on its own, shown as it lands: one whose sign-in is dead
+    // or whose provider is slow holds none of the others. Rust-only: Go
+    // read them one after another, and showed them once all were in.
+    for job in jobs {
+        read_one(m, move || read_job(&job));
+    }
+    let c = std::sync::Arc::new(c);
+    for lg in logins {
+        let c = c.clone();
+        read_one(m, move || read_login(&c, &lg));
+    }
+    if !fresh.is_empty() {
+        m.later(move || keep_fresh(&fresh), |_, ()| Out::Idle);
+    }
+}
+
+/// One account's limits read off the UI thread, then taken in.
+fn read_one(m: &mut Model, read: impl FnOnce() -> Got + Send + 'static) {
+    m.kept::<Fetch>().busy += 1;
+    m.later(read, |m, got| {
+        let st = m.kept::<Fetch>();
+        st.busy = st.busy.saturating_sub(1);
+        // What each read said, why it failed included, kept as Go's
+        // usageMsg and quotaMsg keep it: the shared files only hold the
+        // good ones.
+        for (k, u) in got.readings {
+            crate::accounts::set_fetched(m, k, u);
+        }
+        crate::accounts::set_quotas(m, got.quotas);
+        rush_ui_accounts::state::read(m);
+        Out::Idle
+    });
 }
 
 /// Every agent's plan read again now, whenever the last read was
@@ -187,25 +203,21 @@ pub fn fetch_now(m: &mut Model) {
     read_again(m, true);
 }
 
-/// Each saved login's plan usage read again, into usage.json
-/// (fetchLoginUsage): what each read said, by its reading key.
-fn read_logins(cfg: &Config, logins: &[Login]) -> Vec<(String, Reading)> {
-    let Some(refresh) = REFRESH_LOGIN.get() else {
-        return Vec::new();
-    };
-    let path = rush_state::dir().join("usage.json");
-    logins
-        .iter()
-        .map(|lg| {
-            (
-                lg.usage_key(),
-                refresh(&path.to_string_lossy(), cfg, lg, false),
-            )
-        })
-        .collect()
+/// A saved login's plan usage read again, into usage.json
+/// (fetchLoginUsage): what the read said, by its reading key.
+fn read_login(cfg: &Config, lg: &Login) -> Got {
+    let mut got = Got::default();
+    if let Some(refresh) = REFRESH_LOGIN.get() {
+        let path = rush_state::dir().join("usage.json");
+        got.readings.push((
+            lg.usage_key(),
+            refresh(&path.to_string_lossy(), cfg, lg, false),
+        ));
+    }
+    got
 }
 
-/// What a round of reads said: the logins' plans by reading key, every
+/// What a read said: the logins' plans by reading key, every
 /// other account's limits by key (usageMsg, quotaMsg).
 #[derive(Default)]
 struct Got {
@@ -213,53 +225,52 @@ struct Got {
     quotas: HashMap<String, usage::Quota>,
 }
 
-fn read_all(jobs: &[Job]) -> Got {
+/// One agent's limits read again: the logins agent's plan, each account
+/// kept for an agent that reads any account's, or the one in use.
+fn read_job((ad, p, kept): &Job) -> Got {
     let mut got = Got::default();
     let dir = rush_state::dir();
-    let usage_path = dir.join("usage.json");
     let quotas: PathBuf = dir.join("quotas.json");
-    for (ad, p, kept) in jobs {
-        if ad.kind().as_str() == LOGINS_KIND {
-            if let Some(pr) = ad.plan_reader() {
-                let u = pr.refresh_plan(&usage_path.to_string_lossy(), p, false);
-                got.readings.push((reading_key(p, &u), u));
-            }
-            continue;
+    if ad.kind().as_str() == LOGINS_KIND {
+        if let Some(pr) = ad.plan_reader() {
+            let u = pr.refresh_plan(&dir.join("usage.json").to_string_lossy(), p, false);
+            got.readings.push((reading_key(p, &u), u));
         }
-        let Some(src) = ad.quota_source() else {
-            continue;
-        };
-        if !kept.is_empty() {
-            // It reads any account's: each kept one by its own key.
-            for a in kept {
-                let q = usage::refresh(&quotas, &a.key, false, &Net, || {
-                    src.quota(p, a).map_err(|e| e.to_string())
-                });
-                got.quotas.insert(a.key.clone(), q);
-            }
-            continue;
-        }
-        let key = format!("{}:{}", p.kind, p.dir);
-        let a = Account {
-            kind: p.kind.clone(),
-            ..Account::default()
-        };
-        let q = usage::refresh(&quotas, &key, false, &Net, || {
-            src.quota(p, &a).map_err(|e| e.to_string())
-        });
-        if !q.account.is_empty() && q.problem.is_empty() && q.fetched_at != 0 {
-            // Kept as the account's too, for when it's no longer the one
-            // in use.
-            let older = usage::load(&quotas)
-                .get(&q.account)
-                .is_none_or(|old| old.fetched_at < q.fetched_at);
-            if older {
-                let _ = usage::record(&quotas, &q.account.clone(), &q);
-            }
-            got.quotas.insert(q.account.clone(), q.clone());
-        }
-        got.quotas.insert(p.dir.clone(), q);
+        return got;
     }
+    let Some(src) = ad.quota_source() else {
+        return got;
+    };
+    if !kept.is_empty() {
+        // It reads any account's: each kept one by its own key.
+        for a in kept {
+            let q = usage::refresh(&quotas, &a.key, false, &Net, || {
+                src.quota(p, a).map_err(|e| e.to_string())
+            });
+            got.quotas.insert(a.key.clone(), q);
+        }
+        return got;
+    }
+    let key = format!("{}:{}", p.kind, p.dir);
+    let a = Account {
+        kind: p.kind.clone(),
+        ..Account::default()
+    };
+    let q = usage::refresh(&quotas, &key, false, &Net, || {
+        src.quota(p, &a).map_err(|e| e.to_string())
+    });
+    if !q.account.is_empty() && q.problem.is_empty() && q.fetched_at != 0 {
+        // Kept as the account's too, for when it's no longer the one in
+        // use.
+        let older = usage::load(&quotas)
+            .get(&q.account)
+            .is_none_or(|old| old.fetched_at < q.fetched_at);
+        if older {
+            let _ = usage::record(&quotas, &q.account.clone(), &q);
+        }
+        got.quotas.insert(q.account.clone(), q.clone());
+    }
+    got.quotas.insert(p.dir.clone(), q);
     got
 }
 

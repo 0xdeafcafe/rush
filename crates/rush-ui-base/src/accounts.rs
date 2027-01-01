@@ -245,6 +245,11 @@ pub struct Accounts {
     /// The logins and limits have been read from disk once (Rust-only:
     /// till then the top bar draws what it said last time, listcache.rs).
     pub read_once: bool,
+    /// A reading of them was asked for while one was out. Rust-only.
+    pub read_again: bool,
+    /// What they say has been acted on (a switch, a spill) since the list
+    /// was first read. Rust-only.
+    pub acted: bool,
     /// Switches sessions: set by the screens that host them.
     pub switcher: Option<Switcher>,
     /// Hands a session's conversation over to a new one that starts as

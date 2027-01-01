@@ -11,6 +11,7 @@ use rush_core::adapter::{
 };
 use rush_core::agent::{Agent, State};
 use rush_core::usage::{Quota, Reading, Window};
+use rush_draw::{App, Canvas, Loop, Msg, Step};
 use rush_state::vault::{FoundLogin, FoundLogins, LoginKeeper, Restored};
 use rush_state::{Config, Login, SignIn, Store};
 
@@ -23,6 +24,7 @@ use super::logins::{
 use super::state::{LoginView, accounts, cfg, cfg_mut, peek, set_store};
 use crate::frame::messages::SayKind;
 use crate::model::Model;
+use crate::worker::Note;
 
 const NOW: i64 = 1_793_190_896_789;
 
@@ -34,6 +36,8 @@ struct Fake {
     fail: Option<String>,
     /// What refresh_login reads.
     reading: Mutex<Reading>,
+    /// The login whose reading comes only once this is let go.
+    slow: Option<(String, Mutex<std::sync::mpsc::Receiver<()>>)>,
 }
 
 impl Fake {
@@ -58,6 +62,9 @@ impl LoginKeeper for Fake {
     }
     fn refresh_login(&self, _: &str, _: &Config, l: &Login, _: bool) -> Reading {
         self.note(format!("refresh {}", l.id));
+        if let Some((_, go)) = self.slow.as_ref().filter(|s| s.0 == l.id) {
+            let _ = go.lock().unwrap().recv();
+        }
         self.reading.lock().unwrap().clone()
     }
     fn renew_login(&self, _: &Config, l: &Login) -> Result<(), String> {
@@ -705,7 +712,10 @@ fn a_failed_reading_says_why() {
     assert_eq!(q(&m).windows.len(), 2, "the last numbers kept");
     assert_eq!(q(&m).fetched_at, NOW - 5 * hour);
     assert_eq!(q(&m).problem, rush_core::usage::EXPIRED);
-    let lv = peek(&m).logins[0].clone();
+    let mut lv = peek(&m).logins[0].clone();
+    for (w, l) in lv.quota.windows.iter_mut().zip(["5h", "7d"]) {
+        w.label = l.into();
+    }
     let row = &super::rows::AcctRow {
         kind: super::look::LOGINS_KIND.into(),
         q: lv.quota.clone(),
@@ -716,11 +726,67 @@ fn a_failed_reading_says_why() {
         super::rows::problem(&m, row),
         "sign-in expired · r refreshes it"
     );
-    let l = super::rows::limits(&m, row, 26, 26).plain();
-    assert!(
-        l.contains("sign-in expired · r refreshes it · last read"),
-        "{l}"
+    let l = super::rows::limits(&m, row, 40, 40).plain();
+    assert_eq!(
+        l.trim_end(),
+        "! sign-in expired · r refreshes it · 5h 10%  7d 20% · read 5h ago"
     );
+}
+
+/// Runs the model's loop until done says so.
+fn run_until(m: &mut Model, lp: &Loop<Note>, done: impl Fn(&mut Model) -> bool) {
+    struct Until<'a, F>(&'a mut Model, F);
+    impl<F: Fn(&mut Model) -> bool> App<Note> for Until<'_, F> {
+        fn update(&mut self, msg: Msg<Note>) -> Step {
+            let s = self.0.update(msg);
+            if (self.1)(self.0) { Step::Quit } else { s }
+        }
+        fn draw(&mut self, c: &mut Canvas) {
+            self.0.draw(c);
+        }
+    }
+    if !done(m) {
+        lp.run_with(&mut Until(m, done), |_| Ok(())).unwrap();
+    }
+}
+
+/// Each login's limits show as they're read: one that doesn't answer holds
+/// none of the others. Before the list has been read they only show, and
+/// the first reading after it acts on them though they're the same.
+#[test]
+fn a_slow_login_holds_none_of_the_others() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let (mut m, k, _d) = model(Fake {
+        slow: Some(("b".into(), Mutex::new(wait))),
+        ..Fake::default()
+    });
+    *k.reading.lock().unwrap() = Reading {
+        windows: quota(10.0, 20.0).windows,
+        fetched_at: NOW,
+        ..Reading::default()
+    };
+    for id in ["a", "b", "c"] {
+        cfg_mut(&mut m).logins.push(login(id));
+    }
+    let lp: Loop<Note> = Loop::new();
+    m.tx = Some(lp.sender());
+    let read = |m: &Model| -> Vec<String> {
+        peek(m)
+            .logins
+            .iter()
+            .filter(|l| l.quota.fetched_at != 0)
+            .map(|l| l.id.clone())
+            .collect()
+    };
+    super::logins::fetch_usage(&mut m);
+    run_until(&mut m, &lp, |m| read(m).len() == 2);
+    assert_eq!(read(&m), ["a", "c"], "b hasn't answered");
+    go.send(()).unwrap();
+    run_until(&mut m, &lp, |m| read(m).len() == 3);
+    assert!(!peek(&m).acted, "acted on before the list was read");
+    m.loaded = true;
+    super::state::read(&mut m);
+    run_until(&mut m, &lp, |m| peek(m).acted);
 }
 
 /// A following rush's network-back re-read never refreshes a sign-in on

@@ -240,6 +240,7 @@ pub fn start(
     // (listcache.rs).
     if hosted.is_none() {
         listcache::load(m);
+        screens::accounts::state::load_now(m);
     }
     // Your top bar from the first frame, not the default's gauges first.
     screens::bars::load_now(m);

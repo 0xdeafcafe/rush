@@ -267,9 +267,11 @@ fn home_name(m: &Model) -> String {
 /// (fetchLoginUsage). Go left out the one in use, read through ~/.claude;
 /// but after a switch new sessions run on a login in its own home while
 /// ~/.claude stays signed in as the old one, so the login in use was never
-/// read and its row said "not read since". Each login is asked at most
-/// once per USAGE_EVERY whichever way it's read, so reading it here too
-/// costs nothing. Rust-only.
+/// read and its row stayed old. Each login is asked at most once per
+/// USAGE_EVERY whichever way it's read, so reading it here too costs
+/// nothing. Each is read on its own and shown as it lands: one whose
+/// sign-in is dead or whose answer is slow holds none of the others.
+/// Rust-only.
 fn refresh_logins(m: &mut Model) {
     let Some(k) = keeper(m) else { return };
     let c = cfg(m).clone();
@@ -277,25 +279,21 @@ fn refresh_logins(m: &mut Model) {
     if logins.is_empty() {
         return;
     }
-    m.later(
-        move || {
-            let path = rush_state::dir().join("usage.json");
-            logins
-                .iter()
-                .map(|lg| {
-                    let u = k.refresh_login(&path.to_string_lossy(), &c, lg, false);
-                    (lg.usage_key(), u)
-                })
-                .collect::<Vec<_>>()
-        },
-        |m, got| {
-            for (key, u) in got {
+    for lg in logins {
+        let (k, c) = (k.clone(), c.clone());
+        m.later(
+            move || {
+                let path = rush_state::dir().join("usage.json");
+                let u = k.refresh_login(&path.to_string_lossy(), &c, &lg, false);
+                (lg.usage_key(), u)
+            },
+            |m, (key, u)| {
                 super::state::set_fetched(m, key, u);
-            }
-            read(m);
-            Out::Idle
-        },
-    );
+                read(m);
+                Out::Idle
+            },
+        );
+    }
 }
 
 /// Makes to the login new sessions run as, in its home; ~/.claude stays
