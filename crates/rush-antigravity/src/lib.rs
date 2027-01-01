@@ -4,6 +4,7 @@
 //! Port of internal/adapters/antigravity/antigravity.go:1-121 and the
 //! files beside it.
 
+mod account;
 mod catalog;
 mod conn;
 mod history;
@@ -16,13 +17,15 @@ use std::process::Command as Cmd;
 use std::sync::Arc;
 
 use rush_core::adapter::{
-    self, AccountSummary, AccountSummaryReader, Authenticator, Choice, Choices, Chooser, Conn,
-    Driver, Feature, Features, Follow, HistoryFollower, HistoryReader, KeyChecker, Kind, Level,
-    Made, ModelLister, Once, OnceReader, Profile, Programmer, Published, Publisher, Registry,
-    RunnerSnapshot, Session, Sink, Spawnable, StartOptions, Support, TailReader, TranscriptLocator,
+    self, Account, AccountSummary, AccountSummaryReader, Authenticator, Choice, Choices, Chooser,
+    Conn, Driver, Feature, Features, Follow, HistoryFollower, HistoryReader, KeyChecker, Kind,
+    Level, Made, ModelLister, Once, OnceReader, Profile, Programmer, Published, Publisher,
+    QuotaSource, Registry, RunnerSnapshot, Session, Sink, Spawnable, StartOptions, Support,
+    TailReader, TranscriptLocator,
 };
 use rush_core::event::Event;
 use rush_core::time::Ms;
+use rush_core::usage::Quota;
 
 pub use conn::AgyConn;
 
@@ -106,7 +109,7 @@ fn features() -> Features {
         ),
         (
             Quota,
-            n.with("use /usage in Antigravity; Gemini Code Assist limits do not apply"),
+            y.clone().with("the plan's limits, as agy usage gives them"),
         ),
         (
             History,
@@ -159,6 +162,7 @@ impl adapter::Adapter for Antigravity {
         authenticator: Authenticator,
         key_checker: KeyChecker,
         account_summary_reader: AccountSummaryReader,
+        quota_source: QuotaSource,
         model_lister: ModelLister,
         runner_snapshot: RunnerSnapshot,
     );
@@ -239,32 +243,58 @@ impl Authenticator for Antigravity {
                 "Antigravity CLI is not installed: install agy from antigravity.google",
             ));
         }
-        Ok(Cmd::new(bin))
+        let mut cmd = Cmd::new(bin);
+        cmd.arg("login");
+        Ok(cmd)
     }
 }
 
 impl KeyChecker for Antigravity {
+    /// Whether agy is signed in, and its models listed again while it is.
+    /// One signed in whose models can't be read now is still signed in.
     fn check_key(&self, _: &Profile) -> adapter::Result<()> {
-        catalog::models_output(&self.bin())
-            .map(|_| ())
-            .map_err(says)
+        let bin = self.bin();
+        match account::status(&bin) {
+            account::Status::Out => Err(says(account::SIGNED_OUT)),
+            account::Status::In { .. } => {
+                let _ = catalog::models_output(&bin);
+                Ok(())
+            }
+            account::Status::Unknown => catalog::models_output(&bin).map(|_| ()).map_err(says),
+        }
+    }
+}
+
+impl QuotaSource for Antigravity {
+    fn quota(&self, _: &Profile, _: &Account) -> adapter::Result<Quota> {
+        account::quota(&self.bin()).map_err(says)
     }
 }
 
 impl AccountSummaryReader for Antigravity {
     fn account_summary(&self, p: &Profile) -> AccountSummary {
-        if let Err(e) = self.check_key(p) {
-            return AccountSummary {
-                status: e.to_string(),
+        match account::status(&self.bin()) {
+            account::Status::In { email, method } => AccountSummary {
+                signed_in: true,
+                email,
+                method,
                 ..AccountSummary::default()
-            };
-        }
-        AccountSummary {
-            signed_in: true,
-            status: "Antigravity account available".into(),
-            method: "native sign-in".into(),
-            note: "Identity and plan are managed by Antigravity".into(),
-            ..AccountSummary::default()
+            },
+            account::Status::Out => AccountSummary {
+                status: account::SIGNED_OUT.into(),
+                ..AccountSummary::default()
+            },
+            account::Status::Unknown => match self.check_key(p) {
+                Ok(()) => AccountSummary {
+                    signed_in: true,
+                    note: "This agy is too old to say which Google account: agy update".into(),
+                    ..AccountSummary::default()
+                },
+                Err(e) => AccountSummary {
+                    status: e.to_string(),
+                    ..AccountSummary::default()
+                },
+            },
         }
     }
 }
