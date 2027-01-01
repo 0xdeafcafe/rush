@@ -15,7 +15,7 @@ use std::rc::Rc;
 use rush_core::adapter::{self, Feature, Support};
 use rush_core::text::Line;
 
-use super::acct::{self, accounts, health_lines, use_of, window_lines};
+use super::acct::{self, accounts, use_of, window_lines};
 use super::apis;
 use super::catalog;
 use super::common::{
@@ -23,6 +23,7 @@ use super::common::{
     model_takes, models, pays_by_key, prov_label, prov_of, reg, start_on,
 };
 use super::form::{self, Section, Setting, flat, row_at};
+use super::standing::{Signed, account_lines, health_lines, signed};
 use super::workspace::Geometry;
 use super::{
     PAGE_CONFIG, PAGE_PROVIDERS, Page, config, config_mut, dialog, dialog_mut, open_dialog,
@@ -131,6 +132,29 @@ pub fn picked(m: &Model) -> String {
         .unwrap_or_default()
 }
 
+/// Runs change, which may move a provider between the list's groups (one
+/// signed in comes up, one signed out goes down), with the same provider
+/// still picked after it: an answer that lands while you read one's page,
+/// or go down the list, never shows you another's.
+pub fn keeping_picked<T>(m: &mut Model, change: impl FnOnce(&mut Model) -> T) -> T {
+    let on = m
+        .kept
+        .peek::<super::State>()
+        .and_then(|s| s.dialog.as_ref())
+        .is_some_and(|d| d.page == PAGE_PROVIDERS);
+    let before = on.then(|| picked(m));
+    let out = change(m);
+    if let Some(i) = before.and_then(|id| items(m).iter().position(|x| *x == id)) {
+        let d = dialog_mut(m);
+        if d.inside {
+            d.pick = i;
+        } else {
+            d.cursor = i;
+        }
+    }
+    out
+}
+
 /// Goes into provider id on Providers, when it's there (openItem).
 pub fn open_item(m: &mut Model, id: &str) {
     if let Some(i) = items(m).iter().position(|x| x == id) {
@@ -200,6 +224,14 @@ pub fn key(m: &mut Model, s: &str) -> Out {
             // For its Models, off the UI.
             let k = prov_kind(m, &it);
             load_models(m, &k);
+            // Its own program may have signed in or out since.
+            if !pays_by_key(&it)
+                && reg()
+                    .get(&k)
+                    .is_some_and(|a| a.account_summary_reader().is_some())
+            {
+                (accounts().find_sign_ins)(m);
+            }
             Out::Draw
         }
         "*" | "space" => {
@@ -417,21 +449,16 @@ pub fn head(m: &Model, id: &str, w: usize) -> Vec<Line> {
         }
         out.push(l);
     }
-    out.extend(health_lines(m, &k, &label));
     if key {
+        // With no key yet, what its harness's requests came to is the
+        // subscription's.
+        if set_up(m, id) {
+            out.extend(health_lines(m, &k, &label));
+        }
         return out; // no account or limits: every token is paid for
     }
-    let why = (accounts().why)(m, &k);
-    if !why.is_empty() {
-        let mut l = label("account");
-        l.spans.push(sp("✗ not signed in", RED));
-        l.spans.push(sp(format!(" · {why}"), DIM));
-        out.push(l);
-    } else if !super::common::switches(&k) && !u.in_use.q.email.is_empty() {
-        let mut l = label("account");
-        l.spans.push(sp(u.in_use.q.email.clone(), DIM));
-        out.push(l);
-    }
+    out.extend(account_lines(m, &k, &label));
+    out.extend(health_lines(m, &k, &label));
     let q = &u.in_use.q;
     if !q.plan.is_empty() && k == super::common::LOGINS_KIND {
         // The plan the account in use is on, as Anthropic named it.
@@ -439,7 +466,8 @@ pub fn head(m: &Model, id: &str, w: usize) -> Vec<Line> {
         l.spans.push(sp(q.plan.clone(), DIM));
         out.push(l);
     }
-    if q.windows.is_empty() && q.balance.is_empty() && q.problem.is_empty() {
+    let silent = q.windows.is_empty() && q.balance.is_empty() && q.problem.is_empty();
+    if silent && signed(m, &k) != Signed::Out {
         let mut l = label("limits");
         join(&mut l, acct::limits(m, &u.in_use, w.saturating_sub(10), 0));
         out.push(l);
@@ -523,7 +551,7 @@ pub fn provider_form(m: &Model, id: &str) -> Vec<Section> {
     {
         secs.push(a);
     }
-    if let Some(auth) = super::harnesses::native_auth_section(m, &k) {
+    if let Some(auth) = super::harnesses::native_auth_section(m, &k, true) {
         secs.push(auth);
     }
     if reg().billed(id).0 == "ollama" {

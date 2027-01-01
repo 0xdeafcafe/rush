@@ -65,7 +65,7 @@ speed or memory claim has a number behind it.
 | `rush-claude` | Claude Code adapter (`Claude`, rush_core's Adapter): discovery, transcripts, spend, preview, history; its tools and messages as rush's | `internal/adapters/claude`                 |
 | `rush-codex`  | Codex adapter (`Codex`): rollouts read back and followed as events, threads found, a live thread in its own `codex app-server` (`Conn`), limits, resets, models, sign-ins | `internal/adapters/codex`                  |
 | `rush-pi`     | Pi adapter (`Pi`): `pi --mode rpc` run headless (a Driver), its session files listed (live: written in the last 2 min), read back as the branch of the tree they're on — sliced, and followed with a reset when the branch changes | `internal/adapters/pi` |
-| `rush-antigravity` | Antigravity adapter (`Antigravity`): agy in its persistent stream-json mode, the history rush keeps of it under `antigravity-history/` (read, tailed, followed), its model catalog snapshot | `internal/adapters/antigravity` |
+| `rush-antigravity` | Antigravity adapter (`Antigravity`): agy in its persistent stream-json mode, the history rush keeps of it under `antigravity-history/` (read, tailed, followed), its model catalog snapshot, who agy is signed in as and how much of the plan is used, as agy itself says (`account.rs`: `agy login --status`, `agy usage --json`) | `internal/adapters/antigravity` |
 | `rush-fleet`  | the list's rows from every adapter in the registry; what a row's state means | `internal/fleet`                           |
 | `rush-host`   | the host: the process a rush-mode session lives in (`rush host run <id>`), its socket protocol, the UI's client to it, its per-agent watching (sleep, away, stalls, hung shells, long tasks, answers spawned agents owe), spawn_agent's agents, and rush's own tools served to each session (agtools.rs: in process, or `rush mcp-tools` over stdio); `rush spawn` (a headless session standing in for claude -p or codex exec) is the binary's | `internal/host`, cmd/rush's host commands |
 | `rush-draw`   | the thin drawing layer; the only crate that knows ratatui     | (bubbletea / ultraviolet)                  |
@@ -605,7 +605,7 @@ Claude, fleet, the other adapters) builds on these.
   sign-in can't be refreshed says why (revoked, or in use by a running
   Claude Code) until the next try, not "sign-in expired"; and a failed
   reading's reason is kept beside the last one in usage.json, so the
-  rows say it rather than only "not read since" (oauth.rs, usage.rs).
+  rows say it beside the numbers that still stand (oauth.rs, usage.rs).
   A failed request (not a sign-in's own trouble) is also kept there as
   one more failure in a row with when, as quotas.json keeps other
   agents' (`usage::refresh`): every process then waits
@@ -4425,6 +4425,23 @@ is made. Everything below is in `rush_ui::frame`.
   settings-file section is left for an agent that offers only a
   SettingsPage.
 
+- **Models › Providers says who is signed in first** (`standing.rs`, one
+  top section for every provider paid by a subscription; Rust-only). An
+  `account` line: signed in or not, as whom, on which machine (rush may
+  be open over ssh); for the logins agent how many accounts, which one
+  new sessions run on, and which need signing in again. Then how its
+  requests go, from health.json (`health::standing`): a login rush keeps
+  answers for itself; a record under any other name (a folder's, a
+  forgotten login's) counts only until something else of that harness has
+  answered, as nothing clears it once its sessions run on a saved login.
+  A "signed out" failure of an agent signed in again is said as over,
+  with what it was. The last answer is rewritten once it is an hour old
+  (`ANSWERED_EVERY`), so "last answer" is right to the hour. An agent
+  that signs in by itself has Sign in first when signed out, else Check
+  again and Switch account; it is asked again each time its page opens.
+  Its `AccountSummaryReader` and `QuotaSource` are all a new one needs.
+  An answer that moves a provider up or down the list keeps the same one
+  picked (`providers::keeping_picked`).
 - **Plugins on screen** (`screens/plugin_ui`). Everything plugins add
   goes through `rush_plugind::hooks::Client`, kept in `m.plugins()`
   (`Plugins`) with a `Disk` for what's read and changed on disk
@@ -4608,10 +4625,21 @@ is made. Everything below is in `rush_ui::frame`.
   (`accounts::state::readings`), others' from quotas.json; `fetch.rs`
   reads both again every `usage::EVERY` with a loop running, on a
   wake-up of its own (`arm`, Rust-only: the list is read again only when
-  something changes, so on an idle machine nothing was read, rows aged
-  into "not read since", and a sign-in nothing used was never renewed,
+  something changes, so on an idle machine nothing was read, rows grew
+  old, and a sign-in nothing used was never renewed,
   a read being what renews one), every saved login among them, the one
-  in use too (after a switch it isn't ~/.claude's). A Claude
+  in use too (after a switch it isn't ~/.claude's). Each account is a
+  job of its own (`read_one`), shown as it lands, so a slow or dead
+  login holds none of the others; no round starts before rush's config
+  is loaded, which would leave the logins for the next one. The saved
+  logins and their last readings come from disk as the window opens
+  (`accounts::state::load_now`), not with the first reading of the
+  list: with 6,000 transcripts and a fifth of a core, Models ›
+  Providers shows its accounts 0.35 s after it opens, where waiting for
+  the list took 19.5 s. What moves sessions between accounts waits for
+  that first reading. A reading older than 15 minutes shows its age and
+  the numbers whose window hasn't reset since ("7d 63% · read 6h ago"),
+  after why the last try failed when it did (`acct::old_limits`). A Claude
   plan without a 5-hour limit (Anthropic's top plan, since Go): its
   5-hour window, absent, null or sent with no reset time, is read as
   none (`rush_claude::usage::Window::five_hour`, also on usage.json

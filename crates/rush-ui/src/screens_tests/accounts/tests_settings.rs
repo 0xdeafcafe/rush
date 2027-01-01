@@ -114,7 +114,7 @@ fn who_each_agent_is_signed_in_as() {
     let rows = crate::screens::settings::harnesses::native_account_rows(&m, "pi");
     assert_eq!(
         (rows[0].label.as_str(), rows[0].value.as_str()),
-        ("Status", "not checked")
+        ("Status", "checking…")
     );
 
     took_sign_ins(
@@ -141,11 +141,11 @@ fn who_each_agent_is_signed_in_as() {
     assert_eq!(
         got,
         [
-            ("Status", "credentials available"),
+            ("Status", "signed in"),
             ("Email", "me@example.com"),
             ("Plan", "Pro"),
             ("Sign-in method", "OAuth"),
-            ("Refresh account and models", ""),
+            ("Check again", ""),
         ]
         .map(|(a, b)| (a.to_string(), b.to_string()))
     );
@@ -161,6 +161,86 @@ fn who_each_agent_is_signed_in_as() {
     );
     assert_eq!((a.why)(&m, "pi"), "not signed in");
     assert!(!(a.signed_in)(&m, "pi"));
+}
+
+/// A provider's page says first whether it's signed in and as whom, then
+/// what its last failure was and whether it matters now.
+#[test]
+fn a_provider_page_answers_first() {
+    use crate::screens::settings::standing::{account_lines, health_lines};
+    let (mut m, _, _d) = model();
+    let label = |_: &str| rush_core::text::Line::new();
+    let page = |m: &Model| -> Vec<String> {
+        let mut l = account_lines(m, "pi", &label);
+        l.extend(health_lines(m, "pi", &label));
+        // The machine's own name is whatever it is here.
+        let here = rush_remote::config::hostname();
+        l.iter().map(|l| l.plain().replace(&here, "HERE")).collect()
+    };
+    let hour = 3_600_000;
+    let at = |ms: i64| rush_state::Time::from_ms(ms);
+    rush_state::health::failed("pi/Pi", "authentication failed", at(m.now - 30 * hour));
+    assert_eq!(
+        page(&m),
+        ["checking…", "✗ signed out · failing, last 30h ago"]
+    );
+    let took = |m: &mut Model, signed_in: bool| {
+        took_sign_ins(
+            m,
+            SignIns {
+                kind: "pi".into(),
+                summary: Some(AccountSummary {
+                    signed_in,
+                    email: if signed_in { "you@example.com" } else { "" }.into(),
+                    plan: if signed_in { "Pro" } else { "" }.into(),
+                    ..AccountSummary::default()
+                }),
+                err: (!signed_in).then(|| "run pi to sign in".into()),
+                ..SignIns::default()
+            },
+        );
+    };
+    took(&mut m, false);
+    assert_eq!(
+        page(&m),
+        [
+            "✗ signed out on HERE · run pi to sign in",
+            "✗ signed out · failing, last 30h ago"
+        ]
+    );
+    took(&mut m, true);
+    assert_eq!(
+        page(&m),
+        [
+            "✓ signed in as you@example.com · on HERE",
+            "Pro",
+            "✓ signed in again · the last failure, 30h ago, was: signed out"
+        ]
+    );
+    rush_state::health::answered("pi/Pi", at(m.now - 2 * hour));
+    assert_eq!(page(&m)[2], "✓ answering · last answer 2h ago");
+}
+
+/// What moves a provider up or down the list keeps the same one picked,
+/// its page open or only the cursor on it.
+#[test]
+fn a_list_that_moves_keeps_the_one_picked() {
+    use crate::screens::settings::{PAGE_PROVIDERS, dialog_mut, open_dialog, providers};
+    let (mut m, _, _d) = model();
+    let api = |id: &str| rush_state::config::Api {
+        id: id.into(),
+        name: id.into(),
+        ..Default::default()
+    };
+    cfg_mut(&mut m).apis = vec![api("first"), api("second")];
+    open_dialog(&mut m, PAGE_PROVIDERS);
+    providers::open_item(&mut m, "second");
+    providers::keeping_picked(&mut m, |m| cfg_mut(m).apis.reverse());
+    assert_eq!(providers::picked(&m), "second");
+    let d = dialog_mut(&mut m);
+    (d.inside, d.cursor) = (false, d.pick);
+    providers::keeping_picked(&mut m, |m| cfg_mut(m).apis.reverse());
+    assert_eq!(providers::picked(&m), "second");
 }
 
 /// The order the logins are spent in: the one in use, then the rest by

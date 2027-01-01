@@ -295,6 +295,16 @@ pub fn clock(at: Ms, now: Ms, week: bool) -> String {
     hm
 }
 
+/// Why an account has never had its limits read: of several, only the one
+/// in use is read; an agent with one sign-in of its own is asked all along.
+pub fn unread(a: Option<&rush_core::adapter::AdapterRef>) -> &'static str {
+    if a.is_some_and(|a| a.accounts().is_some()) {
+        "read while it's in use"
+    } else {
+        "not read yet"
+    }
+}
+
 /// An account's first two windows, each a labelled meter, or its
 /// balance, or why there are none (limits).
 pub fn limits(m: &Model, r: &AcctRow, w1: usize, w2: usize) -> Line {
@@ -318,7 +328,7 @@ pub fn limits(m: &Model, r: &AcctRow, w1: usize, w2: usize) -> Line {
             } else if q.fetched_at == 0 && r.current {
                 line([sp("fetching…", FAINT)])
             } else if q.fetched_at == 0 {
-                line([sp("read while it's in use", FAINT)])
+                line([sp(unread(reg().get(&r.kind).as_ref()), FAINT)])
             } else {
                 line([sp("no reading", FAINT)])
             }
@@ -331,19 +341,7 @@ pub fn limits(m: &Model, r: &AcctRow, w1: usize, w2: usize) -> Line {
     }
     let now = m.now;
     if now - q.fetched_at > 3 * usage::EVERY.as_millis() as Ms {
-        // With its day when that wasn't today (Rust-only: Go gave the
-        // clock alone).
-        let at = clock(
-            q.fetched_at,
-            q.fetched_at,
-            !crate::model::same_day(q.fetched_at, now),
-        );
-        let why = if q.problem.is_empty() {
-            format!("not read since {at}")
-        } else {
-            format!("{} · last read {at}", q.problem)
-        };
-        return fit(line([sp("! ", YELLOW), sp(why, DIM)]), w1 + w2);
+        return fit(old_limits(&q, now), w1 + w2);
     }
     let mut out = Line::new();
     // A plan without a 5-hour limit says so where that meter would be, so
@@ -371,6 +369,31 @@ pub fn limits(m: &Model, r: &AcctRow, w1: usize, w2: usize) -> Line {
         join(&mut cell, reset_in(win.resets_at, now));
         join(&mut out, fit(cell, cw));
     }
+    out
+}
+
+/// Limits read a while ago: why they couldn't be read since, then the
+/// numbers still standing (a window that has reset since says nothing) and
+/// how old they are. Rust-only.
+pub fn old_limits(q: &Quota, now: Ms) -> Line {
+    let mut out = Line::new();
+    if !q.problem.is_empty() {
+        out.spans.push(sp(format!("! {} · ", q.problem), YELLOW));
+    }
+    let standing: Vec<String> = q
+        .windows
+        .iter()
+        .filter(|w| w.resets_at == 0 || w.resets_at > now)
+        .map(|w| format!("{} {:.0}%", w.label, w.percent))
+        .collect();
+    if standing.is_empty() {
+        out.spans.push(sp("last read ", FAINT));
+    } else {
+        out.spans.push(sp(standing.join("  "), DIM));
+        out.spans.push(sp(" · read ", FAINT));
+    }
+    out.spans
+        .push(sp(format!("{} ago", age(now - q.fetched_at)), FAINT));
     out
 }
 
@@ -406,7 +429,7 @@ pub fn window_lines(q: &Quota, now: Ms, label: &dyn Fn(&str) -> Line) -> Vec<Lin
         l.spans.push(sp(q.balance.clone(), TEXT));
         out.push(l);
     }
-    if q.windows.is_empty() && !q.problem.is_empty() {
+    if !q.problem.is_empty() {
         let mut l = label("limits");
         l.spans.push(sp(q.problem.clone(), YELLOW));
         out.push(l);
@@ -439,59 +462,6 @@ pub fn expired(q: &Quota) -> bool {
     q.problem.contains(usage::EXPIRED)
 }
 
-/// Harness k's logins as every rush session saw their turns end: a line
-/// for each one failing, else one saying when it last answered
-/// (healthLines).
-pub fn health_lines(m: &Model, k: &str, label: &dyn Fn(&str) -> Line) -> Vec<Line> {
-    use rush_state::health;
-    let harness = reg().current_kind(k).0;
-    // As read off the UI thread (read_health); with no loop to read it
-    // on (tests, --render), here.
-    let all = match m.kept.peek::<super::State>().and_then(|s| s.health.clone()) {
-        Some(a) => a,
-        None if m.sender().is_none() => health::load(),
-        None => Default::default(),
-    };
-    let mut keys: Vec<&String> = all.keys().collect();
-    keys.sort();
-    let mut out = Vec::new();
-    let mut answered: Ms = 0;
-    for key in keys {
-        let (h, acct) = health::split(key);
-        if h != harness {
-            continue;
-        }
-        let e = &all[key];
-        match e.state() {
-            health::State::Failing => {
-                let mut l = label("health");
-                l.spans.push(sp(format!("✗ {}", e.error), RED));
-                l.spans.push(sp(
-                    format!(
-                        " · {} · failing {}",
-                        account_named(m, acct),
-                        age(m.now - e.failed.to_ms())
-                    ),
-                    DIM,
-                ));
-                out.push(l);
-            }
-            health::State::Ok => answered = answered.max(e.ok.to_ms()),
-            _ => {}
-        }
-    }
-    if out.is_empty() && answered > 0 {
-        let mut l = label("health");
-        l.spans.push(sp("✓ answering", GREEN));
-        l.spans.push(sp(
-            format!(" · last answer {} ago", age(m.now - answered)),
-            FAINT,
-        ));
-        out.push(l);
-    }
-    out
-}
-
 /// The logins' health read again off the UI thread, while Providers is
 /// open: as it opens and with each reading of the list (Rust-only; it
 /// was read on every frame, its file looked at and parsed again once it
@@ -521,17 +491,6 @@ pub fn read_health(m: &mut Model) {
         st.health = Some(all);
         Out::Draw
     });
-}
-
-/// A health record's account as you know it: a login's name, by its
-/// uuid, else the profile it names (accountNamed).
-fn account_named(m: &Model, acct: &str) -> String {
-    config(m)
-        .logins
-        .iter()
-        .find(|l| l.id == acct)
-        .map(|l| l.name.clone())
-        .unwrap_or_else(|| acct.to_string())
 }
 
 /// When each of a reading's windows resets, by the clock and how long

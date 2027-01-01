@@ -48,6 +48,7 @@ pub mod qr;
 pub mod remote;
 pub mod sample;
 pub mod sheets;
+pub mod standing;
 pub mod statusline;
 pub mod updates;
 pub mod usage;
