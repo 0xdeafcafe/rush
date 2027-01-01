@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 
 use rush_core::adapter::Registry;
 use rush_core::event::Event;
-use rush_host::client::{Client, ClientError, await_line, ensure, read_info, resting};
+use rush_host::client::{
+    Client, ClientError, TAKEN_WITHIN, await_line, ensure, read_info, resting,
+};
 use rush_host::events::log_event;
 use rush_host::{Config, Info, Line, alive};
 use rush_remote::{Session as View, StartRequest};
@@ -36,8 +38,8 @@ pub const USAGE: &str = "rush session: run rush-mode sessions without the view
         [--prompt-file F] [--image PATH]... [--env K=V]... [--meta k=v]...
         [--binary PATH] [--model M] [--effort E] [--permission-mode M] [--json]
 
-  --agent is the agent to run: claude, codex, copilot, gemini, kimi, opencode
-  or vibe. Without it, the session's profile picks: --profile names one,
+  --agent is the agent to run: claude, codex, copilot, gemini, grok, kimi,
+  opencode or vibe. Without it, the session's profile picks: --profile names one,
   else the folder's rule or the default profile says.
   rush session send <id> [--now] [--image PATH]...   message text on stdin; into the
         turn under way, or with --now stopping it
@@ -1171,7 +1173,7 @@ fn send_once(
     }
     let mut failed = None;
     let want = exchange.as_ref().map(|e| e.id.clone());
-    await_line(&c, Duration::from_secs(5), |l| match l {
+    await_line(&c, TAKEN_WITHIN, |l| match l {
         Line::Error(s) => {
             failed = Some(s.clone());
             true

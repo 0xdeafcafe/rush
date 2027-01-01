@@ -1405,6 +1405,10 @@ pub fn resting(err: &ClientError) -> bool {
     }
 }
 
+/// How long a host may take to take a message: its agent may have to start
+/// and load the conversation first. One that's gone closes the connection.
+pub const TAKEN_WITHIN: Duration = Duration::from_secs(60);
+
 /// Gives session id the exchange, waking it if it rests, and returns once
 /// its host has taken it: sent on, or queued.
 pub fn deliver(id: &str, e: &Exchange, now: bool) -> Result<()> {
@@ -1435,7 +1439,7 @@ fn deliver_once(id: &str, e: &Exchange, now: bool) -> Result<bool> {
     await_line(&c, Duration::from_secs(10), |l| matches!(l, Line::Info(_)))?;
     c.send_exchange(e.clone(), now)?;
     let (mut failed, mut queued) = (None, false);
-    await_line(&c, Duration::from_secs(5), |l| match l {
+    await_line(&c, TAKEN_WITHIN, |l| match l {
         Line::Error(s) => {
             failed = Some(s.clone());
             true
