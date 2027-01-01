@@ -1,6 +1,6 @@
 {
  "commit": "6304d820e95cf12f15b048a1ee260319f5d154e1",
- "at": "2026-12-31T04:55:11Z",
+ "at": "2027-01-01T04:58:42Z",
  "metrics": {
   "binary: rush, release": {
    "kind": "binary",
@@ -696,6 +696,7 @@
   "render 3000 turns w120: cold frame at the end, bytes",
   "render 3000 turns w120: cold jump to the top (window), bytes",
   "render 3000 turns w120: normal: cold frame at the end, bytes",
+  "ui: footprint",
   "ui: threads"
  ]
 }
