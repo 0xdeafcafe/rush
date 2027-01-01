@@ -64,6 +64,17 @@ fn a_stopped_rush_session_reads_as_its_host_left_it() {
     assert!(f.contains("send to resume"), "{f}");
 }
 
+/// One whose agent alone keeps the conversation (Steer has no History)
+/// says so, rather than that it's being read.
+#[test]
+fn a_stopped_session_rush_cant_read_says_so() {
+    let (mut m, _) = stopped(false);
+    m.session.as_mut().unwrap().read = false;
+    let f = screen(&mut m).join("\n");
+    assert!(f.contains("comes back with your next message"), "{f}");
+    assert!(!f.contains("reading the conversation"), "{f}");
+}
+
 /// The box's top edge says its permission mode on the right, stopped or
 /// not (rushmode.go:3725 b.topR).
 #[test]
