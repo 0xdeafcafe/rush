@@ -40,7 +40,7 @@ const YOLO: &str = "yolo";
 const MODELS: [(&str, &str, [f64; 3]); 3] = [
     (
         "grok-4.7",
-        "xAI's most capable, for complex coding and knowledge work",
+        "the most capable Grok, for complex coding and knowledge work",
         [2.0, 0.5, 6.0],
     ),
     ("grok-4.6", "the one before Grok 4.7", [2.0, 0.5, 6.0]),
