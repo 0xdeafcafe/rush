@@ -138,7 +138,8 @@ fn signed_out(m: &Model, r: &AcctRow) -> bool {
 /// How agent k's requests go, as every rush session saw its turns end: a
 /// line for each account failing now, else when one last answered. A
 /// failure something has answered since isn't news, nor is a signed-out
-/// one once it's signed in again: that one is said, and that it's over.
+/// one once it's signed in again: that one is said, and that it's over,
+/// unless it gave no reason, which tells nothing.
 pub fn health_lines(m: &Model, k: &str, label: &dyn Fn(&str) -> Line) -> Vec<Line> {
     let harness = reg().current_kind(k).0;
     // As read off the UI thread (read_health); with no loop to read it
@@ -155,7 +156,9 @@ pub fn health_lines(m: &Model, k: &str, label: &dyn Fn(&str) -> Line) -> Vec<Lin
     for (acct, e) in &st.failing {
         let ago = roughly(m.now - e.failed.to_ms());
         if back_in && e.signed_out() {
-            over = Some((e.error.clone(), ago));
+            if e.error != rush_core::failure::UNSAID {
+                over = Some((e.error.clone(), ago));
+            }
             continue;
         }
         let mut l = label("health");

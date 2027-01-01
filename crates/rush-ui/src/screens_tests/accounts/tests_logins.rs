@@ -734,7 +734,7 @@ fn a_failed_reading_says_why() {
 }
 
 /// Runs the model's loop until done says so.
-fn run_until(m: &mut Model, lp: &Loop<Note>, done: impl Fn(&mut Model) -> bool) {
+pub(super) fn run_until(m: &mut Model, lp: &Loop<Note>, done: impl Fn(&mut Model) -> bool) {
     struct Until<'a, F>(&'a mut Model, F);
     impl<F: Fn(&mut Model) -> bool> App<Note> for Until<'_, F> {
         fn update(&mut self, msg: Msg<Note>) -> Step {

@@ -53,11 +53,14 @@ pub fn load_now(m: &mut Model) {
 
 /// The accounts' page opened: who each agent is signed in as, unless it's
 /// been asked, and every limit read again that is due, without waiting for
-/// the list. Only with a loop.
+/// the list. What other windows read since this one last looked shows at
+/// once. Only with a loop.
 pub fn asked_for(m: &mut Model) {
-    if m.sender().is_none() || accounts(m).store.is_none() {
+    if m.sender().is_none() {
         return;
     }
+    ensure_store(m);
+    read(m);
     ask_sign_ins(m);
     m.act(crate::frame::ext::Act::FetchNow);
 }

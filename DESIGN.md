@@ -4448,7 +4448,8 @@ is made. Everything below is in `rush_ui::frame`.
   forgotten login's) counts only until something else of that harness has
   answered, as nothing clears it once its sessions run on a saved login.
   A "signed out" failure of an agent signed in again is said as over,
-  with what it was. The last answer is rewritten once it is an hour old
+  with what it was; one that gave no reason (`failure::UNSAID`) isn't
+  said at all then. The last answer is rewritten once it is an hour old
   (`ANSWERED_EVERY`), so "last answer" is right to the hour. An agent
   that signs in by itself has Sign in first when signed out, else Check
   again and Switch account; it is asked again each time its page opens.
@@ -4644,7 +4645,13 @@ is made. Everything below is in `rush_ui::frame`.
   in use too (after a switch it isn't ~/.claude's). Each account is a
   job of its own (`read_one`), shown as it lands, so a slow or dead
   login holds none of the others; no round starts before rush's config
-  is loaded, which would leave the logins for the next one. The saved
+  is loaded, which would leave the logins for the next one. A hosted
+  session's window reads none by itself, but shows quotas.json's as every
+  window does, the account in use under `rush_host::kind::quota_key` in
+  memory and on disk alike; Providers opening there, r and Check again
+  read them as anywhere: a reading another window took less than
+  `usage::EVERY` ago is kept, and only the rush that leads renews a
+  sign-in. The saved
   logins and their last readings come from disk as the window opens
   (`accounts::state::load_now`), not with the first reading of the
   list: with 6,000 transcripts and a fifth of a core, Models ›

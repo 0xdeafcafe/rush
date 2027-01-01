@@ -119,8 +119,11 @@ pub fn fetched_once(m: &Model) -> bool {
 
 /// Every agent's plan read again, when due or asked (r).
 fn read_again(m: &mut Model, asked: bool) {
-    // Hosted never fetches usage or quotas (model.go:556, :1125).
-    if m.sender().is_none() || m.ext.calls.hosted_id()(m).is_some() {
+    // Hosted never fetches usage or quotas by itself (model.go:556,
+    // :1125): the window that leads does. Asked there, it reads them: what
+    // another window read less than EVERY ago is kept (usage::refresh), and
+    // a sign-in is renewed only by the one that leads (lead::renews).
+    if m.sender().is_none() || !asked && m.ext.calls.hosted_id()(m).is_some() {
         return;
     }
     // Before rush's config is loaded there are no logins to read: a round
@@ -251,7 +254,7 @@ fn read_job((ad, p, kept): &Job) -> Got {
         }
         return got;
     }
-    let key = format!("{}:{}", p.kind, p.dir);
+    let key = rush_host::kind::quota_key(p);
     let a = Account {
         kind: p.kind.clone(),
         ..Account::default()
@@ -270,7 +273,7 @@ fn read_job((ad, p, kept): &Job) -> Got {
         }
         got.quotas.insert(q.account.clone(), q.clone());
     }
-    got.quotas.insert(p.dir.clone(), q);
+    got.quotas.insert(key, q);
     got
 }
 

@@ -168,7 +168,7 @@ fn who_each_agent_is_signed_in_as() {
 #[test]
 fn a_provider_page_answers_first() {
     use crate::screens::settings::standing::{account_lines, health_lines};
-    let (mut m, _, _d) = model();
+    let (mut m, _, d) = model();
     let label = |_: &str| rush_core::text::Line::new();
     let page = |m: &Model| -> Vec<String> {
         let mut l = account_lines(m, "pi", &label);
@@ -216,6 +216,16 @@ fn a_provider_page_answers_first() {
             "Pro",
             "✓ signed in again · the last failure, 30h ago, was: signed out"
         ]
+    );
+    // One that gave no reason says nothing once it's signed in again.
+    rush_state::health::failed("pi/Pi", "401", at(m.now - 29 * hour));
+    assert!(page(&m)[2].ends_with("was: 401"), "{:?}", page(&m));
+    let path = d.path().join("health.json");
+    let old = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, old.replace("\"401\"", "\"request failed\"")).unwrap();
+    assert_eq!(
+        page(&m),
+        ["✓ signed in as you@example.com · on HERE", "Pro"]
     );
     rush_state::health::answered("pi/Pi", at(m.now - 2 * hour));
     assert_eq!(page(&m)[2], "✓ answering · last answer 2h ago");
@@ -383,6 +393,62 @@ impl ResetSpender for Credits {
     }
 }
 
+/// A hosted session's window reads no limits by itself, but shows the
+/// reading every window shares, its age included, and reads them again
+/// when its providers open.
+#[test]
+fn a_hosted_window_shows_the_shared_limits() {
+    let (mut m, _, d) = model();
+    let bin = tempfile::tempdir().unwrap();
+    let p = bin.path().join("credits");
+    std::fs::write(&p, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reg = Registry::with_env(&bin.path().to_string_lossy(), &d.path().to_string_lossy());
+    reg.register(Credits(Arc::default()));
+    m.reg = reg;
+    cfg_mut(&mut m).sign_ins.push(SignIn {
+        kind: "credits".into(),
+        id: "w1".into(),
+        name: "work".into(),
+        ..SignIn::default()
+    });
+    accounts(&mut m).now.insert("credits".into(), "w1".into());
+    let shared = Quota {
+        fetched_at: NOW - HOUR,
+        windows: vec![week(63.0, 48 * HOUR)],
+        ..Quota::default()
+    };
+    rush_core::usage::record(&d.path().join("quotas.json"), "credits:/credits", &shared).unwrap();
+    crate::hosted::set(&mut m, "s1");
+    let lp: rush_draw::Loop<crate::worker::Note> = rush_draw::Loop::new();
+    m.tx = Some(lp.sender());
+    let percent = |m: &Model| -> Vec<f64> {
+        let rows = super::rows::account_rows(m);
+        let of = rows.iter().filter(|r| !r.head && r.kind == "credits");
+        of.flat_map(|r| r.q.windows.iter().map(|w| w.percent))
+            .collect()
+    };
+    super::state::load_now(&mut m);
+    super::tests_logins::run_until(&mut m, &lp, |m| !percent(m).is_empty());
+    assert_eq!(percent(&m), [63.0]);
+    let row = super::rows::account_rows(&m)
+        .into_iter()
+        .find(|r| !r.head)
+        .unwrap();
+    let shown = sacct::old_limits(&row.q, NOW).plain();
+    assert!(shown.ends_with("63% · read 1h ago"), "{shown}");
+    crate::screens::bars::fetch::on_fleet(&mut m);
+    assert!(
+        !crate::screens::bars::fetch::fetched_once(&m),
+        "by itself it reads none"
+    );
+    (sacct::accounts().opened)(&mut m);
+    super::tests_logins::run_until(&mut m, &lp, |m| percent(m) == [0.0]);
+    let kept = rush_core::usage::load(&d.path().join("quotas.json"));
+    assert_eq!(kept["credits:/credits"].windows[0].percent, 0.0);
+}
+
 /// u spends an earned reset on the account in use once you say so, and
 /// its limits are read again at once; one not in use, or with none,
 /// says why not (useReset).
@@ -444,7 +510,7 @@ fn u_spends_an_earned_reset() {
     assert_eq!(said(&m), (SayKind::Said, "work: limits reset".into()));
     let a = accounts(&mut m);
     assert_eq!(
-        a.quotas["/credits"].fetched_at,
+        a.quotas["credits:/credits"].fetched_at,
         NOW + 1,
         "read again at once"
     );

@@ -18,6 +18,7 @@ use rush_core::adapter::{Account, AdapterRef, Profile as AgentProfile};
 use rush_core::text::{Line, Span};
 use rush_core::time::Ms;
 use rush_core::usage::{self, Quota, Source, Window};
+use rush_host::kind::quota_key;
 use rush_state::{Pick, Profile, Room, Seat, SignIn};
 
 use super::look::{LOGINS_KIND, agent_name};
@@ -133,7 +134,7 @@ fn account_rows_now(m: &Model) -> Vec<AcctRow> {
                     acct: a,
                     ..AcctRow::default()
                 };
-                if let Some(pq) = st.quotas.get(&p.dir)
+                if let Some(pq) = st.quotas.get(&quota_key(&p))
                     && r.current
                     && (pq.account.is_empty() || pq.account == r.acct.key)
                     && pq.fetched_at >= r.q.fetched_at
@@ -145,7 +146,7 @@ fn account_rows_now(m: &Model) -> Vec<AcctRow> {
         } else {
             // An agent rush can't switch: its one sign-in is its own.
             if let Some(p) = profile_of(m, &ad) {
-                head.q = st.quotas.get(&p.dir).cloned().unwrap_or_default();
+                head.q = st.quotas.get(&quota_key(&p)).cloned().unwrap_or_default();
             }
             out.push(head);
         }

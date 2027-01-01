@@ -181,7 +181,7 @@ fn use_reset(m: &mut Model, r: &AcctRow) -> Out {
                 if let Some(Some(Ok(q))) = read {
                     let path = rush_host::kind::quotas_path();
                     let _ = rush_core::usage::record(&path, &rush_host::kind::quota_key(&p), &q);
-                    d.q.push((p.dir.clone(), q.clone()));
+                    d.q.push((rush_host::kind::quota_key(&p), q.clone()));
                     if !q.account.is_empty() {
                         let _ = rush_core::usage::record(&path, &q.account.clone(), &q);
                         d.q.push((q.account.clone(), q));

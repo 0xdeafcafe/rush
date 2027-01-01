@@ -301,10 +301,13 @@ pub fn summary(err: &str) -> String {
         Kind::Auth => "signed out",
         Kind::Capacity => "rate limited",
         Kind::Offline => "offline",
-        _ => "request failed",
+        _ => UNSAID,
     }
     .to_string()
 }
+
+/// What [`summary`] says of an error that gives no reason.
+pub const UNSAID: &str = "request failed";
 
 /// What [`summary`] says of an error that holds no known word.
 const PLAIN: [&str; 5] = [
@@ -312,7 +315,7 @@ const PLAIN: [&str; 5] = [
     "signed out",
     "rate limited",
     "offline",
-    "request failed",
+    UNSAID,
 ];
 
 /// An HTTP status a failure gives: 4xx or 5xx.
