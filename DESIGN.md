@@ -4635,8 +4635,8 @@ is made. Everything below is in `rush_ui::frame`.
   logins and their last readings come from disk as the window opens
   (`accounts::state::load_now`), not with the first reading of the
   list: with 6,000 transcripts and a fifth of a core, Models ›
-  Providers shows its accounts 0.35 s after it opens, where waiting for
-  the list took 19.5 s. What moves sessions between accounts waits for
+  Providers shows its accounts within 0.4 s of opening, where waiting
+  for the list took 6 to 20 s, and their limits up to 30. What moves sessions between accounts waits for
   that first reading. A reading older than 15 minutes shows its age and
   the numbers whose window hasn't reset since ("7d 63% · read 6h ago"),
   after why the last try failed when it did (`acct::old_limits`). A Claude
