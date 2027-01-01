@@ -463,6 +463,10 @@ pub trait CwdReader {
 /// command with the terminal and checks the key again.
 pub trait Authenticator {
     fn sign_in_command(&self, p: &Profile) -> Result<Cmd>;
+    /// Signs it out, when its program has a command for that. Rust-only.
+    fn sign_out_command(&self, _p: &Profile) -> Option<Result<Cmd>> {
+        None
+    }
 }
 
 /// Says how to sign the harness in again from a terminal, for a run whose

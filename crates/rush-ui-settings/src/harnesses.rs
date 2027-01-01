@@ -722,6 +722,34 @@ pub fn native_auth_section(m: &Model, k: &str, headed: bool) -> Option<Section> 
     };
     // The one thing to do comes first: signing in while it's signed out.
     rows.insert(if signed_in { rows.len() } else { 0 }, sign_in);
+    let p = super::common::profile_of(m, &a).unwrap_or_default();
+    if signed_in && a.authenticator()?.sign_out_command(&p).is_some() {
+        let k = k.to_string();
+        rows.push(Setting {
+            label: "Sign out".into(),
+            what: format!(
+                "Signs {name} itself out on this computer, in rush and outside it. Its sessions stay."
+            ),
+            keys: vec!["enter".into(), "sign out".into()],
+            key: Some(Rc::new(move |m, s| {
+                if s != "enter" {
+                    return Out::Pass;
+                }
+                let Some(a) = reg().get(&k) else {
+                    return Out::Idle;
+                };
+                let k = k.clone();
+                m.ask(
+                    crate::frame::confirm::Confirm::new(format!("Sign out of {name}?"), move |m| {
+                        native_sign_out_with(m, a, &k)
+                    })
+                    .detail("Running sessions stop at their next request, until you sign in again."),
+                );
+                Out::Draw
+            })),
+            ..Setting::default()
+        });
+    }
     Some(Section::new("Account", rows))
 }
 
@@ -737,6 +765,25 @@ pub fn native_sign_in(m: &mut Model, k: &str) -> Out {
 
 /// [`native_sign_in`] with agent a.
 pub fn native_sign_in_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: &str) -> Out {
+    in_terminal(m, a, k, "Sign-in", |au, p| Some(au.sign_in_command(p)))
+}
+
+/// Runs a's own sign-out, and reads who's signed in again.
+pub fn native_sign_out_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: &str) -> Out {
+    in_terminal(m, a, k, "Sign-out", |au, p| au.sign_out_command(p))
+}
+
+/// Runs the command of a's account that does what ("Sign-in").
+fn in_terminal(
+    m: &mut Model,
+    a: rush_core::adapter::AdapterRef,
+    k: &str,
+    what: &'static str,
+    command: fn(
+        &dyn rush_core::adapter::Authenticator,
+        &rush_core::adapter::Profile,
+    ) -> Option<rush_core::adapter::Result<std::process::Command>>,
+) -> Out {
     if a.authenticator().is_none() {
         return Out::Idle;
     }
@@ -750,13 +797,14 @@ pub fn native_sign_in_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: 
     m.later(
         move || {
             a.authenticator()
-                .map(|au| au.sign_in_command(&p).map_err(|e| e.to_string()))
+                .and_then(|au| command(au, &p))
+                .map(|c| c.map_err(|e| e.to_string()))
         },
         move |m, cmd| {
             let cmd = match cmd {
                 Some(Ok(c)) => c,
                 Some(Err(e)) => {
-                    m.fail(&format!("Sign-in failed: {e}"));
+                    m.fail(&format!("{what} failed: {e}"));
                     return Out::Draw;
                 }
                 None => return Out::Idle,
@@ -765,12 +813,12 @@ pub fn native_sign_in_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: 
                 cmd,
                 Box::new(move |m, r| {
                     if let Err(e) = r {
-                        m.fail(&format!("Sign-in failed: {e}"));
+                        m.fail(&format!("{what} failed: {e}"));
                         return Out::Draw;
                     }
                     let h = rush_core::adapter::migrated(&k).0;
                     m.later(move || rush_state::health::reset(&h, ""), |_, ()| Out::Idle);
-                    m.flash("Sign-in finished · checking credentials");
+                    m.flash(&format!("{what} finished · checking credentials"));
                     (accounts().find_sign_ins)(m);
                     load_models(m, &k);
                     Out::Draw
