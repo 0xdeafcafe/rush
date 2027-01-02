@@ -2163,8 +2163,8 @@ impl Host {
         Ok(())
     }
 
-    /// Records the conversation an agent replayed: each message of yours
-    /// begins a turn, which ends before the next. One that rested and came
+    /// Records the conversation an agent replayed: each message of yours,
+    /// marked as past, begins a turn, which ends before the next. One that rested and came
     /// back says again what the ring holds: nothing is recorded.
     fn record_past(&self, st: &mut State, past: Vec<Event>) {
         if past.is_empty() || st.ring.iter().any(|l| is_echo(l) || is_whole_message(l)) {
@@ -2190,7 +2190,7 @@ impl Host {
             if i > 0 {
                 self.record_event(st, end());
             }
-            self.record(st, lines::echo_line(without_untold(&said), &[], None));
+            self.record(st, lines::past_line(without_untold(&said)));
         }
         self.record_event(st, end());
     }

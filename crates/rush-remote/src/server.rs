@@ -2652,14 +2652,17 @@ fn wire_event(l: &[u8]) -> Option<(&'static str, Vec<u8>)> {
         Line::Info(i) => ("info", serde_json::to_value(&*i).ok()?),
         Line::Answered(id) => ("answered", json!({ "ID": id })),
         Line::Error(e) => ("error", json!({ "Error": e })),
-        Line::Sent(s) => (
-            "sent",
-            json!({
+        Line::Sent(s) => {
+            let mut e = json!({
                 "Exchange": s.exchange,
                 "Text": s.text,
                 "Images": if s.images.is_empty() { Value::Null } else { json!(s.images) },
-            }),
-        ),
+            });
+            if s.past {
+                e["Past"] = json!(true);
+            }
+            ("sent", e)
+        }
         Line::Stamp(t) => ("stamp", json!({ "At": t })),
         _ => return None,
     };

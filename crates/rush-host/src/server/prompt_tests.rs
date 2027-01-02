@@ -216,7 +216,10 @@ fn a_replayed_conversation_is_recorded_once() {
             .iter()
             .flat_map(|l| dec.decode(l).unwrap())
             .filter_map(|l| match l {
-                crate::Line::Sent(s) => Some(format!("you: {}", s.text)),
+                crate::Line::Sent(s) => {
+                    assert!(s.past);
+                    Some(format!("you: {}", s.text))
+                }
                 crate::Line::Event(Event::Message(m)) => Some(m.parts[0].text.clone()),
                 crate::Line::Event(Event::TurnEnd(_)) => Some("end".into()),
                 _ => None,
