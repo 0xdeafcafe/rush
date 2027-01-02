@@ -325,6 +325,51 @@ fn yolo_allows_every_ask() {
     p.hear(|e| matches!(e, Event::Approval(_)));
 }
 
+// A plan Grok makes by itself is approved as any other ask is.
+#[test]
+fn yolo_approves_a_plan() {
+    let lines = scene("plan");
+    let ask = lines
+        .iter()
+        .find(|l| l["in"]["method"] == "_x.ai/exit_plan_mode")
+        .unwrap()["in"]
+        .clone();
+    let (mut p, _) = Play::open(lines);
+    p.s.set_mode(YOLO).unwrap();
+    send(&mut p.w, ask);
+    assert_eq!(recv(&mut p.r)["result"], json!({"outcome": "approved"}));
+}
+
+// A Grok with no modes of its own hears nothing of rush's.
+#[test]
+fn yolo_needs_no_mode_of_groks() {
+    let mut lines = scene("asks");
+    for l in &mut lines {
+        if let Some(r) = l["in"]["result"].as_object_mut() {
+            r.remove("modes");
+        }
+    }
+    let ask = lines
+        .iter()
+        .find(|l| l["in"]["method"] == "session/request_permission")
+        .unwrap()["in"]
+        .clone();
+    let (mut p, _) = Play::open(lines);
+    p.s.set_mode(YOLO).unwrap();
+    send(&mut p.w, ask);
+    let got = recv(&mut p.r);
+    assert_eq!(got["result"]["outcome"]["optionId"], "allow-once", "{got}");
+    assert_eq!(mode_now(&mut p), YOLO);
+}
+
+/// The mode rush says the session is in, once it's no longer "".
+fn mode_now(p: &mut Play) -> String {
+    let Event::Init(i) = p.hear(|e| matches!(e, Event::Init(i) if !i.mode_id.is_empty())) else {
+        unreachable!()
+    };
+    i.mode_id
+}
+
 #[test]
 fn says_whose_account_it_is() {
     let body = |v: Value| serde_json::to_vec(&v).unwrap();

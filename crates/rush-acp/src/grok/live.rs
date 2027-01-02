@@ -469,10 +469,13 @@ impl Inner {
             }],
             ..event::Message::default()
         }));
-        let key = request_key(&id);
-        lock(&self.amu)
-            .approvals
-            .insert(key.clone(), Ask { id, plan: true });
+        let ask = Ask { id, plan: true };
+        if st.approving {
+            let _ = self.rpc.reply(&ask.id, Some(&ask.answer(APPROVE)), None);
+            return;
+        }
+        let key = request_key(&ask.id);
+        lock(&self.amu).approvals.insert(key.clone(), ask);
         let option = |id: &str, label: &str, kind| event::ApprovalOption {
             id: id.into(),
             label: label.into(),

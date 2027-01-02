@@ -556,13 +556,14 @@ impl Session {
             (known, via, st.id.clone(), approving, now)
         };
         if known {
-            // rush's own mode is the agent's first one, its asks allowed.
+            // rush's own mode is the agent's first one, its asks allowed;
+            // an agent with no modes is told nothing.
             let to = if approving {
                 lock(&self.inner.mu).modes[0].id.clone()
             } else {
                 mode.to_string()
             };
-            if !approving || to != now {
+            if !approving || (to != now && to != mode) {
                 self.inner.rpc.call(
                     "session/set_mode",
                     Some(&json!({"modeId": to, "sessionId": id})),
