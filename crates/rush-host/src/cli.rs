@@ -131,7 +131,7 @@ pub fn reload_cmd(stdout: &mut dyn Write) -> i32 {
     if stale > 0 {
         let _ = write!(
             stdout,
-            "; {stale} mid-turn or waiting on you, moved once their turn ends"
+            "; {stale} busy or waiting on you, moved as soon as nothing is lost by it"
         );
     }
     if gone > 0 {

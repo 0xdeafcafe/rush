@@ -256,7 +256,7 @@ fn on_swept(m: &mut Model, s: Swept, asked: bool) -> Out {
         ))
     } else if asked || s.restarted > 0 {
         Some(format!(
-            "moved {} sessions to the new build, their agents running on · {} still busy, moved once their turn ends{}",
+            "moved {} sessions to the new build, their agents running on · {} still busy, moved as soon as nothing is lost by it{}",
             s.restarted,
             s.stale,
             gone_note(s.gone)

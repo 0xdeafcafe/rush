@@ -550,10 +550,7 @@ mod tests {
             state: "working".into(),
             ..Info::default()
         };
-        assert!(
-            why_not(&i).is_none(),
-            "mid-turn: asked, it moves once the turn ends"
-        );
+        assert!(why_not(&i).is_none(), "mid-turn: it can be asked");
         assert!(
             why_not(&Info {
                 upgrades: false,
