@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::client::{Client, read_config, read_info};
 use crate::events::log_event;
+use crate::op::Op;
 use crate::server::LIMIT_CONTINUE;
 use crate::wire::{Config, Info};
 
@@ -64,6 +65,9 @@ fn replace(info: &Info, carry_on: bool, spawn: Spawn) -> Result<(), String> {
     cfg.resume = true;
     cfg.prompt.clear();
     cfg.images.clear();
+    if !info.queue.is_empty() {
+        cfg.asked_models.clear(); // over with the next message, as ever
+    }
     spawn(cfg)?;
     let mut text = info.queue.join("\n\n");
     if text.is_empty() && info.limit.is_some() && carry_on {
@@ -73,7 +77,12 @@ fn replace(info: &Info, carry_on: bool, spawn: Spawn) -> Result<(), String> {
         return Ok(());
     }
     let c = Client::dial(&info.id).map_err(|e| e.to_string())?;
-    let r = c.send(&text).map_err(|e| e.to_string());
+    let mut o = Op::named("send");
+    o.text = text;
+    // Which words of its queue are the user's went with the old host: none
+    // of them asks for a model by name.
+    o.typed = (!info.queue.is_empty()).then(String::new);
+    let r = c.send_op(o).map_err(|e| e.to_string());
     c.close();
     r
 }
@@ -196,7 +205,10 @@ mod tests {
     #[test]
     fn replaces_a_host_and_carries_it_on() {
         let home = Home::new();
-        let cfg = start(&home, "rp1");
+        start(&home, "rp1");
+        // The agent names its conversation once it's up: the one resumed.
+        let named = || read_config("rp1").is_ok_and(|c| c.session_id == "fake-session");
+        assert!(until(&home, "rp1", named));
         let mut info = read_info("rp1").unwrap();
         info.limit = Some(Limit::default());
         replace_host(&info, true, &spawn_fake).unwrap();
@@ -204,7 +216,7 @@ mod tests {
         assert!(until(&home, "rp1", || starts(&home).len() == 2 && carried()));
         let s = starts(&home);
         assert_eq!(s.len(), 2, "{s:?} {}", events("rp1"));
-        assert_eq!(s[1], format!("start {}", cfg.session_id), "resumed");
+        assert_eq!(s[1], "start fake-session", "resumed");
         let back = read_config("rp1").unwrap();
         assert!(back.resume && back.prompt.is_empty(), "{back:?}");
         let ev = events("rp1");
@@ -220,10 +232,19 @@ mod tests {
         let home = Home::new();
         start(&home, "rp2");
         let mut info = read_info("rp2").unwrap();
-        info.queue = vec!["a".into(), "b".into()];
+        info.queue = vec!["[memory] use fable".into(), "use fable".into()];
         info.limit = Some(Limit::default());
+        let session = || read_config("rp2").unwrap().session_id;
+        assert!(until(&home, "rp2", || session() == "fake-session"));
+        let mut cfg = read_config("rp2").unwrap();
+        cfg.asked_models = vec!["fable".into()];
+        crate::emeritus::write_config(&cfg).unwrap();
         replace_host(&info, true, &spawn_fake).unwrap();
-        assert!(until(&home, "rp2", || events("rp2").contains("host-replace")));
+        assert!(until(&home, "rp2", || {
+            events("rp2").contains("host-replace") && read_info("rp2").is_ok_and(|i| i.turn > 0)
+        }));
+        // Whose words those were is lost with the old host.
+        assert_eq!(read_config("rp2").unwrap().asked_models, [""; 0]);
         let ev = events("rp2");
         assert!(ev.contains("\"queued\":2"), "{ev}");
         assert!(!ev.contains("on another account now"), "{ev}");

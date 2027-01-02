@@ -60,7 +60,10 @@ impl Model {
             return;
         };
         let tx = tx.lane(1);
+        // In a test, the folder is this thread's.
+        let dirs = rush_state::thread_dirs();
         let spawned = LATER.run(move || {
+            rush_state::set_thread_dirs(dirs);
             let v = work();
             tx.send(Note::Apply(Box::new(move |m: &mut Model| {
                 super::uistall::piece(name, || apply(m, v))

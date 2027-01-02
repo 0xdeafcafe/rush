@@ -3,9 +3,14 @@
 
 use rush_core::adapter::{Checks, Pr};
 use rush_core::agent::{Agent, PrStatus};
+use rush_core::time::Ms;
 use rush_gh::ghpr::{Gh, Status};
 
 use crate::Predicates;
+
+/// How long after its last change a row's pull request is still asked
+/// about each minute.
+const ACTIVE_FOR: Ms = 60 * 60 * 1000;
 
 /// GitHub's word on a pull request, as a row keeps it.
 pub fn from_status(s: Status) -> PrStatus {
@@ -25,13 +30,17 @@ pub fn from_status(s: Status) -> PrStatus {
 
 /// Sets a.pr from GitHub's pull requests for its repository, as last said
 /// (never waiting on GitHub), in place of its agent's links where both
-/// have one; its agent's stay where gh can't say.
-pub fn find_pr(a: &mut Agent, gh: Option<&Gh>) {
+/// have one; its agent's stay where gh can't say. A row at work, or changed
+/// within ACTIVE_FOR, keeps GitHub asked each minute; a quiet one's pull
+/// request changes seldom, and each repository on the list is a gh of its
+/// own.
+pub fn find_pr(a: &mut Agent, gh: Option<&Gh>, now: Ms) {
+    let active = a.job.live() || now - a.job.updated_at < ACTIVE_FOR;
     a.pr = None;
     let b = a.pr_branch().to_string();
     if !b.is_empty()
         && !a.root.is_empty()
-        && let Some(p) = gh.and_then(|g| g.for_branch(&a.root, &b))
+        && let Some(p) = gh.and_then(|g| g.for_branch(&a.root, &b, active))
     {
         let p = from_status(p);
         a.prs = vec![as_linked(&p)];

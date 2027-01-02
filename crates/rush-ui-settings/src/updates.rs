@@ -162,7 +162,7 @@ pub fn watch_hosts(m: &mut Model, restart: bool, asked: bool) {
             let (mut stale, mut restarted, mut failed, mut gone) = (0, 0, 0, 0);
             if !now.mod_.is_zero() {
                 let mut l = lister.lock().unwrap_or_else(|e| e.into_inner());
-                l.retry = asked; // a move that failed is tried again only when you ask
+                l.retry = asked; // a move that failed is tried again at once when you ask
                 (stale, restarted, failed, gone) = sweep(&mut l, now, restart);
                 l.retry = false;
             }
@@ -256,7 +256,7 @@ fn on_swept(m: &mut Model, s: Swept, asked: bool) -> Out {
         ))
     } else if asked || s.restarted > 0 {
         Some(format!(
-            "moved {} sessions to the new build, their agents running on · {} still busy, moved once their turn ends{}",
+            "moved {} sessions to the new build, their agents running on · {} still busy, moved as soon as nothing is lost by it{}",
             s.restarted,
             s.stale,
             gone_note(s.gone)

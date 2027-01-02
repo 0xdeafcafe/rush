@@ -12,6 +12,7 @@
 //! discoverer: Discoverer);`. Marker interfaces (Go's
 //! `ClaudeTranscripts()`, `Warm()`) are methods returning a bool.
 
+mod asked;
 mod caps;
 mod cheap;
 pub mod conform;

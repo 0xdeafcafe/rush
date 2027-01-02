@@ -117,6 +117,7 @@ const HARNESS_DIRS: &[&str] = &[
     ".claude",
     ".codex",
     ".gemini",
+    ".grok",
     ".kimi",
     ".pi",
     ".copilot",
@@ -376,10 +377,30 @@ pub fn follow_to(was: &str, cwd: &str, root: impl Fn(&str) -> String) -> Option<
     }
 }
 
+/// Whether folder d is strictly below folder top, links followed where
+/// they're there.
+pub fn below(top: &str, d: &str) -> bool {
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| clean(Path::new(p)));
+    let (top, d) = (real(top), real(d));
+    d != top && d.starts_with(&top)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::Home;
+
+    #[test]
+    fn below_is_strict() {
+        for (top, d, want) in [
+            ("/r/a", "/r/a/.claude/tmp/b", true),
+            ("/r/a", "/r/a/", false),
+            ("/r/a", "/r/ab", false),
+            ("/r/a", "/r", false),
+        ] {
+            assert_eq!(below(top, d), want, "{top} {d}");
+        }
+    }
 
     // left_test.go:13
     #[test]

@@ -29,6 +29,7 @@ pub mod account;
 pub mod accounts;
 pub mod actions;
 pub mod adapter;
+mod bound;
 pub mod commands;
 pub mod conn;
 pub mod daemon;
@@ -54,6 +55,7 @@ pub mod notes;
 pub mod oauth;
 pub mod offered;
 pub mod others;
+mod ownpay;
 pub mod ownsettings;
 pub mod parts;
 pub mod past;
@@ -66,8 +68,10 @@ pub mod settings;
 mod spawn;
 pub mod spend;
 pub mod stats;
+mod submod;
 pub mod subruns;
 pub mod summary;
+pub mod tasklist;
 pub mod timeline;
 pub mod tools;
 pub mod transcript;
@@ -79,6 +83,7 @@ mod json;
 pub use account::Account;
 pub use adapter::Claude;
 pub use neutral::messages;
+pub use submod::MARK as CACHE_REFRESH;
 
 // Every test runs in a throwaway home (rush-testenv).
 #[cfg(test)]

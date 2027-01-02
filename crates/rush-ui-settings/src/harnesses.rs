@@ -23,6 +23,7 @@ use super::catalog;
 use super::common::{LOGINS_KIND, frame_cursor, harness_name, load_models, reg};
 use super::form::{self, Section, Setting, choice, flat, row_at, set};
 use super::paint::on_off;
+use super::standing::{Signed, signed};
 use super::workspace::Geometry;
 use super::{
     PAGE_CONFIG, PAGE_HARNESSES, Page, config, config_mut, dialog, dialog_mut, open_dialog,
@@ -292,7 +293,7 @@ fn changes(m: &Model, h: &str) -> usize {
 pub fn detail_sections(m: &Model) -> Vec<Section> {
     let k = dialog(m).model_kind.clone();
     let mut secs = vec![changes_section(m, &k)];
-    if let Some(auth) = native_auth_section(m, &k) {
+    if let Some(auth) = native_auth_section(m, &k, false) {
         secs.push(auth);
     } else if !reg().key_only(&k)
         && let Some(a) = super::acct::account_section(m, &k)
@@ -682,19 +683,34 @@ fn claude_run_sections(m: &Model) -> (Section, Section) {
     )
 }
 
-/// An agent's own sign-in, where it has one: its status and who, then a
-/// row that runs its sign-in (nativeAuthSection).
-pub fn native_auth_section(m: &Model, k: &str) -> Option<Section> {
+/// An agent's own sign-in, where it has one: what to do about it, then
+/// what else its program says of the account (nativeAuthSection). headed
+/// is a page that says who it's signed in as at its top already
+/// (standing.rs).
+pub fn native_auth_section(m: &Model, k: &str, headed: bool) -> Option<Section> {
     let a = reg().get(k)?;
     a.authenticator()?;
     let mut rows = native_account_rows(m, k);
+    if headed {
+        rows.retain(|r| !matches!(r.label.as_str(), "Status" | "Account" | "Email" | "Plan"));
+    }
+    let signed_in = signed(m, k) == Signed::In;
+    let name = reg().harness_label(k);
     let k2 = k.to_string();
-    rows.push(Setting {
-        label: "Sign in".into(),
-        what: format!(
-            "Open {}'s own sign-in/setup in the terminal. Finish sign-in, then exit that program to return to rush.",
-            reg().harness_label(k)
-        ),
+    let sign_in = Setting {
+        label: if signed_in {
+            "Switch account"
+        } else {
+            "Sign in"
+        }
+        .into(),
+        what: if signed_in {
+            format!(
+                "Opens {name}'s own sign-in in this terminal, to sign in as someone else. The account in use stays until that's done."
+            )
+        } else {
+            format!("Opens {name}'s own sign-in in this terminal, and comes back to rush after it.")
+        },
         keys: vec!["enter".into(), "sign in".into()],
         key: Some(Rc::new(move |m, s| {
             if s != "enter" {
@@ -703,7 +719,37 @@ pub fn native_auth_section(m: &Model, k: &str) -> Option<Section> {
             native_sign_in(m, &k2)
         })),
         ..Setting::default()
-    });
+    };
+    // The one thing to do comes first: signing in while it's signed out.
+    rows.insert(if signed_in { rows.len() } else { 0 }, sign_in);
+    let p = super::common::profile_of(m, &a).unwrap_or_default();
+    if signed_in && a.authenticator()?.sign_out_command(&p).is_some() {
+        let k = k.to_string();
+        rows.push(Setting {
+            label: "Sign out".into(),
+            what: format!(
+                "Signs {name} itself out on this computer, in rush and outside it. Its sessions stay."
+            ),
+            keys: vec!["enter".into(), "sign out".into()],
+            key: Some(Rc::new(move |m, s| {
+                if s != "enter" {
+                    return Out::Pass;
+                }
+                let Some(a) = reg().get(&k) else {
+                    return Out::Idle;
+                };
+                let k = k.clone();
+                m.ask(
+                    crate::frame::confirm::Confirm::new(format!("Sign out of {name}?"), move |m| {
+                        native_sign_out_with(m, a, &k)
+                    })
+                    .detail("Running sessions stop at their next request, until you sign in again."),
+                );
+                Out::Draw
+            })),
+            ..Setting::default()
+        });
+    }
     Some(Section::new("Account", rows))
 }
 
@@ -719,6 +765,25 @@ pub fn native_sign_in(m: &mut Model, k: &str) -> Out {
 
 /// [`native_sign_in`] with agent a.
 pub fn native_sign_in_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: &str) -> Out {
+    in_terminal(m, a, k, "Sign-in", |au, p| Some(au.sign_in_command(p)))
+}
+
+/// Runs a's own sign-out, and reads who's signed in again.
+pub fn native_sign_out_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: &str) -> Out {
+    in_terminal(m, a, k, "Sign-out", |au, p| au.sign_out_command(p))
+}
+
+/// Runs the command of a's account that does what ("Sign-in").
+fn in_terminal(
+    m: &mut Model,
+    a: rush_core::adapter::AdapterRef,
+    k: &str,
+    what: &'static str,
+    command: fn(
+        &dyn rush_core::adapter::Authenticator,
+        &rush_core::adapter::Profile,
+    ) -> Option<rush_core::adapter::Result<std::process::Command>>,
+) -> Out {
     if a.authenticator().is_none() {
         return Out::Idle;
     }
@@ -732,13 +797,14 @@ pub fn native_sign_in_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: 
     m.later(
         move || {
             a.authenticator()
-                .map(|au| au.sign_in_command(&p).map_err(|e| e.to_string()))
+                .and_then(|au| command(au, &p))
+                .map(|c| c.map_err(|e| e.to_string()))
         },
         move |m, cmd| {
             let cmd = match cmd {
                 Some(Ok(c)) => c,
                 Some(Err(e)) => {
-                    m.fail(&format!("Sign-in failed: {e}"));
+                    m.fail(&format!("{what} failed: {e}"));
                     return Out::Draw;
                 }
                 None => return Out::Idle,
@@ -747,12 +813,12 @@ pub fn native_sign_in_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: 
                 cmd,
                 Box::new(move |m, r| {
                     if let Err(e) = r {
-                        m.fail(&format!("Sign-in failed: {e}"));
+                        m.fail(&format!("{what} failed: {e}"));
                         return Out::Draw;
                     }
                     let h = rush_core::adapter::migrated(&k).0;
                     m.later(move || rush_state::health::reset(&h, ""), |_, ()| Out::Idle);
-                    m.flash("Sign-in finished · checking credentials");
+                    m.flash(&format!("{what} finished · checking credentials"));
                     (accounts().find_sign_ins)(m);
                     load_models(m, &k);
                     Out::Draw
@@ -768,28 +834,17 @@ pub fn native_sign_in_with(m: &mut Model, a: rush_core::adapter::AdapterRef, k: 
 pub fn native_account_rows(m: &Model, k: &str) -> Vec<Setting> {
     let a = accounts();
     let info = (a.summary)(m, k);
-    let mut status = if (a.signed_in)(m, k) {
-        "credentials available".to_string()
-    } else {
-        "not checked".to_string()
+    let status = match signed(m, k) {
+        Signed::Checking => "checking…".to_string(),
+        Signed::Out => format!("signed out: {}", (a.why)(m, k)),
+        Signed::In => "signed in".into(),
+        Signed::Unknown => info
+            .as_ref()
+            .map(|i| i.status.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".into()),
     };
-    let why = (a.why)(m, k);
-    if !why.is_empty() {
-        status = why;
-    }
-    let info = match info {
-        Some(info) => {
-            status = if !info.status.is_empty() && info.status != "unknown" {
-                info.status.clone()
-            } else if info.signed_in || (a.signed_in)(m, k) {
-                "credentials available".into()
-            } else {
-                "unknown".into()
-            };
-            info
-        }
-        None => Default::default(),
-    };
+    let info = info.unwrap_or_default();
     let mut rows = vec![Setting {
         label: "Status".into(),
         value: status,
@@ -814,17 +869,16 @@ pub fn native_account_rows(m: &Model, k: &str) -> Vec<Setting> {
     }
     let k2 = k.to_string();
     rows.push(Setting {
-        label: "Refresh account and models".into(),
-        what:
-            "Read account information and the current model catalog without changing this session."
-                .into(),
-        keys: vec!["enter".into(), "refresh".into()],
+        label: "Check again".into(),
+        what: "Asks it again who it's signed in as, what's left of its limits and which models it has.".into(),
+        keys: vec!["enter".into(), "check again".into()],
         key: Some(Rc::new(move |m, s| {
             if s != "enter" {
                 return Out::Pass;
             }
-            (accounts().find_sign_ins)(m);
+            (accounts().fetch)(m);
             load_models(m, &k2);
+            m.flash("checking the account, its limits and its models");
             Out::Draw
         })),
         ..Setting::default()

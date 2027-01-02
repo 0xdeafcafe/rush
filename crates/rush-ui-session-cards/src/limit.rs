@@ -79,10 +79,8 @@ fn limit_quota_from(m: &Model, key: &str, i: &HostInfo, own: Quota) -> Quota {
     if let Some(a) = m.agents.iter().find(|a| a.key == key) {
         let acc = crate::accounts::peek(m);
         let p = profile(m, key, i).unwrap_or_default();
-        for k in [a.acct.dir.clone(), rush_host::kind::quota_key(&p)] {
-            if let Some(r) = acc.quotas.get(&k) {
-                newer(r);
-            }
+        if let Some(r) = acc.quotas.get(&rush_host::kind::quota_key(&p)) {
+            newer(r);
         }
         if i.kind == rush_state::LOGINS_KIND {
             for lv in acc.logins.iter().filter(|l| l.login.name == a.acct.name) {

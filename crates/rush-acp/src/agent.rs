@@ -13,6 +13,7 @@ use rush_core::adapter::{
 };
 use serde_json::json;
 
+use crate::protocol::Mode;
 use crate::rpc::Error;
 use crate::session::{Options, Session};
 use crate::util::{env, home_dir, on_path, path_str};
@@ -61,6 +62,9 @@ pub struct Agent {
     pub tried: Level,
     /// Where it's published, when that's known.
     pub publ: Published,
+    /// A mode of rush's own in which it allows every ask itself, for an
+    /// agent with none.
+    pub approves: Option<Mode>,
 }
 
 fn flags(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -225,6 +229,7 @@ impl Agent {
             dir: o.dir.clone(),
             adapter: self.id.to_string(),
             finds_children,
+            approves: self.approves.clone(),
             within: Some(START_WITHIN),
             ..Options::default()
         };

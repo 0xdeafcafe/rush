@@ -378,7 +378,7 @@ extension String {
 enum Words {
     static func agent(_ k: String) -> String {
         [
-            "": "Claude", "claude": "Claude", "codex": "Codex", "gemini": "Gemini", "kimi": "Kimi",
+            "": "Claude", "claude": "Claude", "codex": "Codex", "gemini": "Gemini", "kimi": "Kimi", "grok": "Grok",
             "glm": "GLM", "glm-claude": "GLM (Claude Code)", "glm-pi": "GLM (Pi)", "antigravity": "Antigravity",
         ][k] ?? k
     }

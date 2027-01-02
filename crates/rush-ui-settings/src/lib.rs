@@ -48,6 +48,7 @@ pub mod qr;
 pub mod remote;
 pub mod sample;
 pub mod sheets;
+pub mod standing;
 pub mod statusline;
 pub mod updates;
 pub mod usage;
@@ -332,7 +333,10 @@ pub fn open_dialog(m: &mut Model, p: usize) {
             (m.ext.calls.dictation_read_mics())(m);
             commands::read(m);
         }
-        PAGE_PROVIDERS => acct::read_health(m),
+        PAGE_PROVIDERS => {
+            acct::read_health(m);
+            (acct::accounts().opened)(m);
+        }
         PAGE_USAGE => usage::read(m),
         PAGE_PLUGINS => plugins::read(m),
         PAGE_UPDATES => updates::recheck_after(m),

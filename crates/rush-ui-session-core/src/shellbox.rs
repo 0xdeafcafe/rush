@@ -290,7 +290,7 @@ pub fn spawn(
     let exit = exit_of(log);
     let _ = std::fs::remove_file(&exit);
     let mut cmd = if tty {
-        let mut c = Command::new(std::env::current_exe()?);
+        let mut c = Command::new(rush_sys::selfexe::exe()?);
         c.arg("pty-run")
             .arg(shell)
             .arg(script)

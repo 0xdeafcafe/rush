@@ -241,7 +241,7 @@ fn header_draws_no_five_hour_meter() {
     let qu = Queue {
         kind: "claude".into(),
         glyph: "✻".into(),
-        accts: rush_fleet::chain(&fleet(&ls), NOW)
+        accts: rush_fleet::chain(&ls, NOW)
             .into_iter()
             .map(|k| InQueue {
                 name: k.login.login.name.clone(),
@@ -260,17 +260,6 @@ fn header_draws_no_five_hour_meter() {
     low.windows[0].percent = 85.0;
     let note = switch_note(&low, &[], NOW);
     assert_eq!(note, "low: 85% of 7d used");
-}
-
-fn fleet(ls: &[LoginView]) -> Vec<rush_fleet::LoginView> {
-    ls.iter()
-        .map(|l| rush_fleet::LoginView {
-            login: l.login.clone(),
-            usage: l.usage.clone(),
-            quota: l.quota.clone(),
-            current: l.current,
-        })
-        .collect()
 }
 
 /// The switch order with mixed accounts: a login without a 5-hour limit

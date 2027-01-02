@@ -242,8 +242,7 @@ pub fn on_exit(child: Child, then: impl FnOnce(io::Result<ExitStatus>) + Send + 
 }
 
 fn wait_on_thread(child: Child, then: Then) {
-    let spawned = crate::threads::spawn_small("rush-reap-one", move || finish(child, then));
-    debug_assert!(spawned.is_ok(), "a thread to wait for a child");
+    rush_core::threads::soon("rush-reap-one", move || finish(child, then));
 }
 
 /// How many children the reaper waits for now.

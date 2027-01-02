@@ -206,7 +206,8 @@ impl FleetSource {
     /// not folded into that conversation's, and Copilot's cloud sessions,
     /// listed among the past ones, don't count as live.
     pub fn from_state(reg: Registry) -> FleetSource {
-        let loader = rush_fleet::Loader::from_state(reg.clone());
+        let mut loader = rush_fleet::Loader::from_state(reg.clone());
+        loader.set_gh(None); // the menu shows no pull requests
         loader.handle().skip_past(true);
         let config = loader.store().config.clone();
         FleetSource::with_loader(reg, loader, config, true)

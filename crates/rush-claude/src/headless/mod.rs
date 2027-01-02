@@ -39,6 +39,21 @@ pub use event::{ControlReply, Event, HookCallback, PermissionRequest, decode};
 
 use crate::account::Account;
 
+/// Reads every line before anyone else: what goes on instead of it (None:
+/// the line as it is), or nothing at all.
+pub type Sift = Arc<dyn Fn(&[u8]) -> Sifted + Send + Sync>;
+
+/// What a [`Sift`] makes of a line.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sifted {
+    /// It goes on as it is.
+    Pass,
+    /// It goes no further: neither the tap nor the events have it.
+    Drop,
+    /// This goes on instead.
+    Instead(Vec<u8>),
+}
+
 /// Says which lines not to decode at all: they reach the tap and nothing
 /// else.
 pub type Skip = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
@@ -63,9 +78,11 @@ pub struct Options {
     /// When set, sees every output line before it is decoded.
     pub tap: Option<Tap>,
     /// When set, says which lines not to decode at all: they reach tap and
-    /// nothing else. A host that only relays streamed deltas and tool
-    /// results needn't pay to take them apart.
+    /// nothing else. A host that only relays streamed deltas and the main
+    /// conversation's tool results needn't pay to take them apart.
     pub skip: Option<Skip>,
+    /// When set, has every line first, the tap's too.
+    pub sift: Option<Sift>,
     /// Added to the account's environment.
     pub env: Vec<String>,
 }
@@ -84,6 +101,7 @@ impl Default for Options {
             binary: String::new(),
             tap: None,
             skip: None,
+            sift: None,
             env: Vec::new(),
         }
     }
@@ -252,6 +270,7 @@ pub struct Reader {
     sh: Arc<Shared>,
     tap: Option<Tap>,
     skip: Option<Skip>,
+    sift: Option<Sift>,
     guard: Option<rush_sys::pgguard::Guard>,
     /// Its stderr, read beside its output (its last few KB say why it
     /// failed).
@@ -387,6 +406,7 @@ fn run(
             sh,
             tap: o.tap.clone(),
             skip: o.skip.clone(),
+            sift: o.sift.clone(),
             guard,
             stderr: Some(std::fs::File::from(stderr)),
             finished: false,
@@ -609,9 +629,10 @@ impl Reader {
                 f(err);
             }
         };
-        if let Err(e) = std::thread::Builder::new().name(name).spawn(run) {
-            // No thread to read with: the session can't be followed. The
-            // Reader, dropped, ends it, and ended hears so.
+        // Refused a thread, it starts later: what Claude Code says until
+        // then waits in its pipe. Where it can't, the Reader, dropped, ends
+        // the session, and ended hears so.
+        if let Err(e) = rush_core::threads::lasting(&name, run) {
             let mut f = rush_events::Fields::new();
             f.insert("error".into(), e.to_string().into());
             rush_events::log("claude-reader", f);
@@ -657,6 +678,15 @@ impl Reader {
                 line.clear();
                 continue;
             }
+            let instead = match self.sift.as_ref().map(|sift| sift(l)) {
+                Some(Sifted::Drop) => {
+                    line.clear();
+                    continue;
+                }
+                Some(Sifted::Instead(b)) => Some(b),
+                _ => None,
+            };
+            let l = instead.as_deref().unwrap_or(l);
             if let Some(tap) = &self.tap {
                 tap(l);
             }
@@ -683,7 +713,8 @@ impl Reader {
                 let _ = s.reply(&id, Value::Null, "not supported by rush");
                 continue;
             }
-            on(ev);
+            // One event that can't be taken in isn't the session's end.
+            rush_core::threads::piece("claude-reader", || on(ev));
         }
         // Its stderr is read on until it closes, as the output was.
         let (_, src) = r.into_inner().into_inner();

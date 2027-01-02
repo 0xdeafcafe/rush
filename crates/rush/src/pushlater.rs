@@ -213,11 +213,16 @@ fn push_held(h: &Hold) -> Result<(), (String, String)> {
     let mut child = cmd.spawn().map_err(|e| (e.to_string(), String::new()))?;
     drop(cmd); // its ends of the pipe, so git's exit ends the read
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let started = rush_core::threads::spawn("push-read", 0, move || {
         let mut out = Vec::new();
         let _ = r.read_to_end(&mut out);
         let _ = tx.send(out);
     });
+    if let Err(e) = started {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err((e.to_string(), String::new()));
+    }
     let out = match rx.recv_timeout(PUSH_TIMEOUT) {
         Ok(out) => out,
         Err(_) => {

@@ -12,6 +12,7 @@
 //! profile.go:46 soak) are here.
 
 mod flags;
+mod help;
 mod hosted;
 mod install;
 mod memory;
@@ -134,6 +135,11 @@ fn main() {
 
 /// Runs the command args name; its exit status.
 fn run(args: &[String]) -> i32 {
+    // Asked how a command is used, rush says so and runs nothing.
+    if let Some(text) = help::asked(args, |n| rush_plugin::cli_plugins().contains_key(n)) {
+        print_quiet(|w| write!(w, "{text}"));
+        return 0;
+    }
     let reg = rush_core::adapter::global();
     // Not locked: a host's threads write to them while it runs.
     let (mut stdin, mut stdout, mut stderr) =
@@ -625,9 +631,9 @@ fn register() {
     });
     // Its logins kept in rush's vault: switching, refreshing, adding and
     // forgetting them (state.Logins, the logins agent's LoginKeeper).
-    rush_ui::screens::accounts::logins::register_keeper(std::sync::Arc::new(
-        rush_claude::Claude::at(rush_claude::Account::home()),
-    ));
+    rush_state::vault::register_keeper(std::sync::Arc::new(rush_claude::Claude::at(
+        rush_claude::Account::home(),
+    )));
     rush_codex::register();
     rush_codex::hooks::use_command(rush_gate::plugin::codex_hook_command);
     reg.register(rush_pi::Pi::new());

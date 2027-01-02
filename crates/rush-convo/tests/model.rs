@@ -408,7 +408,7 @@ fn compaction_divider_and_context() {
         Event::Compacted(event::Compacted {
             trigger: "auto".into(),
             before: 1000,
-            after: 50,
+            after: Some(50),
         }),
         at(3),
     );

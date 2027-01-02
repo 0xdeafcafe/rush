@@ -1,0 +1,146 @@
+== shell
+assistant: thinks, "I'll run that command once, then reply as requeste"
+assistant: calls run_terminal_command Shell
+user: call-02-0 gives "hi"
+assistant: thinks, "done"
+context 29325 of 256000
+turn done: 27207 in, 31232 cached, 175 out
+assistant: thinks
+assistant: calls run_terminal_command Shell
+context 29597 of 256000
+turn interrupted: 204 in, 29184 cached, 209 out
+== asks
+assistant: thinks, "I'll do those three steps only: run the shell comm"
+assistant: calls run_terminal_command Shell
+asks for run_terminal_command: always-allow, allow-once, reject-once, reject-always
+assistant: calls write Edit
+user: call-09-0 gives ""
+asks for write: allow-edits-session, allow-once, reject-once
+assistant: calls search_tool Other
+user: call-09-2 gives "{   \"results\": [     {       \"server\": \"rush\","
+user: call-09-1 gives ""
+assistant: thinks
+assistant: calls mcp__rush__spawn_agent Other
+user: call-11-3 gives "helper says ok"
+assistant: thinks, "done"
+context 17919 of 256000
+turn done: 15857 in, 37248 cached, 435 out
+assistant: thinks
+assistant: calls search_tool Other
+user: call-14-4 gives "{   \"results\": [     {       \"server\": \"cursor\","
+assistant: thinks
+assistant: calls spawn_subagent Subagent
+task call-16-5 started: "Reply with pong"
+asks for spawn_subagent: allow-once, reject-once
+user under call-16-5: "reply with the word pong"
+assistant under call-16-5: thinks, "pong"
+user: call-16-5 gives "pong"
+task call-16-5 completed
+assistant: thinks, "It said **pong**."
+context 19866 of 256000
+turn done: 16198 in, 55680 cached, 229 out
+== background
+assistant: thinks, "I'll start the background sleep first, then launch"
+assistant: calls read_file Read
+assistant: calls search_tool Other
+user: call-21-1 gives "{   \"results\": [     {       \"server\": \"cursor\","
+assistant: calls search_tool Other
+user: call-21-2 gives "{   \"results\": [     {       \"server\": \"cursor\","
+user: call-21-0 gives "1→--- name: long-running-background-tasks descript"
+assistant: thinks, "Launching the background sleep first, then the pon"
+assistant: calls run_terminal_command Shell
+task call-23-3 started: "Background sleep then echo bgdone" in the background
+1 in the background
+user: call-23-3 gives "Background task 818450 started"
+assistant: thinks
+assistant: calls spawn_subagent Subagent
+task call-25-4 started: "Reply pong"
+user: call-25-4 gives "Subagent started in background. subagent_id: id-27"
+task call-25-4 background Some(true)
+2 in the background
+user under call-25-4: "reply with the word pong"
+assistant: thinks, "started"
+context 24741 of 256000
+turn done: 24933 in, 65664 cached, 593 out
+task call-23-3 completed
+1 in the background
+user (injected): "<system-reminder> Background task \"818450\" complet"
+assistant under call-25-4: thinks, "pong"
+task call-25-4 completed
+0 in the background
+assistant: thinks
+assistant: calls get_command_or_subagent_output Other
+user: call-29-5 gives "bgdone"
+assistant: thinks
+assistant: calls read_file Read
+user: call-31-6 gives "1→--- pid: 236702 cwd: \"/work\" command: \"sleep 4;"
+assistant: thinks, "The background command finished successfully and p"
+turn done: 789 in, 74496 cached, 483 out
+user (injected): "<timestamp>Friday, Jan 1, 2027, 7:10 PM (UTC)</tim"
+assistant: thinks, "Both background jobs finished.  The shell command"
+turn done: 562 in, 25216 cached, 113 out
+== question
+assistant: thinks, "I'll ask once whether you want tea or coffee, then"
+assistant: calls ask_user_question Question
+asks "Tea or coffee?": Tea, Coffee
+user: call-36-0 gives "User has answered your questions: \"Tea or coffee?\""
+assistant: thinks, "Tea"
+context 17573 of 256000
+turn done: 15558 in, 19328 cached, 222 out
+assistant: thinks
+assistant: calls ask_user_question Question
+asks "Cat or dog?": Cat, Dog
+user: call-39-2 gives "User declined to answer the questions. Continue wi"
+assistant: thinks, "Declined"
+context 18142 of 256000
+turn done: 388 in, 35712 cached, 132 out
+== plan
+assistant: thinks, "Creating a one-line plan to add `plan-demo.txt` an"
+assistant: calls CreatePlan Other
+assistant: "# Create plan-demo.txt  Create an empty file named"
+asks for exit_plan_mode: approve, revise
+user: call-43-0 gives "# Create plan-demo.txt  Create an empty file named"
+assistant: thinks, "The file name in the plan should be `demo2.txt`. S"
+assistant: calls CreatePlan Other
+assistant: "# Create demo2.txt  Create an empty file named `de"
+asks for exit_plan_mode: approve, revise
+user: call-45-1 gives "# Create demo2.txt  Create an empty file named `de"
+assistant: thinks
+assistant: calls search_tool Other
+user: call-47-2 gives "{   \"results\": [     {       \"server\": \"cursor\","
+assistant: calls glob Search
+user: call-47-3 gives ""
+assistant: thinks
+assistant: calls todo_write Other
+user: call-49-4 gives ""
+1 to do
+assistant: calls write Edit
+asks for write: allow-edits-session, allow-once, reject-once
+user: call-49-5 gives ""
+assistant: thinks
+assistant: calls read_file Read
+user: call-51-6 gives "File is empty."
+assistant: calls todo_write Other
+user: call-51-7 gives ""
+1 to do
+assistant: thinks, "Created an empty file at `/work/demo2.txt`. The fi"
+context 20277 of 256000
+turn done: 33950 in, 80768 cached, 1081 out
+== subagent
+assistant: thinks, "I'll look up the Task tool schema, then start one"
+assistant: calls search_tool Other
+user: call-55-0 gives "{   \"results\": [     {       \"server\": \"cursor\","
+assistant: thinks, "Starting the subagent now and waiting for it to fi"
+assistant: calls spawn_subagent Subagent
+task call-57-1 started: "Run echo sub"
+asks for spawn_subagent: allow-once, reject-once
+user under call-57-1: "run the shell command \"echo sub\" and reply with it"
+assistant under call-57-1: thinks
+assistant under call-57-1: calls run_terminal_command Shell
+user under call-57-1: call-61-0 gives "sub"
+assistant under call-57-1: thinks, "sub"
+user: call-57-1 gives "sub"
+task call-57-1 completed
+assistant: thinks, "done"
+context 19121 of 256000
+turn done: 30198 in, 53504 cached, 370 out

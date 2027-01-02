@@ -7,7 +7,7 @@ and build on what only rush has.
 ## What rush is
 
 One terminal app that runs every coding agent you've got, written in Rust.
-Claude Code, Codex, Copilot, Kimi, opencode, Vibe, DeepSeek, GLM and Ollama
+Claude Code, Codex, Copilot, Kimi, Grok, opencode, Vibe, DeepSeek, GLM and Ollama
 all sit in one list, in one terminal, on one machine. Mac (Apple silicon) only.
 
 Install: `brew install 0xdeafcafe/tap/rush` (the full name matters:

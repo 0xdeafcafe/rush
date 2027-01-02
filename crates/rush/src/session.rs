@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 
 use rush_core::adapter::Registry;
 use rush_core::event::Event;
-use rush_host::client::{Client, ClientError, await_line, ensure, read_info, resting};
+use rush_host::client::{
+    Client, ClientError, TAKEN_WITHIN, await_line, ensure, read_info, resting,
+};
 use rush_host::events::log_event;
 use rush_host::{Config, Info, Line, alive};
 use rush_remote::{Session as View, StartRequest};
@@ -36,8 +38,8 @@ pub const USAGE: &str = "rush session: run rush-mode sessions without the view
         [--prompt-file F] [--image PATH]... [--env K=V]... [--meta k=v]...
         [--binary PATH] [--model M] [--effort E] [--permission-mode M] [--json]
 
-  --agent is the agent to run: claude, codex, copilot, gemini, kimi, opencode
-  or vibe. Without it, the session's profile picks: --profile names one,
+  --agent is the agent to run: claude, codex, copilot, gemini, grok, kimi,
+  opencode or vibe. Without it, the session's profile picks: --profile names one,
   else the folder's rule or the default profile says.
   rush session send <id> [--now] [--image PATH]...   message text on stdin; into the
         turn under way, or with --now stopping it
@@ -657,14 +659,13 @@ fn rehost_said(id: &str, r: &rush_host::upgrade::Rehost) -> Result<String, Strin
         r.asked.join(" ")
     );
     out.push_str(&match (r.now, n) {
-        (1, 1) => "it moves now · its agent keeps running\n".to_string(),
+        (1, 1) => "it moved · its agent keeps running\n".to_string(),
         (0, 1) => "it moves once it can · its agent keeps running\n".to_string(),
-        (k, n) if k == n => "they move now · their agents keep running\n".to_string(),
+        (k, n) if k == n => "they moved · their agents keep running\n".to_string(),
         (0, _) => "each moves once it can · their agents keep running\n".to_string(),
-        (k, _) => format!(
-            "{k} {} now, the rest once they can · their agents keep running\n",
-            if k == 1 { "moves" } else { "move" }
-        ),
+        (k, _) => {
+            format!("{k} moved, the rest once they can · their agents keep running\n")
+        }
     });
     for (i, why) in &r.left {
         out.push_str(&format!("{i} stays: {why}\n"));
@@ -1144,6 +1145,7 @@ fn send_once(
     if resumed {
         c.cause = woke;
     }
+    c.typed = std::env::var(rush_host::TYPED_ENV).ok();
     // The host replays the conversation first and ends the replay with
     // its info: what comes after that answers this send.
     let mut peer_proto = 0;
@@ -1172,7 +1174,7 @@ fn send_once(
     }
     let mut failed = None;
     let want = exchange.as_ref().map(|e| e.id.clone());
-    await_line(&c, Duration::from_secs(5), |l| match l {
+    await_line(&c, TAKEN_WITHIN, |l| match l {
         Line::Error(s) => {
             failed = Some(s.clone());
             true
@@ -1229,7 +1231,7 @@ mod tests {
                     left: vec![],
                 },
                 Ok(
-                    "asked 1 host to move onto the installed rush: p\nit moves now · its agent keeps running\n",
+                    "asked 1 host to move onto the installed rush: p\nit moved · its agent keeps running\n",
                 ),
             ),
             (
@@ -1239,7 +1241,7 @@ mod tests {
                     left: vec![why("c", "it's asleep")],
                 },
                 Ok(
-                    "asked 3 hosts to move onto the installed rush: p a b\n1 moves now, the rest once they can · their agents keep running\nc stays: it's asleep\n",
+                    "asked 3 hosts to move onto the installed rush: p a b\n1 moved, the rest once they can · their agents keep running\nc stays: it's asleep\n",
                 ),
             ),
             (

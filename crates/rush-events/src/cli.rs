@@ -31,7 +31,7 @@ pub const EVENTS_USAGE: &str = "rush events: what rush did and why, newest first
 ";
 
 /// rush why's usage, said when it's asked for or given nothing.
-const WHY_USAGE: &str = "usage: rush why SESSION [--last 1h] [--all] [--json]\n";
+pub const WHY_USAGE: &str = "usage: rush why SESSION [--last 1h] [--all] [--json]\n";
 
 /// The kinds that say how a session stands rather than what happened to
 /// it: a session's state and its background tasks starting and ending.

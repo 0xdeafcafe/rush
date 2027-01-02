@@ -51,6 +51,7 @@ const LOOKS: &[(&str, Look)] = &[
     ("glm", look("▲", 96, 196, 222)),       // Z.ai's cyan
     ("antigravity", look("✦", 138, 180, 248)),
     ("gemini", look("✦", 138, 180, 248)), // Gemini's sparkle
+    ("grok", look("◢", 205, 214, 224)),   // xAI's white slash
     ("kimi", look("◐", 200, 200, 214)),   // Moonshot's moon
     ("vibe", look("■", 245, 165, 60)),    // Mistral's amber
     ("ollama", look("◉", 232, 232, 226)), // Ollama's white llama

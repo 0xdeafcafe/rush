@@ -64,6 +64,7 @@ pub fn provide() {
             Some(a) if loaded(m) => use_reset(m, &a),
             _ => (sacct::STAND_IN.use_reset)(m, r),
         },
+        opened: super::state::asked_for,
         fetch: |m| {
             if !loaded(m) {
                 return (sacct::STAND_IN.fetch)(m);
@@ -88,17 +89,7 @@ fn fetch(m: &mut Model) {
 /// room (fleet.Chain).
 fn chain(m: &Model) -> Vec<sacct::Link> {
     let now = m.clock.unwrap_or(m.now);
-    let logins: Vec<rush_fleet::LoginView> = peek(m)
-        .logins
-        .iter()
-        .map(|l| rush_fleet::LoginView {
-            login: l.login.clone(),
-            usage: l.usage.clone(),
-            quota: l.quota.clone(),
-            current: l.current,
-        })
-        .collect();
-    rush_fleet::chain(&logins, now)
+    rush_fleet::chain(&peek(m).logins, now)
         .into_iter()
         .map(|k| {
             let w = rush_fleet::week(&k.login.quota).unwrap_or_default();
@@ -190,7 +181,7 @@ fn use_reset(m: &mut Model, r: &AcctRow) -> Out {
                 if let Some(Some(Ok(q))) = read {
                     let path = rush_host::kind::quotas_path();
                     let _ = rush_core::usage::record(&path, &rush_host::kind::quota_key(&p), &q);
-                    d.q.push((p.dir.clone(), q.clone()));
+                    d.q.push((rush_host::kind::quota_key(&p), q.clone()));
                     if !q.account.is_empty() {
                         let _ = rush_core::usage::record(&path, &q.account.clone(), &q);
                         d.q.push((q.account.clone(), q));

@@ -37,6 +37,10 @@ pub const STREAK: usize = 3;
 /// failing too.
 pub const STREAK_WINDOW: Duration = Duration::from_secs(5 * 60);
 
+/// How old a kept answer gets before the next one is written in its place:
+/// what "last answer" says is right to this.
+pub const ANSWERED_EVERY: Duration = Duration::from_secs(60 * 60);
+
 /// One harness and account's record.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -122,9 +126,17 @@ impl Entry {
     }
 
     /// Whether an answer at at would change e: a failure newer than its
-    /// last answer to clear, or no answer yet.
+    /// last answer to clear, no answer yet, or the last one kept so long
+    /// ago that it no longer says when this account last answered.
     fn owes(&self, at: Time) -> bool {
-        self.ok.is_zero() || self.failed.after(self.ok) && at.after(self.ok)
+        self.ok.is_zero()
+            || self.failed.after(self.ok) && at.after(self.ok)
+            || at.after(self.ok) && at.sub_nanos(self.ok) >= ANSWERED_EVERY.as_nanos() as i128
+    }
+
+    /// Whether what it's failing on is a login that stopped working.
+    pub fn signed_out(&self) -> bool {
+        self.auth.after(self.ok)
     }
 
     /// e and o together: each time its newest, the newest STREAK transient
@@ -216,7 +228,9 @@ fn load_file(p: &std::path::Path) -> All {
         .and_then(|b| json::from_slice(&b).ok())
         .unwrap_or_default();
     for e in all.values_mut() {
-        e.error = failure::summary(&e.error); // a hand-edited file keeps nothing else either
+        if !e.error.is_empty() {
+            e.error = failure::summary(&e.error); // a hand-edited file keeps nothing else either
+        }
     }
     all
 }
@@ -284,6 +298,37 @@ pub fn reset(harness: &str, account: &str) {
 fn matches(key: &str, harness: &str, account: &str) -> bool {
     let (h, a) = split(key);
     h == harness && (account.is_empty() || a == account)
+}
+
+/// How one harness's requests go now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Standing {
+    /// The accounts failing, by name, each with its record.
+    pub failing: Vec<(String, Entry)>,
+    /// When any of its accounts last answered; zero when none has.
+    pub answered: Time,
+}
+
+/// How harness's requests go now. saved says whether an account is a login
+/// rush still keeps: such a record is that login's alone. Any other is
+/// kept by the name of a folder or a login since forgotten, which nothing
+/// answers under again once its sessions run on a saved login, so its
+/// failure counts only until something else of the harness has answered.
+pub fn standing(all: &All, harness: &str, saved: impl Fn(&str) -> bool) -> Standing {
+    let mine = || {
+        all.iter().filter_map(|(k, e)| {
+            let (h, account) = split(k);
+            (h == harness).then_some((account, e))
+        })
+    };
+    let answered = mine().fold(Time::default(), |t, (_, e)| later(t, e.ok));
+    let failing = mine()
+        .filter(|(account, e)| {
+            e.state() == State::Failing && (saved(account) || !answered.after(e.failed))
+        })
+        .map(|(account, e)| (account.to_string(), e.clone()))
+        .collect();
+    Standing { failing, answered }
 }
 
 /// Every record failing, by key.
@@ -408,6 +453,42 @@ mod tests {
             "500",
             "a failure saying nothing of the provider isn't kept"
         );
+    }
+
+    // A failure kept under a folder's name is over once a login of its
+    // harness has answered since; a saved login's is its own. What failed
+    // is kept as it was first said, whatever is written after.
+    #[test]
+    fn standing_tells_what_fails_now() {
+        let _d = home();
+        let t0 = Time::now();
+        answered("claude/work", t0);
+        failed("claude/folder", "Not logged in", secs(t0, 10));
+        failed("claude/spare", "401 revoked", secs(t0, 20));
+        let names = |saved: &[&str]| -> Vec<String> {
+            standing(&load(), "claude", |a| saved.contains(&a))
+                .failing
+                .into_iter()
+                .map(|(a, _)| a)
+                .collect()
+        };
+        assert_eq!(names(&["work", "spare"]), ["folder", "spare"]);
+        answered("claude/work", secs(t0, 60));
+        assert_eq!(
+            names(&["work", "spare"]),
+            ["folder", "spare"],
+            "an answer this soon isn't written"
+        );
+        answered("claude/work", secs(t0, 3600));
+        assert_eq!(names(&["work", "spare"]), ["spare"]);
+        assert!(names(&["work"]).is_empty(), "spare was forgotten");
+        assert_eq!(load()["claude/folder"].error, "signed out");
+        assert_eq!(
+            standing(&load(), "claude", |_| true).answered,
+            load()["claude/work"].ok
+        );
+        assert!(load()["claude/work"].error.is_empty(), "it never failed");
+        assert_eq!(standing(&load(), "codex", |_| true), Standing::default());
     }
 
     // Writes merge by their newest times, so a late write of an old answer

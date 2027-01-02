@@ -86,8 +86,15 @@ const SHARED_DIRS: &[&str] = &[
 ];
 
 /// The parts of ~/.claude.json a home keeps up with: the rest (who it's
-/// signed in as, its usage) is the home's own.
-const SHARED_STATE: &[&str] = &["mcpServers"];
+/// signed in as, its usage) is the home's own. Code Mode's notes, accepted
+/// once, hold for every login: Claude Code asks for them only in a
+/// terminal, and refuses to resume a Code Mode conversation headless in a
+/// home without them.
+const SHARED_STATE: &[&str] = &[
+    "mcpServers",
+    "codeModeCaveatsAcceptedV1",
+    "codeModeAutoModeCaveatAcceptedV1",
+];
 
 /// Makes home a login's config folder: each of root's entries linked into
 /// it, new ones as root gains them. An entry the home has of its own
@@ -523,7 +530,7 @@ mod tests {
         .unwrap();
         fs::write(
             root.state_path(),
-            r#"{"oauthAccount":{"accountUuid":"other"},"mcpServers":{"x":{}}}"#,
+            r#"{"oauthAccount":{"accountUuid":"other"},"mcpServers":{"x":{}},"codeModeCaveatsAcceptedV1":true,"codeModeAutoModeCaveatAcceptedV1":true}"#,
         )
         .unwrap();
         // Linking again, once ~/.claude has something new, adds it.
@@ -532,6 +539,13 @@ mod tests {
         assert!(fs::read_link(home.config_dir.join("keybindings.json")).is_ok());
         let b = fs::read_to_string(home.state_path()).unwrap();
         assert!(b.contains(r#""x""#) && signed_in_as(&home) == "me", "{b}");
+        let st: serde_json::Value = serde_json::from_str(&b).unwrap();
+        for k in [
+            "codeModeCaveatsAcceptedV1",
+            "codeModeAutoModeCaveatAcceptedV1",
+        ] {
+            assert_eq!(st[k], true, "{k}: {b}");
+        }
     }
 
     // What's an account's own, or a lock something holds for a moment, is

@@ -107,7 +107,8 @@ pub fn inbox_cmd(
 /// `rush reload`: every listed rush view reloads, and every session's host
 /// on an older rush is moved onto this one in place, its agent running on:
 /// at once, mid-turn too, unless it waits on you. One that can't move
-/// stays on the one it has, and is counted failed: exit status 1.
+/// stays on the one it has, is named with why, and counted failed: exit
+/// status 1. One on a newer rush is named too, and left on it.
 pub fn reload_cmd(stdout: &mut dyn Write) -> i32 {
     let n = rush_state::instances::reload(0);
     crate::events::log("reload-asked", serde_json::json!({"views": n}));
@@ -123,14 +124,14 @@ pub fn reload_cmd(stdout: &mut dyn Write) -> i32 {
     if failed > 0 {
         let _ = write!(
             stdout,
-            "; {failed} can't move in place and stay on the rush they run, their agents untouched: their events say why"
+            "; {failed} session(s) stay on the rush they run, their agents untouched"
         );
         stale -= failed;
     }
     if stale > 0 {
         let _ = write!(
             stdout,
-            "; {stale} mid-turn or waiting on you, moved once their turn ends"
+            "; {stale} busy or waiting on you, moved as soon as nothing is lost by it"
         );
     }
     if gone > 0 {
@@ -140,6 +141,9 @@ pub fn reload_cmd(stdout: &mut dyn Write) -> i32 {
         );
     }
     let _ = writeln!(stdout);
+    for (id, why) in &l.left {
+        let _ = writeln!(stdout, "{id} stays: {why}");
+    }
     if failed > 0 { 1 } else { 0 }
 }
 

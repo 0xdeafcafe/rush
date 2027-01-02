@@ -157,6 +157,16 @@ fn turn_state(m: &mut Model, key: &str) -> (bool, &'static str) {
     (between, action)
 }
 
+/// Whether the session is a stopped one whose conversation rush can't read:
+/// its agent replays it once it runs again.
+fn only_its_agent_has_it(m: &mut Model, key: &str) -> bool {
+    let Some(a) = super::agent(m, key).filter(|a| a.rush && a.pid == 0) else {
+        return false;
+    };
+    let kind = a.kind.as_str().to_string();
+    !m.reg.supports(&kind, Feature::History) && !conn(m, key).hosted()
+}
+
 /// The conversation's text, `rows` tall (see body).
 fn text(m: &mut Model, key: &str, w: usize, rows: usize) -> Vec<Line> {
     conn(m, key).vs.rows = rows;
@@ -208,6 +218,11 @@ fn text(m: &mut Model, key: &str, w: usize, rows: usize) -> Vec<Line> {
     let no_keys = m.pane_idle
         || super::side::focused(m, key)
         || views::read::state_of(m, key).is_some_and(|st| st.focus);
+    let unread = if only_its_agent_has_it(m, key) {
+        "what was said comes back with your next message: only its agent keeps it"
+    } else {
+        "reading the conversation…"
+    };
     let Some(v) = m.session.as_mut() else {
         return Vec::new();
     };
@@ -244,7 +259,7 @@ fn text(m: &mut Model, key: &str, w: usize, rows: usize) -> Vec<Line> {
     let mut n = rows;
     let mut out = if !v.read {
         v.note_drawn();
-        vec![fit(line([sp("reading the conversation…", DIM)]), cw)]
+        vec![fit(line([sp(unread, DIM)]), cw)]
     } else if v.sess.turns.is_empty() && !rush_convo::shellbox::unturned(&v.o.shells) {
         let first = if v.err.is_empty() {
             line([sp("  nothing yet · type below to start", DIM)])

@@ -85,6 +85,7 @@ A session  =  Provider(+account)  ×  Harness  ×  Model  (+ effort, permissions
 | Google | `google` | Google sign-in | its own sign-in | `antigravity` |
 | Mistral | `mistral` | Vibe plan | its own sign-in | `vibe` |
 | Moonshot (Kimi) | `moonshot` | Kimi plan | its own sign-in | `kimi` |
+| xAI (Grok) | `grok` | Grok plan | its own sign-in | `grok` |
 | DeepSeek | `deepseek` | per token | one key | `deepseek` |
 | GLM (Z.ai) | `glm` | Coding Plan key | one key | `glm` |
 | Ollama | `ollama` | free, local | none | `ollama` |
@@ -97,18 +98,19 @@ Pi and OpenCode stop being providers. When either is signed in through its own
 `★` default harness for the provider · `✓` launchable · `⚠` launchable, with a warning on the border · `–` not possible (reason under the table) · `◌` possible later
 
 ```
-                     Claude Code  Codex   Pi    OpenCode  dsh   ZCode  Copilot  Kimi  Vibe  Antigravity
-anthropic-sub            ★          –      ⚠ a     ◌ a      –     –      –       –     –       –
-anthropic-api            ★          – b    ✓       ◌        –     –      –       –     –       –
-openai-sub               – a        ★      ⚠ a     ◌ a      –     –      –       –     –       –
-openai-api               – c        ★      ✓       ◌        –     –      –       –     –       –
-copilot                  –          –      –       –        –     –      ★       –     –       –
-google                   –          –      ◌       –        –     –      –       –     –       ★
-mistral                  –          –      –       –        –     –      –       –     ★       –
-moonshot                 ◌ d        –      ◌       –        –     –      –       ★     –       –
-deepseek                 ✓          – b    ✓       ◌        ★     –      –       –     –       –
-glm                      ✓          – b    ✓       ◌        –     ★      –       –     –       –
-ollama                   ★          ✓      ✓       ◌        –     –      –       –     ✓       –
+                     Claude Code  Codex   Pi    OpenCode  dsh   ZCode  Copilot  Kimi  Vibe  Antigravity  Grok
+anthropic-sub            ★          –      ⚠ a     ◌ a      –     –      –       –     –       –           –
+anthropic-api            ★          – b    ✓       ◌        –     –      –       –     –       –           –
+openai-sub               – a        ★      ⚠ a     ◌ a      –     –      –       –     –       –           –
+openai-api               – c        ★      ✓       ◌        –     –      –       –     –       –           –
+copilot                  –          –      –       –        –     –      ★       –     –       –           –
+google                   –          –      ◌       –        –     –      –       –     –       ★           –
+mistral                  –          –      –       –        –     –      –       –     ★       –           –
+moonshot                 ◌ d        –      ◌       –        –     –      –       ★     –       –           –
+grok                     –          –      –       –        –     –      –       –     –       –           ★
+deepseek                 ✓          – b    ✓       ◌        ★     –      –       –     –       –           –
+glm                      ✓          – b    ✓       ◌        –     ★      –       –     –       –           –
+ollama                   ★          ✓      ✓       ◌        –     –      –       –     ✓       –           –
 ```
 
 - a: a plan runs in its own program, or in Pi on Pi's own `/login` (ruling Q1:

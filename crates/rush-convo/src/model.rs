@@ -249,7 +249,7 @@ impl Step {
 }
 
 /// What a compaction left: what set it off (manual, auto, "by …") and the
-/// context's tokens before and after.
+/// context's tokens before and after, each 0 where it isn't known.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compacted {
     pub trigger: Box<str>,
@@ -743,7 +743,7 @@ impl Session {
                 Compacted {
                     trigger: e.trigger.as_str().into(),
                     before: e.before,
-                    after: e.after,
+                    after: e.after.unwrap_or_default(),
                     next_prompt: None,
                 },
                 now,
@@ -1734,7 +1734,8 @@ impl Session {
         let cost = turn_cost(&mut self.spent, e.cost);
         let t = &mut self.turns[ti];
         t.cost = cost;
-        if !e.reason.is_empty() && e.reason != "done" && e.reason != "error" {
+        let said_why = e.reason == "during_execution" && !e.err.is_empty();
+        if !e.reason.is_empty() && e.reason != "done" && e.reason != "error" && !said_why {
             t.err = e.reason.replace('_', " ");
         } else if !e.err.is_empty() || e.reason == "error" {
             t.err = first_non_empty(&[first_line(&e.err), "error"]).to_owned();

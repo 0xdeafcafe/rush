@@ -245,7 +245,6 @@ impl Host {
                 }
             }
         }
-        let mut accepting = true;
         // SAFETY: kevent is plain data.
         let mut evs: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
         loop {
@@ -286,9 +285,6 @@ impl Host {
             for ev in &evs[..n as usize] {
                 match ev.filter {
                     libc::EVFILT_READ if ev.ident == listen as usize => {
-                        if !accepting {
-                            continue;
-                        }
                         let c = accept_now(ln);
                         if self.lock().quit {
                             return true;
@@ -305,17 +301,9 @@ impl Host {
                                     std::io::ErrorKind::WouldBlock
                                         | std::io::ErrorKind::ConnectionAborted
                                 ) => {}
-                            Err(_) => {
-                                // As Go's accept loop, it ends on an error.
-                                accepting = false;
-                                let ev = kevent_of(
-                                    listen as usize,
-                                    libc::EVFILT_READ,
-                                    libc::EV_DELETE,
-                                    0,
-                                );
-                                let _ = change(&kq, ev);
-                            }
+                            // As accept does (server.rs): the client still
+                            // waits, and the next look takes it.
+                            Err(_) => std::thread::sleep(ACCEPT_AGAIN),
                         }
                     }
                     libc::EVFILT_READ => wake.drain(),

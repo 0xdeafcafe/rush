@@ -203,24 +203,40 @@ pub fn find_sign_ins(m: &mut Model) {
                 kind: kind.clone(),
                 ..Profile::default()
             });
+            // A native login may have made or moved its home since.
+            let home = |ad: &rush_core::adapter::AdapterRef, p: Profile| {
+                ad.authenticator()
+                    .and_then(|_| ad.profiles().into_iter().next())
+                    .unwrap_or(p)
+            };
+            // Who it is, shown as soon as it's known: checking it works may
+            // list its models too, over the network.
+            if ad.account_summary_reader().is_some() {
+                let (ad, p, k) = (ad.clone(), p.clone(), k.clone());
+                m.later(
+                    move || {
+                        let p = home(&ad, p);
+                        (
+                            k,
+                            ad.account_summary_reader().map(|r| r.account_summary(&p)),
+                        )
+                    },
+                    |m, (k, s)| {
+                        if let Some(s) = s {
+                            accounts(m).summary.insert(k, s);
+                        }
+                        Out::Draw
+                    },
+                );
+            }
             let ad = ad.clone();
-            asks.push(Box::new(move || {
-                // A native login may have made or moved its home since.
-                let mut p = p;
-                if ad.authenticator().is_some()
-                    && let Some(f) = ad.profiles().into_iter().next()
-                {
-                    p = f;
-                }
-                let mut s = SignIns {
-                    kind: k,
-                    ..SignIns::default()
-                };
-                if let Some(kc) = ad.key_checker() {
-                    s.err = kc.check_key(&p).err().map(|e| e.to_string());
-                }
-                s.summary = ad.account_summary_reader().map(|r| r.account_summary(&p));
-                s
+            asks.push(Box::new(move || SignIns {
+                err: ad
+                    .key_checker()
+                    .and_then(|kc| kc.check_key(&home(&ad, p)).err())
+                    .map(|e| e.to_string()),
+                kind: k,
+                ..SignIns::default()
             }));
             continue;
         }
@@ -266,6 +282,10 @@ pub fn find_sign_ins(m: &mut Model) {
 
 /// Takes in who an agent is signed in as (signInsMsg.applyTo).
 pub fn took_sign_ins(m: &mut Model, s: SignIns) -> Out {
+    rush_ui_settings::providers::keeping_picked(m, |m| take_sign_ins(m, s))
+}
+
+fn take_sign_ins(m: &mut Model, s: SignIns) -> Out {
     ensure_store(m);
     if let Some(v) = s.summary {
         accounts(m).summary.insert(s.kind.clone(), v);
@@ -707,10 +727,6 @@ pub fn on_borrowed(m: &Model) -> bool {
         .is_some_and(|l| l.borrowed)
 }
 
-fn fresh(q: &usage::Quota, now: rush_core::time::Ms) -> bool {
-    now - q.fetched_at < 3 * usage::EVERY.as_millis() as rush_core::time::Ms
-}
-
 /// The logins not in use with a recent reading below where rush switches
 /// away from one, by id: a session on one stays there when the one in
 /// use runs out (roomyLogins).
@@ -722,7 +738,7 @@ pub fn roomy_logins(m: &Model) -> std::collections::BTreeMap<String, String> {
         .filter(|l| {
             !l.current
                 && !l.id.is_empty()
-                && fresh(&l.quota, now)
+                && rush_fleet::read_lately(&l.quota, now)
                 && !l.quota.windows.is_empty()
                 && l.quota.since(now).used("") < rush_state::config::SWITCH_AT
                 && !l.quota.nearly_out("", usage::LEAD, now)
@@ -735,11 +751,7 @@ pub fn roomy_logins(m: &Model) -> std::collections::BTreeMap<String, String> {
 /// switches away from it (hasRoom).
 pub fn has_room(m: &Model) -> bool {
     let now = m.clock.unwrap_or_else(rush_core::time::now);
-    peek(m)
-        .logins
-        .iter()
-        .find(|l| l.current)
-        .is_some_and(|l| fresh(&l.quota, now) && l.quota.room("", usage::LEAD, now))
+    rush_fleet::has_room(&peek(m).logins, now)
 }
 
 // ---- A line of text, asked for ----

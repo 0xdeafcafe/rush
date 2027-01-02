@@ -131,10 +131,9 @@ fn read_models(bin: &str) -> Result<Vec<u8>, String> {
     // Its stdout and stderr both, as Go's CombinedOutput reads them.
     match rush_sys::cmd::combined_within(&mut cmd, Duration::from_secs(10)) {
         Ok(o) if o.ok() => Ok(o.out),
-        _ => Err(
-            "Antigravity models unavailable; sign in through Settings → Harnesses → Antigravity CLI"
-                .into(),
-        ),
+        _ => {
+            Err("agy couldn't list its models: sign in again on Models › Providers › Google".into())
+        }
     }
 }
 

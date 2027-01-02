@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use rush_core::event::Exchange;
@@ -211,6 +211,8 @@ pub(crate) fn spawn_on(mut cfg: Config, exe: Option<&Path>) -> Result<Config> {
     } else {
         cfg.cause.clone()
     };
+    // Said of one message, not of the session it wakes.
+    cmd.env_remove(crate::TYPED_ENV);
     if !cause.is_empty() {
         cmd.env("RUSH_CAUSE", &cause);
     }
@@ -238,7 +240,7 @@ pub(crate) fn spawn_on(mut cfg: Config, exe: Option<&Path>) -> Result<Config> {
     let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let (stop, exited) = (stop.clone(), exited.clone());
-        std::thread::spawn(move || {
+        rush_core::threads::soon("host-wait", move || {
             let _ = child.wait();
             exited.store(true, std::sync::atomic::Ordering::SeqCst);
             stop.close();
@@ -410,9 +412,15 @@ pub struct Lister {
     /// Keeps and lists only sessions their info says are neither stopped
     /// nor asleep: a sweep never looks at the rest, most of them.
     awake: bool,
-    /// A sweep asks again a host whose last move failed: you asked.
+    /// A sweep asks again at once a host whose last move failed: you asked.
     /// Rust-only.
     pub retry: bool,
+    /// Which rush each host whose move failed was last asked onto, and
+    /// when: it's asked again for a newer one, or after RETRY_FAILED.
+    /// Rust-only.
+    pub(crate) asked: HashMap<String, (BinStamp, Instant)>,
+    /// The sessions the last sweep found staying. Rust-only.
+    pub left: crate::upgrade::Left,
     /// The last listing for the list (list_hosts): every session as a
     /// HostInfo, where each is by id, and the Infos of those awake.
     hosts: Option<Arc<Vec<HostInfo>>>,
@@ -759,11 +767,12 @@ impl Lister {
     /// installed, how many of those it moved onto it (when restart_due is
     /// set) because they were between turns, and how many can't be moved:
     /// a host from before moves (Info.upgrades), one on another machine,
-    /// or one whose move failed. A host is moved in place, its agent
-    /// running on (upgrade.rs); one in a turn is asked too, and moves as
-    /// soon as it can. None is restarted: a restart would stop its agent. A
-    /// session whose folder is gone is counted gone, never asked. It's
-    /// (stale, moved, failed, gone). It reads every session's info and
+    /// one in another folder that can't (upgrade::why_stays), or one whose
+    /// move failed; left names them. A host is moved in place, its agent
+    /// running on (upgrade.rs), and counted once it has; one in a turn is
+    /// asked too, and moves as soon as it can. None is restarted: a restart
+    /// would stop its agent. A session whose folder is gone is counted
+    /// gone, never asked. It's (stale, moved, failed, gone). It reads every session's info and
     /// asks hosts, so never on the UI thread (stale.go:59-101, Rust-only
     /// from the restart on).
     pub fn sweep(
@@ -774,8 +783,8 @@ impl Lister {
         // Those stopped or asleep are passed over: a Lister that sweeps
         // needn't keep them.
         self.awake = true;
-        let retry = self.retry;
-        sweep_over(&self.list_shared(), false, installed, restart_due, retry)
+        let infos = self.list_shared();
+        self.sweep_over(&infos, false, installed, restart_due)
     }
 
     /// [`Lister::sweep`] over the list's own last listing when there is
@@ -789,11 +798,29 @@ impl Lister {
     ) -> (usize, usize, usize, usize) {
         let last = LISTED.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match last {
-            Some(infos) => sweep_over(&infos, true, installed, restart_due, self.retry),
+            Some(infos) => self.sweep_over(&infos, true, installed, restart_due),
             None => self.sweep(installed, restart_due),
         }
     }
+
+    fn sweep_over(
+        &mut self,
+        infos: &[Arc<Info>],
+        alive: bool,
+        installed: BinStamp,
+        restart_due: bool,
+    ) -> (usize, usize, usize, usize) {
+        let retry = self.retry;
+        let (n, left) = sweep_over(infos, alive, installed, restart_due, retry, &mut self.asked);
+        self.left = left;
+        n
+    }
 }
+
+/// How long a host whose move failed is left before a sweep asks again:
+/// what stopped it (its agent busy for a minute, an install half done) has
+/// most often passed, and a move that fails changes nothing.
+pub(crate) const RETRY_FAILED: Duration = Duration::from_secs(10 * 60);
 
 /// The last listing the list made (hosts.rs's Sessions), of the sessions
 /// awake (neither stopped, asleep nor lost: all a sweep or the guard look
@@ -810,18 +837,27 @@ pub(crate) fn listed(infos: &Arc<Vec<Arc<Info>>>) {
 }
 
 /// See [`Lister::sweep`]; with alive, a session whose host has gone since
-/// infos was listed counts as lost (stopped).
+/// infos was listed counts as lost (stopped). asked is Lister::asked.
 fn sweep_over(
     infos: &[Arc<Info>],
     alive: bool,
     installed: BinStamp,
     restart_due: bool,
     retry: bool,
-) -> (usize, usize, usize, usize) {
-    let (mut stale, mut moved, mut failed, mut gone) = (0, 0, 0, 0);
+    asked: &mut HashMap<String, (BinStamp, Instant)>,
+) -> ((usize, usize, usize, usize), crate::upgrade::Left) {
+    let (mut stale, mut moved, mut gone) = (0, 0, 0);
+    let (mut left, mut now, mut newer) = (Vec::new(), Vec::new(), Vec::new());
+    let exe = LazyLock::new(|| crate::reload::installed_exe().map_err(|e| e.to_string()));
     for i in infos {
         // A sleeping one wakes on the new binary anyway.
-        if i.state == "stopped" || i.sleeping || !i.stale(installed) {
+        if i.state == "stopped" || i.sleeping {
+            continue;
+        }
+        if !i.stale(installed) {
+            if i.exe.mod_.after(installed.mod_) {
+                newer.push((i.id.clone(), crate::upgrade::NEWER.to_string()));
+            }
             continue;
         }
         if alive && !crate::alive(i.host_pid) {
@@ -836,15 +872,21 @@ fn sweep_over(
             continue;
         }
         stale += 1;
-        if !crate::upgrade::movable(i) {
-            failed += 1; // stays on the rush it runs, its agent untouched
+        // Stays on the rush it runs, its agent untouched.
+        let why = match &*exe {
+            Ok(exe) => crate::upgrade::why_stays(i, exe),
+            Err(e) => Some(e.clone()),
+        };
+        let lately = asked
+            .get(&i.id)
+            .is_some_and(|(b, at)| *b == installed && at.elapsed() < RETRY_FAILED);
+        let again = retry || restart_due && !lately;
+        let failed = i.upgrade.strip_prefix("failed: ").filter(|_| !again);
+        if let Some(why) = why.or(failed.map(String::from)) {
+            left.push((i.id.clone(), why));
             continue;
         }
-        if i.upgrade.starts_with("failed") && !retry {
-            failed += 1;
-            continue;
-        }
-        if !restart_due || i.upgrade == "due" {
+        if !restart_due || i.upgrade == "due" && !retry {
             continue; // asked already: it moves once its turn ends
         }
         match cfg {
@@ -858,18 +900,30 @@ fn sweep_over(
         ) {
             continue;
         }
-        if let Err(e) = crate::upgrade::ask(&i.id) {
-            failed += 1;
-            log_event(&i.id, "upgrade-ask-failed", json!({"err": e.to_string()}));
-            continue;
-        }
-        // Between turns it surely moves now; in one it may have to wait.
-        if i.quiet() {
-            moved += 1;
-            stale -= 1;
+        let Ok(exe) = &*exe else { continue };
+        asked.insert(i.id.clone(), (installed, Instant::now()));
+        match crate::upgrade::ask(&i.id, exe) {
+            // Between turns it surely moves now; in one it may have to wait.
+            Ok(was) if i.quiet() => now.push(was),
+            Ok(_) => {}
+            Err(e) => {
+                log_event(&i.id, "upgrade-ask-failed", json!({"err": e.to_string()}));
+                left.push((i.id.clone(), e.to_string()));
+            }
         }
     }
-    (stale, moved, failed, gone)
+    if let (false, Ok(exe)) = (now.is_empty(), &*exe) {
+        for (was, went) in now.iter().zip(crate::upgrade::went(&now, exe)) {
+            match went {
+                Ok(true) => (moved, stale) = (moved + 1, stale - 1),
+                Ok(false) => {}
+                Err(why) => left.push((was.id.clone(), why)),
+            }
+        }
+    }
+    let failed = left.len();
+    left.extend(newer);
+    ((stale, moved, failed, gone), left)
 }
 
 /// A session's info as its file says; with awake, only one neither
@@ -889,6 +943,9 @@ pub struct Client {
     /// The ev of what this client's ops come of, for the host's events;
     /// "" is this process's own cause.
     pub cause: String,
+    /// The user's own words in what's sent next, where there is more
+    /// around them (Op.typed); None when all of it is theirs.
+    pub typed: Option<String>,
     w: Mutex<UnixStream>,
 }
 
@@ -934,6 +991,7 @@ impl Client {
         let cl = Client {
             lines: rx,
             cause: String::new(),
+            typed: None,
             w: Mutex::new(c),
         };
         if proto > 0 {
@@ -951,6 +1009,9 @@ impl Client {
         } else {
             self.cause.clone()
         };
+        if o.op == "send" && o.typed.is_none() {
+            o.typed = self.typed.clone();
+        }
         let mut b = crate::json::line(&o);
         b.push(b'\n');
         let mut w = self.w.lock().unwrap_or_else(|e| e.into_inner());
@@ -1272,6 +1333,51 @@ impl Drop for Client {
     }
 }
 
+/// Has session id's running host do o and answers what came of it: an
+/// error means the host wasn't reached or didn't answer in time, and may
+/// still have done it only where it closed the connection. The host's own
+/// refusal comes back inside. For hosts from ANSWERS_FROM on.
+pub fn answered(id: &str, mut o: Op, within: Duration) -> Result<std::result::Result<(), String>> {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        #[serde(rename = "type")]
+        typ: String,
+        #[serde(default)]
+        error: String,
+    }
+    o.cause = rush_events::cause();
+    let end = Instant::now() + within;
+    let mut c = UnixStream::connect(sock_path(id))?;
+    c.set_write_timeout(Some(within))?;
+    let mut hi = Op::named("hello");
+    (hi.proto, hi.answer) = (crate::wire::PROTO, true);
+    let mut b = Vec::new();
+    for o in [&hi, &o] {
+        b.extend(crate::json::line(o));
+        b.push(b'\n');
+    }
+    c.write_all(&b)?;
+    let mut r = BufReader::new(c.try_clone()?);
+    let mut l = Vec::new();
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        c.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        l.clear();
+        if r.read_until(b'\n', &mut l)? == 0 {
+            return Err(ClientError::Closed);
+        }
+        if let Ok(a) = serde_json::from_slice::<Reply>(&l)
+            && a.typ == crate::lines::TYPE_REPLY
+        {
+            return Ok(if a.error.is_empty() {
+                Ok(())
+            } else {
+                Err(a.error)
+            });
+        }
+    }
+}
+
 /// Reads c's lines until want takes one, the host closes the connection,
 /// or d passes.
 pub fn await_line(c: &Client, d: Duration, mut want: impl FnMut(&Line) -> bool) -> Result<()> {
@@ -1308,6 +1414,10 @@ pub fn resting(err: &ClientError) -> bool {
     }
 }
 
+/// How long a host may take to take a message: its agent may have to start
+/// and load the conversation first. One that's gone closes the connection.
+pub const TAKEN_WITHIN: Duration = Duration::from_secs(60);
+
 /// Gives session id the exchange, waking it if it rests, and returns once
 /// its host has taken it: sent on, or queued.
 pub fn deliver(id: &str, e: &Exchange, now: bool) -> Result<()> {
@@ -1338,7 +1448,7 @@ fn deliver_once(id: &str, e: &Exchange, now: bool) -> Result<bool> {
     await_line(&c, Duration::from_secs(10), |l| matches!(l, Line::Info(_)))?;
     c.send_exchange(e.clone(), now)?;
     let (mut failed, mut queued) = (None, false);
-    await_line(&c, Duration::from_secs(5), |l| match l {
+    await_line(&c, TAKEN_WITHIN, |l| match l {
         Line::Error(s) => {
             failed = Some(s.clone());
             true

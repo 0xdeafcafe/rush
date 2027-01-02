@@ -220,6 +220,9 @@ impl Subagents {
             let Some(m) = self.metas.get(meta).filter(|m| m.ok) else {
                 continue;
             };
+            if m.sa.description == rush_claude::CACHE_REFRESH {
+                continue; // no run of the session's
+            }
             let mut sa = m.sa.clone();
             if let Ok(st) = std::fs::metadata(&sa.path) {
                 sa.modified = st.modified().map_or(0, ms);
@@ -305,6 +308,11 @@ mod tests {
             f.set_modified(base + std::time::Duration::from_nanos(off))
                 .unwrap();
         }
+        // A cache refresh isn't listed at all.
+        write(
+            &sub.join("agent-r9.meta.json"),
+            r#"{"agentType":"fork","description":"rush cache refresh"}"#,
+        );
         let got = list_subagents(&t.to_string_lossy());
         let ids: Vec<_> = got.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["z1", "a1"]);

@@ -114,7 +114,7 @@ fn who_each_agent_is_signed_in_as() {
     let rows = crate::screens::settings::harnesses::native_account_rows(&m, "pi");
     assert_eq!(
         (rows[0].label.as_str(), rows[0].value.as_str()),
-        ("Status", "not checked")
+        ("Status", "checking…")
     );
 
     took_sign_ins(
@@ -141,11 +141,11 @@ fn who_each_agent_is_signed_in_as() {
     assert_eq!(
         got,
         [
-            ("Status", "credentials available"),
+            ("Status", "signed in"),
             ("Email", "me@example.com"),
             ("Plan", "Pro"),
             ("Sign-in method", "OAuth"),
-            ("Refresh account and models", ""),
+            ("Check again", ""),
         ]
         .map(|(a, b)| (a.to_string(), b.to_string()))
     );
@@ -161,6 +161,96 @@ fn who_each_agent_is_signed_in_as() {
     );
     assert_eq!((a.why)(&m, "pi"), "not signed in");
     assert!(!(a.signed_in)(&m, "pi"));
+}
+
+/// A provider's page says first whether it's signed in and as whom, then
+/// what its last failure was and whether it matters now.
+#[test]
+fn a_provider_page_answers_first() {
+    use crate::screens::settings::standing::{account_lines, health_lines};
+    let (mut m, _, d) = model();
+    let label = |_: &str| rush_core::text::Line::new();
+    let page = |m: &Model| -> Vec<String> {
+        let mut l = account_lines(m, "pi", &label);
+        l.extend(health_lines(m, "pi", &label));
+        // The machine's own name is whatever it is here.
+        let here = rush_remote::config::hostname();
+        l.iter().map(|l| l.plain().replace(&here, "HERE")).collect()
+    };
+    let hour = 3_600_000;
+    let at = |ms: i64| rush_state::Time::from_ms(ms);
+    rush_state::health::failed("pi/Pi", "authentication failed", at(m.now - 30 * hour));
+    assert_eq!(
+        page(&m),
+        ["checking…", "✗ signed out · failing, last 30h ago"]
+    );
+    let took = |m: &mut Model, signed_in: bool| {
+        took_sign_ins(
+            m,
+            SignIns {
+                kind: "pi".into(),
+                summary: Some(AccountSummary {
+                    signed_in,
+                    email: if signed_in { "you@example.com" } else { "" }.into(),
+                    plan: if signed_in { "Pro" } else { "" }.into(),
+                    ..AccountSummary::default()
+                }),
+                err: (!signed_in).then(|| "run pi to sign in".into()),
+                ..SignIns::default()
+            },
+        );
+    };
+    took(&mut m, false);
+    assert_eq!(
+        page(&m),
+        [
+            "✗ signed out on HERE · run pi to sign in",
+            "✗ signed out · failing, last 30h ago"
+        ]
+    );
+    took(&mut m, true);
+    assert_eq!(
+        page(&m),
+        [
+            "✓ signed in as you@example.com · on HERE",
+            "Pro",
+            "✓ signed in again · the last failure, 30h ago, was: signed out"
+        ]
+    );
+    // One that gave no reason says nothing once it's signed in again.
+    rush_state::health::failed("pi/Pi", "401", at(m.now - 29 * hour));
+    assert!(page(&m)[2].ends_with("was: 401"), "{:?}", page(&m));
+    let path = d.path().join("health.json");
+    let old = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, old.replace("\"401\"", "\"request failed\"")).unwrap();
+    assert_eq!(
+        page(&m),
+        ["✓ signed in as you@example.com · on HERE", "Pro"]
+    );
+    rush_state::health::answered("pi/Pi", at(m.now - 2 * hour));
+    assert_eq!(page(&m)[2], "✓ answering · last answer 2h ago");
+}
+
+/// What moves a provider up or down the list keeps the same one picked,
+/// its page open or only the cursor on it.
+#[test]
+fn a_list_that_moves_keeps_the_one_picked() {
+    use crate::screens::settings::{PAGE_PROVIDERS, dialog_mut, open_dialog, providers};
+    let (mut m, _, _d) = model();
+    let api = |id: &str| rush_state::config::Api {
+        id: id.into(),
+        name: id.into(),
+        ..Default::default()
+    };
+    cfg_mut(&mut m).apis = vec![api("first"), api("second")];
+    open_dialog(&mut m, PAGE_PROVIDERS);
+    providers::open_item(&mut m, "second");
+    providers::keeping_picked(&mut m, |m| cfg_mut(m).apis.reverse());
+    assert_eq!(providers::picked(&m), "second");
+    let d = dialog_mut(&mut m);
+    (d.inside, d.cursor) = (false, d.pick);
+    providers::keeping_picked(&mut m, |m| cfg_mut(m).apis.reverse());
+    assert_eq!(providers::picked(&m), "second");
 }
 
 /// The order the logins are spent in: the one in use, then the rest by
@@ -303,6 +393,62 @@ impl ResetSpender for Credits {
     }
 }
 
+/// A hosted session's window reads no limits by itself, but shows the
+/// reading every window shares, its age included, and reads them again
+/// when its providers open.
+#[test]
+fn a_hosted_window_shows_the_shared_limits() {
+    let (mut m, _, d) = model();
+    let bin = tempfile::tempdir().unwrap();
+    let p = bin.path().join("credits");
+    std::fs::write(&p, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reg = Registry::with_env(&bin.path().to_string_lossy(), &d.path().to_string_lossy());
+    reg.register(Credits(Arc::default()));
+    m.reg = reg;
+    cfg_mut(&mut m).sign_ins.push(SignIn {
+        kind: "credits".into(),
+        id: "w1".into(),
+        name: "work".into(),
+        ..SignIn::default()
+    });
+    accounts(&mut m).now.insert("credits".into(), "w1".into());
+    let shared = Quota {
+        fetched_at: NOW - HOUR,
+        windows: vec![week(63.0, 48 * HOUR)],
+        ..Quota::default()
+    };
+    rush_core::usage::record(&d.path().join("quotas.json"), "credits:/credits", &shared).unwrap();
+    crate::hosted::set(&mut m, "s1");
+    let lp: rush_draw::Loop<crate::worker::Note> = rush_draw::Loop::new();
+    m.tx = Some(lp.sender());
+    let percent = |m: &Model| -> Vec<f64> {
+        let rows = super::rows::account_rows(m);
+        let of = rows.iter().filter(|r| !r.head && r.kind == "credits");
+        of.flat_map(|r| r.q.windows.iter().map(|w| w.percent))
+            .collect()
+    };
+    super::state::load_now(&mut m);
+    super::tests_logins::run_until(&mut m, &lp, |m| !percent(m).is_empty());
+    assert_eq!(percent(&m), [63.0]);
+    let row = super::rows::account_rows(&m)
+        .into_iter()
+        .find(|r| !r.head)
+        .unwrap();
+    let shown = sacct::old_limits(&row.q, NOW).plain();
+    assert!(shown.ends_with("63% · read 1h ago"), "{shown}");
+    crate::screens::bars::fetch::on_fleet(&mut m);
+    assert!(
+        !crate::screens::bars::fetch::fetched_once(&m),
+        "by itself it reads none"
+    );
+    (sacct::accounts().opened)(&mut m);
+    super::tests_logins::run_until(&mut m, &lp, |m| percent(m) == [0.0]);
+    let kept = rush_core::usage::load(&d.path().join("quotas.json"));
+    assert_eq!(kept["credits:/credits"].windows[0].percent, 0.0);
+}
+
 /// u spends an earned reset on the account in use once you say so, and
 /// its limits are read again at once; one not in use, or with none,
 /// says why not (useReset).
@@ -364,7 +510,7 @@ fn u_spends_an_earned_reset() {
     assert_eq!(said(&m), (SayKind::Said, "work: limits reset".into()));
     let a = accounts(&mut m);
     assert_eq!(
-        a.quotas["/credits"].fetched_at,
+        a.quotas["credits:/credits"].fetched_at,
         NOW + 1,
         "read again at once"
     );

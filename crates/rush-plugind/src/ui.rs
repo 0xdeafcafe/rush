@@ -218,7 +218,7 @@ pub(crate) fn call_within(
     let (tx, rx) = mpsc::channel();
     let (c, cx, m) = (conn.clone(), ctx.clone(), method.to_string());
     let tx2 = tx.clone();
-    std::thread::spawn(move || {
+    let _ = rush_core::threads::lasting("plugind-call", move || {
         let _ = tx2.send(c.call_raw(&cx, &m, Some(params)));
     });
     let wake = tx.clone();
@@ -503,7 +503,7 @@ impl UiHub {
         match scope {
             Some(s) => s.spawn("plugind-push", push),
             None => {
-                std::thread::spawn(push);
+                rush_core::threads::soon("plugind-push", push);
             }
         }
     }

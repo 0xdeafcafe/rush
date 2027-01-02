@@ -73,10 +73,10 @@ impl Inner {
     fn sessions(self: &Arc<Self>) -> (Arc<[RemoteSession]>, String, HashMap<i64, String>) {
         let mut l = lock(&self.listing);
         if !l.listing && l.at.is_none_or(|at| at.elapsed() >= LIST_EVERY) {
-            l.listing = true;
             l.at = Some(Instant::now());
             let me = self.clone();
-            std::thread::spawn(move || me.relist());
+            // Refused a thread, it lists at the next asking that is due.
+            l.listing = rush_core::threads::start("copilot-list", move || me.relist()).is_ok();
         }
         (l.list.clone(), l.base.clone(), l.repos.clone())
     }

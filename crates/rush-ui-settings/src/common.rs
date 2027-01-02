@@ -41,6 +41,7 @@ fn look(k: &str) -> (&'static str, Color) {
             "deepseek" => ("◆", Color::Rgb(116, 146, 255)),
             "glm" => ("▲", Color::Rgb(96, 196, 222)),
             "antigravity" | "gemini" => ("✦", Color::Rgb(138, 180, 248)),
+            "grok" => ("◢", Color::Rgb(205, 214, 224)),
             "kimi" => ("◐", Color::Rgb(200, 200, 214)),
             "vibe" => ("■", Color::Rgb(245, 165, 60)),
             "ollama" => ("◉", Color::Rgb(232, 232, 226)),

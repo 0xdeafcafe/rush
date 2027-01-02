@@ -25,7 +25,7 @@
 //! answers spawned agents report, the feed, plugins' tools) is part two of
 //! the port: each such point is marked "part two".
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufWriter, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -38,6 +38,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rush_core::adapter::{self, Conn, Feature, Input, Profile, Registry, Sink, StartOptions};
 use rush_core::event::{self, ApprovalOption, Event, Exchange, OptionKind, Peer};
 use rush_core::failure;
+use rush_core::threads;
 use rush_core::tool;
 use rush_core::wire::RawJson;
 use rush_state::Time;
@@ -55,6 +56,7 @@ use crate::wire::*;
 
 mod agent;
 mod emeritus;
+mod limitmove;
 mod upgrade;
 use agent::Watching;
 use emeritus::Em;
@@ -63,6 +65,7 @@ mod openasks;
 mod readallow;
 mod serve;
 mod subkeep;
+mod taken;
 pub use agent::{ROOT_IDLE, SPAWNED_IDLE, STALL_AFTER};
 use subkeep::SubWatch;
 pub use upgrade::{Exec, adopt, adopt_with};
@@ -260,6 +263,12 @@ pub struct Hooks {
     /// first request (server/emeritus.rs): its context then, or why it
     /// couldn't start. For tests. Rust-only.
     pub successor: Option<Successor>,
+    /// The agent's saved logins: one with room is moved to when a limit
+    /// stops the session (server/limitmove.rs). Rust-only.
+    pub keeper: Option<Arc<dyn rush_state::vault::LoginKeeper>>,
+    /// The rush installed where this one runs from, as it is now: a newer
+    /// one is moved onto with no view open (server/upgrade.rs). Rust-only.
+    pub installed: Arc<dyn Fn() -> BinStamp + Send + Sync>,
 }
 
 /// Puts right a harness's sign-in in a folder: kind, folder.
@@ -347,6 +356,8 @@ impl Hooks {
             interrupt_grace: INTERRUPT_GRACE,
             exec: None,
             successor: None,
+            keeper: rush_state::vault::keeper(),
+            installed: Arc::new(BinStamp::exe),
         }
     }
 
@@ -362,6 +373,8 @@ impl Hooks {
             titler: None,
             retitler: None,
             feed_summer: None,
+            keeper: None,
+            installed: Arc::new(BinStamp::default),
             ..Hooks::wired()
         }
     }
@@ -405,6 +418,10 @@ impl Sink for HostSink {
     }
 }
 
+/// How long after the system had no room to start the agent it's tried
+/// again.
+const ROOM_RETRY: Duration = Duration::from_secs(2);
+
 /// How far behind its writer a client may fall, in bytes queued for it,
 /// before it's let go to reconnect for a replay: that far behind, the
 /// replay (at most RING_MAX) is the quicker way back. Go lets one go at
@@ -434,8 +451,8 @@ impl ClientConn {
             self.close();
             return false;
         }
-        // An error: its writer has stopped on a failed write and said so
-        // to the client; what the client sent is still read to its end.
+        // An error: its writer has stopped, which told the client
+        // (WriterEnd); what the client sent is still read to its end.
         self.tx.send(line.clone()).is_ok()
     }
 
@@ -444,10 +461,37 @@ impl ClientConn {
     }
 }
 
+/// The connection as its client's writer has it. However the writer ends
+/// (a write failed, it panicked, its thread never started), the client is
+/// told no more lines come, and reconnects for a replay: left open, the
+/// connection would read as a session with nothing to say. Only the write
+/// side closes, as ops the client sent before are still read to their end.
+struct WriterEnd(UnixStream);
+
+impl Write for WriterEnd {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for WriterEnd {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+/// How long the accepting of clients rests after it failed.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
+
 /// The session's running state: Go's server fields under mu.
 pub(crate) struct State {
     cfg: Config,
     info: Info,
+    /// The sends a client may ask for again.
+    taken: taken::Taken,
     /// The running session, its start's key, and each of its approvals'
     /// answers.
     conn: Option<Arc<dyn Conn>>,
@@ -479,6 +523,13 @@ pub(crate) struct State {
     /// How many queued messages, from the front, you sent now: they go
     /// when the turn they stopped ends, whatever holds the queue.
     go_now: usize,
+    /// What rush, or another agent, last sent this one the way your
+    /// messages go: not your words (note_asked).
+    not_yours: String,
+    /// The last messages that held more than your words, and your words in
+    /// each (Op.typed): the queue keeps and joins only whole texts. None:
+    /// which were yours isn't known any more, so none of it asks.
+    typed: VecDeque<(String, Option<String>)>,
     /// Where each queued image is read from, by its path.
     pics: HashMap<String, String>,
     /// The session's slash command list, kept apart from the ring.
@@ -534,6 +585,8 @@ pub(crate) struct State {
     /// The agent's task list as its calls leave it, and how long it has
     /// left it alone (taskwatch).
     task_watch: crate::taskwatch::Watch,
+    /// When the list its agent keeps was last counted (tasks_long).
+    task_counted: Option<Instant>,
     /// The files its edits changed, for the list's WORK column (work.rs,
     /// Rust-only).
     work_files: crate::work::Files,
@@ -552,16 +605,25 @@ pub(crate) struct State {
     /// Asked to move onto a newer rush, and a move
     /// being tried (server/upgrade.rs).
     upgrade_due: bool,
+    /// The rush that move is onto (Op::exe).
+    upgrade_to: String,
     upgrading: bool,
+    /// Its agent's last start failed as the system had no room for one
+    /// more process, and a new try is on the timers.
+    no_room: bool,
+    room_due: bool,
     /// Tries the move has had, its agent busy a moment each (Busy).
     upgrade_tries: u32,
     /// Not tried again before this, but as its turn ends.
     upgrade_after: Option<Instant>,
+    /// When it last asked itself to move (follow_install).
+    upgrade_own: Option<Instant>,
     /// Its socket's listener, by number: what a move keeps open.
     listen_fd: i32,
 }
 
 pub(crate) struct Shared {
+    id: String,
     reg: Registry,
     hooks: Hooks,
     home: PathBuf,
@@ -592,16 +654,44 @@ impl Shared {
             .expect("the host lives while its threads do")
     }
 
-    /// Starts a thread of the host's, in its rush folder.
+    /// Runs f on a thread of the host's, in its rush folder: now, or as
+    /// soon as the system has one to give.
     fn go(&self, name: &str, f: impl FnOnce(Arc<Shared>) + Send + 'static) {
         let me = self.arc();
-        let _ = std::thread::Builder::new()
-            .name(format!("host-{name}"))
-            .spawn(move || {
+        self.go_job(
+            &format!("host-{name}"),
+            Box::new(move || {
                 rush_state::set_thread_dir(Some(me.home.clone()));
                 rush_state::set_thread_cache_dir(Some(me.cache.clone()));
                 f(me)
-            });
+            }),
+        );
+    }
+
+    /// Has the threads the rest of this process is refused asked for again
+    /// too (its agent's reader, a tool's answer).
+    fn threads_later(&self) {
+        let id = self.id.clone();
+        self.timers
+            .threads_later(move |kind, v| crate::events::log_event(&id, kind, v));
+    }
+
+    /// job on a thread called name, asked for again on the host's timers
+    /// while the system refuses one.
+    fn go_job(&self, name: &str, job: threads::Job) {
+        let Err(r) = threads::start(name, job) else {
+            return;
+        };
+        if threads::report_due("thread-refused", name) {
+            log_event(
+                &self.id,
+                "thread-refused",
+                json!({"thread": name, "err": r.err.to_string()}),
+            );
+        }
+        let me = self.arc();
+        self.timers
+            .after(threads::RETRY, move || me.go_job(&r.name, r.job));
     }
 
     fn event(&self, st: &State, kind: &str, fields: Value) {
@@ -670,9 +760,10 @@ pub fn run_with(reg: Registry, hooks: Hooks, id: &str) -> Result<(), String> {
     }
     // Reminders' waiters end with the machine; the first session to start
     // after starts again those that lost theirs (host.go:555).
-    std::thread::spawn(rush_remind::resume);
+    threads::soon("host-remind", rush_remind::resume);
     let (h, rx) = build(reg, hooks, cfg);
     let sh = h.0.clone();
+    sh.threads_later();
     {
         let mut st = sh.lock();
         // What it has done, as the last host kept it (work.rs, Rust-only).
@@ -695,6 +786,9 @@ pub fn run_with(reg: Registry, hooks: Hooks, id: &str) -> Result<(), String> {
             }
             restore_sleeping_info(&mut st, &old);
             restore_queue(&mut st, &old);
+            let queue = st.info.queue.clone();
+            st.taken.settle(id, &queue);
+            st.taken.unheard();
             restore_decisions(&mut st, &old);
         }
         // Its info is written before it listens: a client that reaches
@@ -730,6 +824,9 @@ pub fn run_with(reg: Registry, hooks: Hooks, id: &str) -> Result<(), String> {
         let c = st.cfg.clone();
         if !c.resume && !c.fork && !c.name.is_empty() && c.name == name_from(&c.prompt) {
             h.retitle(&mut st, &c.name, &c.prompt);
+        }
+        if !crate::byname::users_prompt(&c) {
+            st.not_yours = c.prompt.clone();
         }
         (c.prompt, c.images, c.prompt_exchange)
     };
@@ -869,6 +966,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         inbox,
         exe: BinStamp::exe(),
         upgrades: crate::upgrade::adopts(&reg, &cfg.kind),
+        upgrades_to: true,
         workspace: cfg.workspace.clone(),
         sub_names: cfg.sub_names.clone(),
         generation: 1,
@@ -882,6 +980,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
     };
     let began = cfg.resume;
     let st = State {
+        taken: taken::Taken::load(&cfg.id),
         cfg,
         info,
         conn: None,
@@ -902,6 +1001,8 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         mem_answer: None,
         after_ask: false,
         go_now: 0,
+        not_yours: String::new(),
+        typed: VecDeque::new(),
         pics: HashMap::new(),
         commands: None,
         ctx_out: false,
@@ -937,6 +1038,7 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         views_armed: false,
         views_told: HashMap::new(),
         task_watch: crate::taskwatch::Watch::default(),
+        task_counted: None,
         work_files: crate::work::Files::default(),
         quit: false,
         info_key: Vec::new(),
@@ -946,12 +1048,17 @@ fn build(reg: Registry, hooks: Hooks, mut cfg: Config) -> (Host, Receiver<Msg>) 
         sk: SubWatch::default(),
         em: Em::default(),
         upgrade_due: false,
+        upgrade_to: String::new(),
         upgrading: false,
+        no_room: false,
+        room_due: false,
         upgrade_tries: 0,
         upgrade_after: None,
+        upgrade_own: None,
         listen_fd: -1,
     };
     let sh = Arc::new_cyclic(|me| Shared {
+        id: st.cfg.id.clone(),
         reg,
         hooks,
         home: rush_state::dir(),
@@ -1196,6 +1303,14 @@ fn ask_text(q: &event::Question) -> String {
     if t.is_empty() { q.title.clone() } else { t }
 }
 
+/// What you wrote of a message whose agent takes no system prompt: rush's
+/// own goes atop the first (State::untold).
+fn without_untold(said: &str) -> &str {
+    said.strip_prefix("<system-reminder>\n")
+        .and_then(|s| s.split_once("\n</system-reminder>\n\n"))
+        .map_or(said, |(_, rest)| rest)
+}
+
 /// input with the line on stale views (viewstale::note) at its end, none
 /// when note is "".
 pub(crate) fn with_views_note(input: String, note: &str) -> String {
@@ -1335,10 +1450,15 @@ fn runs_shells(pid: i64) -> bool {
 fn stop_agent(conn: &Arc<dyn Conn>) {
     let (tx, rx) = channel();
     let c = conn.clone();
-    std::thread::spawn(move || {
+    let closing = threads::spawn("host-close", 0, move || {
         let _ = c.close();
         let _ = tx.send(());
     });
+    if closing.is_err() {
+        // It must end, with a thread or without.
+        let _ = conn.close();
+        return;
+    }
     let _ = rx.recv_timeout(Duration::from_secs(10));
 }
 
@@ -1362,6 +1482,7 @@ fn restore_sleeping_info(st: &mut State, old: &Info) {
     st.info.home = old.home.clone();
     st.info.home_at = old.home_at;
     st.info.login = old.login.clone();
+    st.info.own_pay = old.own_pay;
     st.info.billing = old.billing.clone();
     st.info.queue_held = old.queue_held;
     st.info.queue_guarded = old.queue_guarded;
@@ -1385,6 +1506,11 @@ fn restore_queue(st: &mut State, old: &Info) {
     st.info.queue_separate = old.queue_separate;
     if old.queue.is_empty() {
         return;
+    }
+    // Which words of them were yours isn't kept: none of them asks for a
+    // model by name.
+    for text in &old.queue {
+        note_typed(&mut st.typed, &old.queue, text, None);
     }
     st.info.limit = old.limit.clone();
     // The first message has already been submitted if later ones queued:
@@ -1486,7 +1612,12 @@ impl Host {
             if self.lock().quit {
                 return;
             }
-            let Ok(c) = c else { return };
+            let Ok(c) = c else {
+                // Out of descriptors, say: a host that stopped accepting
+                // would leave every later client dialled and never served.
+                std::thread::sleep(ACCEPT_AGAIN);
+                continue;
+            };
             let h = self.clone();
             self.go("client", move |_| h.serve(c));
         }
@@ -1545,33 +1676,89 @@ impl Host {
         // what it says then goes nowhere, and its turn is carried on.
         let mut cut: HashSet<u64> = HashSet::new();
         while let Ok(m) = rx.recv() {
-            match m {
+            let ends = match &m {
                 Msg::Quit => return,
-                Msg::Tap(key, line) => {
-                    let mut st = self.lock();
-                    if st.conn_key == key && st.conn.is_some() {
-                        self.record(&mut st, line);
-                    }
-                }
-                Msg::Event(key, ev) => {
-                    let mut st = self.lock();
-                    if st.conn_key == key && st.conn.is_some() {
-                        let conn = st.conn.clone().unwrap();
-                        self.on_agent_event(&mut st, &conn, ev);
-                    } else if let Event::Message(m) = &ev
-                        && m.role == "assistant"
-                        && m.parent.is_empty()
-                    {
-                        cut.insert(key);
-                    }
-                }
-                Msg::Ended(key, err) => {
-                    let was_cut = cut.remove(&key);
-                    let mut st = self.lock();
-                    self.agent_ended(&mut st, key, err, was_cut);
-                }
+                Msg::Event(key, Event::TurnEnd(_)) => Some((*key, false)),
+                Msg::Ended(key, _) => Some((*key, true)),
+                _ => None,
+            };
+            // Every client's events come through this one thread: a panic
+            // over one of them must not end the rest.
+            let took = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.take(m, &mut cut);
+            }));
+            if let Err(p) = took {
+                self.lost_event(&threads::panic_text(&*p), ends);
             }
         }
+    }
+
+    /// Takes one thing an agent's session said.
+    fn take(&self, m: Msg, cut: &mut HashSet<u64>) {
+        match m {
+            Msg::Quit => {}
+            Msg::Tap(key, line) => {
+                let mut st = self.lock();
+                if st.conn_key == key && st.conn.is_some() {
+                    self.record(&mut st, line);
+                }
+            }
+            Msg::Event(key, ev) => {
+                let mut st = self.lock();
+                if st.conn_key == key && st.conn.is_some() {
+                    let conn = st.conn.clone().unwrap();
+                    // Not its start (Init), which comes before it has saved
+                    // what it was sent.
+                    let read = match &ev {
+                        Event::Message(m) => m.role == "assistant" && m.parent.is_empty(),
+                        Event::TurnEnd(_) => true,
+                        _ => false,
+                    };
+                    if read {
+                        let id = st.cfg.id.clone();
+                        st.taken.heard(&id);
+                    }
+                    self.on_agent_event(&mut st, &conn, ev);
+                } else if let Event::Message(m) = &ev
+                    && m.role == "assistant"
+                    && m.parent.is_empty()
+                {
+                    cut.insert(key);
+                }
+            }
+            Msg::Ended(key, err) => {
+                let was_cut = cut.remove(&key);
+                let mut st = self.lock();
+                self.agent_ended(&mut st, key, err, was_cut);
+            }
+        }
+    }
+
+    /// Notes that taking something the agent said panicked with why. When
+    /// it was the turn's end or the agent's (ends: whose, and whether the
+    /// agent's), the session is left idle rather than working for good, and
+    /// what's queued goes.
+    fn lost_event(&self, why: &str, ends: Option<(u64, bool)>) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut st = self.lock();
+            self.event(&st, "agents-panicked", json!({"err": why}));
+            let Some((_, gone)) = ends.filter(|(key, _)| st.conn_key == *key) else {
+                return;
+            };
+            if gone {
+                st.conn = None;
+                st.info.claude_pid = 0;
+                st.pending.clear();
+            }
+            if st.info.state == "working" && st.pending.is_empty() {
+                st.info.state = "idle".into();
+                st.info.error = format!("rush failed as the turn ended: {why}");
+                if self.ready(&st) && st.info.limit.is_none() {
+                    self.send_queue(&mut st);
+                }
+            }
+            self.publish(&mut st);
+        }));
     }
 
     /// One agent's session has ended. Called with the lock held.
@@ -1592,14 +1779,12 @@ impl Host {
             exited["err"] = e.clone().into();
         }
         self.event(st, "agent-exited", exited);
+        st.taken.unheard();
         st.conn = None;
         st.info.claude_pid = 0;
         st.w.waits_on.clear();
-        st.sk.clear();
+        self.sub_gone(st);
         st.info.sub_kept.clear();
-        if let Some(t) = st.sk.timer.take() {
-            self.timers.cancel(t);
-        }
         st.info.background.clear();
         st.info.waking = Time::default();
         st.info.tasks = 0;
@@ -1647,6 +1832,18 @@ impl Host {
         (st, r)
     }
 
+    /// Its subagents' caches are kept while they wait, as Settings › Usage ›
+    /// Prompt cache says, where its agent can.
+    fn set_sub_keep(&self, st: &mut State, keep: &rush_state::config::CacheKeep, kind: &str) {
+        st.sk.on =
+            keep.subagents_on_for(kind) && self.reg.supports(kind, Feature::SubagentKeepWarm);
+        st.sk.settings = keep.settings();
+        st.sk.project = st.cfg.cwd.clone();
+        st.sk.took = Some(|project, command| {
+            rush_state::took::took(&rush_state::took::path(), project, command)
+        });
+    }
+
     /// Waits, the lock let go meanwhile, for an agent being stopped to
     /// have gone, so two never run the same conversation.
     fn wait_stopped<'a>(&'a self, mut st: G<'a>) -> G<'a> {
@@ -1667,6 +1864,7 @@ impl Host {
         // from zero (internal/host/agent.go:52), so each restart, wake
         // or account move added the whole conversation's cost again.
         self.leave_gone_worktree(st);
+        self.back_to_bound(st);
         st.start_cwd = st.cfg.cwd.clone();
         // The tools its agent is given are read as it starts: with
         // Emeritus off they lack retire, and it isn't nudged until its
@@ -1751,15 +1949,9 @@ impl Host {
         // The same command answers for the context guard, which reads its
         // switches as each hook runs.
         o.tool_hook = o.bash_hook.clone();
-        // Its subagents' caches kept while they wait on long calls, as
-        // Settings › Usage › Prompt cache says, where its agent can.
-        let keep = &settings.cache_keep;
-        st.sk.on = keep.subagents_on_for(a.kind().as_str())
-            && self
-                .reg
-                .supports(a.kind().as_str(), Feature::SubagentKeepWarm);
-        st.sk.settings = keep.settings();
-        st.sk.project = c.cwd.clone();
+        self.set_sub_keep(st, &settings.cache_keep, a.kind().as_str());
+        // An hour's cache is never refreshed.
+        o.subagent_keep = st.sk.on && o.subagent_cache != "1h";
         // The hook reads its commands' past times by the same folder.
         o.env
             .push(format!("{}={}", rush_gate::cli::PROJECT_ENV, c.cwd));
@@ -1960,12 +2152,47 @@ impl Host {
             st.info.home = m.home();
             st.info.home_at = Time::now();
             st.info.login = m.login();
+            st.info.own_pay = m.own_pay();
         }
         st.info.claude_pid = conn.pid().unwrap_or(0) as i64;
         st.info.error.clear();
         let f = json!({"ev": ev, "cause": st.starting, "agent": c.kind, "pid": st.info.claude_pid, "cwd": c.cwd, "home": st.info.home, "login": st.info.login, "profile": c.account.dir});
         self.event(st, "agent-started", f);
+        // What came before this host, when only the agent has it.
+        self.record_past(st, conn.past());
         Ok(())
+    }
+
+    /// Records the conversation an agent replayed: each message of yours,
+    /// marked as past, begins a turn, which ends before the next. One that rested and came
+    /// back says again what the ring holds: nothing is recorded.
+    fn record_past(&self, st: &mut State, past: Vec<Event>) {
+        if past.is_empty() || st.ring.iter().any(|l| is_echo(l) || is_whole_message(l)) {
+            return;
+        }
+        let end = || {
+            Event::TurnEnd(event::TurnEnd {
+                reason: "done".into(),
+                ..event::TurnEnd::default()
+            })
+        };
+        for (i, ev) in past.into_iter().enumerate() {
+            let said = match &ev {
+                Event::Message(m) if m.role == "user" && m.parent.is_empty() && !m.injected => {
+                    m.parts.iter().map(|p| p.text.as_str()).collect()
+                }
+                _ => String::new(),
+            };
+            if said.is_empty() {
+                self.record_event(st, ev);
+                continue;
+            }
+            if i > 0 {
+                self.record_event(st, end());
+            }
+            self.record(st, lines::past_line(without_untold(&said)));
+        }
+        self.record_event(st, end());
     }
 
     /// A new start's key, with o's tap and the sink it says what it says
@@ -1993,6 +2220,8 @@ impl Host {
     fn detach(&self, st: &mut State) -> Option<Arc<dyn Conn>> {
         let c = st.conn.take();
         st.info.claude_pid = 0;
+        self.sub_gone(st);
+        st.info.sub_kept.clear();
         st.w.waits_on.clear();
         st.info.background.clear();
         st.info.tasks = 0;
@@ -2183,6 +2412,7 @@ impl Host {
         let b = st.info.to_json();
         let line: Arc<[u8]> = lines::info_line(&b).into();
         self.write_info(st, b);
+        st.taken.settle(&st.cfg.id, &st.info.queue);
         self.push_all(st, &line);
         self.upgrade_when_due(st);
     }
@@ -2261,6 +2491,42 @@ impl Host {
         }
         if crate::inbox::tell(&st.cfg.id, crate::inbox::MAIN_NOTICE, &note).is_ok() {
             self.event(st, "tasks-stale", json!({"note": note}));
+        }
+    }
+
+    /// Tells the agent, as a notice at the call m makes, once its task list
+    /// is long with finished tasks in it (taskwatch::Watch::long). The list
+    /// is counted as its agent keeps it, not by the calls seen: a script's
+    /// calls and a subagent's change it too.
+    fn tasks_long(&self, st: &mut State, m: &event::Message) {
+        let calls = m.role == "assistant"
+            && m.parent.is_empty()
+            && m.parts.iter().any(|p| p.kind == event::PartKind::ToolCall);
+        if !calls
+            || !st.info.inbox
+            || st
+                .task_counted
+                .is_some_and(|t| t.elapsed() < crate::taskwatch::COUNT_EVERY)
+        {
+            return;
+        }
+        st.task_counted = Some(Instant::now());
+        let Some(n) = st
+            .conn
+            .as_ref()
+            .and_then(|c| c.task_counts(&st.info.session_id))
+        else {
+            return;
+        };
+        let Some(note) = st.task_watch.long(n) else {
+            return;
+        };
+        if crate::inbox::tell(&st.cfg.id, crate::inbox::MAIN_NOTICE, &note).is_ok() {
+            self.event(
+                st,
+                "tasks-long",
+                json!({"tasks": n.total, "finished": n.finished}),
+            );
         }
     }
 
@@ -2790,7 +3056,8 @@ impl Host {
         for e in left {
             text.push_str(&format!("\n\n({e}, so it was left off this message.)"));
         }
-        self.deliver_inline(st, &text, &sent, &pics, exchange, "")?;
+        let yours = exchange.is_none();
+        self.deliver_inline(st, &text, &sent, &pics, exchange, "", yours)?;
         for p in images {
             st.pics.remove(p);
         }
@@ -2860,9 +3127,52 @@ impl Host {
     }
 
     /// Gives the agent a message now; mid-turn it is picked up at the next
-    /// step.
+    /// step. rush's own words, not yours.
     fn send_locked(&self, st: &mut State, text: &str) -> Result<(), String> {
-        self.deliver_inline(st, text, &[], &[], None, "")
+        let r = self.deliver_inline(st, text, &[], &[], None, "", false);
+        self.kept(st, r, text, &[], &[], None)
+    }
+
+    /// What a delivery came to, r: a message whose agent couldn't start for
+    /// want of room waits in the queue for the next try (start_again), and
+    /// counts as taken.
+    fn kept(
+        &self,
+        st: &mut State,
+        r: Result<(), String>,
+        text: &str,
+        images: &[String],
+        pics: &[String],
+        exchange: Option<Box<Exchange>>,
+    ) -> Result<(), String> {
+        if r.is_ok() || !st.no_room {
+            return r;
+        }
+        let at = st.info.queue.len();
+        self.cut_in(st, text, images, Some(pics), at, exchange, true);
+        Ok(())
+    }
+
+    /// Sends what's queued in ROOM_RETRY, starting the agent the system had
+    /// no room for.
+    fn start_again(&self, st: &mut State) {
+        if std::mem::replace(&mut st.room_due, true) {
+            return;
+        }
+        let h = self.clone();
+        self.timers.after(ROOM_RETRY, move || {
+            let mut st = h.lock();
+            st.room_due = false;
+            if st.quit || !st.no_room || st.conn.is_some() || st.info.queue.is_empty() {
+                return;
+            }
+            if st.stopping || st.info.state != "idle" || st.info.limit.is_some() || !h.ready(&st) {
+                h.start_again(&mut st);
+                return;
+            }
+            h.send_queue(&mut st);
+            h.publish(&mut st);
+        });
     }
 
     /// deliver, with the guard owned: it may wait for a stopping agent.
@@ -2876,12 +3186,16 @@ impl Host {
         cause: &str,
     ) -> (G<'a>, Result<(), String>) {
         let mut st = self.wait_stopped(st);
-        let r = self.deliver_inline(&mut st, text, images, pics, exchange, cause);
+        let yours = exchange.is_none();
+        let r = self.deliver_inline(&mut st, text, images, pics, exchange.clone(), cause, yours);
+        let r = self.kept(&mut st, r, text, images, pics, exchange);
         (st, r)
     }
 
     /// Delivers text to the agent, starting it if it isn't running: images
-    /// as you attached them, pics where they're read from.
+    /// as you attached them, pics where they're read from. yours: it came
+    /// the way your messages do.
+    #[allow(clippy::too_many_arguments)]
     fn deliver_inline(
         &self,
         st: &mut State,
@@ -2890,6 +3204,7 @@ impl Host {
         pics: &[String],
         exchange: Option<Box<Exchange>>,
         cause: &str,
+        yours: bool,
     ) -> Result<(), String> {
         if st.info.sleeping {
             return Err("session is sleeping; reconnect before sending".into());
@@ -2915,13 +3230,22 @@ impl Host {
         let r = self.start_locked(st);
         st.starting.clear();
         let ex = exchange.as_deref();
+        let said = std::mem::replace(
+            &mut st.no_room,
+            r.as_ref().is_err_and(|e| threads::no_room(e)),
+        );
         if let Err(e) = r {
             st.info.error = e.clone();
-            let f = sent_by(
-                json!({"text": clip(text), "err": e, "ev": ev, "cause": cause}),
-                ex,
-            );
-            self.event(st, "deliver-failed", f);
+            if !(said && st.no_room) {
+                let f = sent_by(
+                    json!({"text": clip(text), "err": e, "ev": ev, "cause": cause}),
+                    ex,
+                );
+                self.event(st, "deliver-failed", f);
+            }
+            if st.no_room {
+                self.start_again(st);
+            }
             self.publish(st);
             return Err(e);
         }
@@ -2932,6 +3256,10 @@ impl Host {
             st.turn_began = Time::now();
             st.info.turn_began = st.turn_began;
             st.turn_changes.clear();
+        }
+        if yours {
+            // Before the agent has it: it may start one at once.
+            self.note_asked(st, text);
         }
         // The views rush greyed, named at the end of the message that
         // starts the agent's turn: never in the system prompt, which stays
@@ -3196,16 +3524,28 @@ impl Host {
             return r;
         }
         if o.op == "send" {
-            let r = if o.guide {
-                self.guide_exchange(&o.text, &o.images, o.exchange.clone(), &o.cause)
-            } else {
-                self.send_exchange(&o.text, &o.images, o.now, o.exchange.clone(), &o.cause)
-            };
-            if r.is_ok() {
+            return self.once(&o.key, &o.text, || {
+                {
+                    let mut st = self.lock();
+                    let State { typed, info, .. } = &mut *st;
+                    match &o.typed {
+                        Some(yours) => note_typed(typed, &info.queue, &o.text, Some(yours)),
+                        // All of it yours, unless the same text still waits.
+                        None if !info.queue.contains(&o.text) => {
+                            typed.retain(|(t, _)| *t != o.text);
+                        }
+                        None => {}
+                    }
+                }
+                if o.guide {
+                    self.guide_exchange(&o.text, &o.images, o.exchange.clone(), &o.cause)?;
+                } else {
+                    self.send_exchange(&o.text, &o.images, o.now, o.exchange.clone(), &o.cause)?;
+                }
                 // Taken: one agent's message to this one, on the feed too.
                 self.to_feed(o.exchange.as_deref());
-            }
-            return r;
+                Ok(())
+            });
         }
         if o.op == "exchange" {
             let Some(e) = &o.exchange else {
@@ -3282,7 +3622,7 @@ impl Host {
                 return Ok(());
             }
             "upgrade" => {
-                self.want_upgrade(&mut st);
+                self.want_upgrade(&mut st, &o.exe);
                 return Ok(());
             }
             "decisions_dismiss" => {
@@ -3355,6 +3695,13 @@ impl Host {
                     return Err(format!("no pending request {}", o.id));
                 };
                 let call = st.calls.remove(&o.id);
+                // What you typed or picked, never what was asked.
+                self.note_asked(&mut st, &o.message);
+                if req.question {
+                    for a in answers_in(o).values() {
+                        self.note_asked(&mut st, a);
+                    }
+                }
                 self.answered(&mut st, &o.id);
                 self.publish(&mut st);
                 let opts = st.options.remove(&o.id).unwrap_or_default();
@@ -3526,6 +3873,9 @@ impl Host {
             "tell" => {
                 let inbox = st.info.inbox;
                 let id = st.cfg.id.clone();
+                if o.exchange.is_none() {
+                    self.note_asked(&mut st, &o.text);
+                }
                 drop(st);
                 if !inbox {
                     return Err(
@@ -3552,7 +3902,12 @@ impl Host {
                     return Err(format!("{} isn't something this agent can do", o.op));
                 }
                 let name = st.cfg.name.clone();
+                // Its summary isn't your message: what you last asked for
+                // goes on.
+                let asked = st.cfg.asked_models.clone();
+                st.not_yours = o.message.clone();
                 self.rewind(&mut st, &o.text, false, o.branch.as_ref())?;
+                st.cfg.asked_models = asked;
                 st.cfg.name = name.clone();
                 st.cfg.name_first = false;
                 st.info.name = name;
@@ -3656,13 +4011,19 @@ impl Host {
         let mut qe = queue_exchanges(&st.info);
         match o.op.as_str() {
             "queue_edit" => {
+                // Edited, a relay's own words can't be told from yours.
+                if st.typed.iter().any(|(t, _)| *t == q[i]) {
+                    note_typed(&mut st.typed, &q, &o.text, None);
+                }
+                st.taken.retext(&st.cfg.id, &q[i], &o.text);
                 q[i] = o.text.clone();
                 if let Some(e) = &mut qe[i] {
                     e.text = o.text.clone();
                 }
             }
             "queue_remove" => {
-                q.remove(i);
+                let gone = q.remove(i);
+                st.taken.off_queue(&st.cfg.id, &gone);
                 qi.remove(i);
                 qe.remove(i);
                 took_out(st, i);
@@ -3683,7 +4044,11 @@ impl Host {
                     return Err("agent messages keep their own sender; send them separately".into());
                 }
                 let next = q.remove(i + 1);
-                q[i] = format!("{}\n\n{next}", q[i]);
+                let both = format!("{}\n\n{next}", q[i]);
+                for t in [&q[i], &next] {
+                    st.taken.retext(&st.cfg.id, t, &both);
+                }
+                q[i] = both;
                 let im = qi.remove(i + 1);
                 qi[i].extend(im);
                 qe.remove(i + 1);
@@ -3840,8 +4205,8 @@ impl Host {
         }
         if let Event::Compacted(e) = &ev {
             let mut fields = json!({"trigger": e.trigger, "before": e.before});
-            if e.after > 0 {
-                fields["after"] = json!(e.after);
+            if let Some(after) = e.after {
+                fields["after"] = json!(after);
             }
             self.event(st, "compacted", fields);
         }
@@ -3916,9 +4281,13 @@ impl Host {
                 }
                 self.shell_calls(st, &m);
                 self.tasks_stale(st, &m);
+                self.tasks_long(st, &m);
                 Self::work_saw(st, &m);
                 self.sub_message(st, &m);
                 self.on_message(st, &m);
+                if m.role != "assistant" && !m.parent.is_empty() {
+                    return; // a subagent's tool result: the info shows none
+                }
             }
             Event::Approval(a) => {
                 self.note_ask(st, &a.id, &Event::Approval(a.clone()));
@@ -4190,19 +4559,15 @@ impl Host {
         }
         self.ask_context(st);
         if self.stalled(st, &e) {
-            self.publish(st);
             let moves = conn.homed().is_some_and(|m| m.moved());
-            if st.info.limit.is_some() && (st.info.relogin || conn.stale() || moves) {
-                // Out on the account it was due to move off: it moves now.
-                let (h, c) = (self.clone(), conn.clone());
-                self.go("relogin", move |_| {
-                    let st = h.lock();
-                    if !same_conn(&st.conn, &Some(c.clone())) {
-                        return;
-                    }
-                    h.relogin(st, Some(c));
-                });
+            if st.info.limit.is_some() {
+                // Out on the account it was due to move off, it moves now;
+                // else to another with room.
+                let moves = st.info.relogin || conn.stale() || moves;
+                let said = if e.err.is_empty() { &e.text } else { &e.err };
+                self.at_limit(st, conn, said, moves);
             }
+            self.publish(st);
             self.turn_done(st, &e);
             return;
         }
@@ -4213,7 +4578,7 @@ impl Host {
         if e.reason == "done" && e.err.is_empty() && !e.text.starts_with("API Error:") {
             // Answered: it writes only if that clears a failure.
             let (f, k) = (self.hooks.health_answered.clone(), self.health_key(st));
-            std::thread::spawn(move || f(&k));
+            self.go("health", move |_| f(&k));
         }
         if st.pending.is_empty() {
             st.info.state = "idle".into();
@@ -4290,6 +4655,7 @@ impl Host {
                 return;
             }
             self.arm_idle(st);
+            self.follow_install(st);
         }
         self.publish(st);
         self.turn_done(st, &e);
@@ -4366,7 +4732,7 @@ impl Host {
             self.health_key(st),
             said.clone(),
         );
-        std::thread::spawn(move || f(&k, &s2));
+        self.go("health", move |_| f(&k, &s2));
         let text = said.to_lowercase();
         if kind == failure::Kind::Auth {
             self.event(
@@ -4490,7 +4856,7 @@ impl Host {
         st.info.state = "idle".into();
         let target = self.target(st);
         let f = self.hooks.net_fail.clone();
-        std::thread::spawn(move || f(&target, SystemTime::now()));
+        self.go("net-fail", move |_| f(&target, SystemTime::now()));
         if r.attempt > most {
             r.gave_up = true;
             r.why = format!("{most} retries used");
@@ -4644,6 +5010,15 @@ impl Host {
     /// agent keeps the account it started with, so it rests at its first
     /// safe point and your next message starts it on the new one.
     fn relogin<'a>(&'a self, mut st: G<'a>, conn: Option<Arc<dyn Conn>>) {
+        if st.info.own_pay {
+            // No login's switch is for it: it stays on what it pays with,
+            // and a limit that stopped it is that one's.
+            st.info.relogin = false;
+            let f = json!({"account": st.info.home, "stays": "it pays with its environment's credentials"});
+            self.event(&st, "account-move", f);
+            self.publish(&mut st);
+            return;
+        }
         let limited = st.info.limit.is_some();
         let mut moving = json!({"account": st.info.home, "limited": limited, "running": conn.is_some(), "state": st.info.state});
         if let Some(c) = &conn
@@ -4681,7 +5056,8 @@ impl Host {
             self.publish(&mut st);
             return;
         }
-        if st.info.state != "idle" || (conn.is_none() && !limited) {
+        // Told twice, it's stopping its agent already and carries on once.
+        if st.info.state != "idle" || (conn.is_none() && (!limited || st.stopping)) {
             return;
         }
         if conn.is_some() {
@@ -4834,6 +5210,48 @@ impl Host {
             let t = titler(&h.reg, &kind, &text);
             h.take_title(&auto, &t, false);
         });
+    }
+
+    /// Keeps which models run only by name your newest message names, so
+    /// agents may start them until your next one (byname.rs): as it's
+    /// given to the agent, in place of what the one before asked for, or
+    /// added to it in the same turn. Naming one without asking for it, or a
+    /// message whose own words were lost, ends an ask. What rush or another
+    /// agent says changes nothing. Rust-only.
+    fn note_asked(&self, st: &mut State, text: &str) {
+        if text.is_empty()
+            || text == st.not_yours
+            || text == LIMIT_CONTINUE
+            || crate::revive::is_rush_note(text)
+        {
+            return;
+        }
+        let (text, lost) = typed_in(&st.typed, text);
+        if text.trim().is_empty() && !lost {
+            return; // none of it is yours
+        }
+        let turn = st.info.turn_began.to_ms();
+        let same = st.info.state != "idle" && st.cfg.asked_turn == turn;
+        let mut asked = if same && !lost {
+            st.cfg.asked_models.clone()
+        } else {
+            Vec::new()
+        };
+        let tiers = rush_state::Store::load().config.model_tiers;
+        for (n, asks) in adapter::others::names_said(&tiers, &text) {
+            asked.retain(|a| *a != n);
+            if asks {
+                asked.push(n);
+            }
+        }
+        if asked.is_empty() && st.cfg.asked_models.is_empty()
+            || asked == st.cfg.asked_models && st.cfg.asked_turn == turn
+        {
+            return;
+        }
+        st.cfg.asked_models = asked;
+        st.cfg.asked_turn = turn;
+        self.save_config(st);
     }
 
     /// Counts a message of yours toward naming the session again, and
@@ -5035,7 +5453,8 @@ impl Host {
                 }
                 st.cfg.workspace = Some(n);
             }
-            (None, Some(w)) if !w.own => {
+            // Still in its folder, git only failed to say so.
+            (None, Some(w)) if !w.own && !Path::new(cwd).starts_with(&w.path) => {
                 st.cfg.workspace = None; // back out of a worktree it had gone into
             }
             _ => return,
@@ -5061,6 +5480,30 @@ impl Host {
         st.cfg.workspace = None;
         st.info.workspace = None;
         self.save_config(st);
+    }
+
+    /// Puts a session saved in a folder below the worktree its conversation
+    /// is bound to back at that worktree's top, where its agent resumes. It
+    /// reads the end of the transcript, with the lock held: only as an agent
+    /// starts.
+    fn back_to_bound(&self, st: &mut State) {
+        if !st.began {
+            return; // nothing to resume
+        }
+        let Some(top) = self.bound_above(&st.cfg, &st.cfg.cwd) else {
+            return;
+        };
+        if !Path::new(&top).is_dir() {
+            return;
+        }
+        let f = json!({"path": top, "from": st.cfg.cwd});
+        self.event(st, "worktree-bound", f);
+        st.cfg.cwd = top.clone();
+        st.info.cwd = top.clone();
+        st.info.cwd_at = Time::now();
+        self.save_config(st);
+        let h = self.clone();
+        self.go("workspace", move |_| h.note_workspace(&top));
     }
 
     /// Gives the main session what subagent sub ended without reading, so
@@ -5098,9 +5541,12 @@ impl Host {
 
     fn serve(&self, nc: UnixStream) {
         crate::sys::widen(&nc);
-        let Ok((proto, mut ops, first)) = hello(&nc) else {
+        let Ok((hi, mut ops, first)) = hello(&nc) else {
             return;
         };
+        if hi.answer {
+            return self.answer(nc, ops);
+        }
         let id = self.lock().cfg.id.clone();
         let archived = crate::exchange_journal::read_exchanges(&id);
         let (tx, rx) = channel::<Arc<[u8]>>();
@@ -5142,7 +5588,8 @@ impl Host {
             (cid, replay, info)
         };
         let writer = {
-            let enc = (proto >= EVENTS_FROM).then(Encoder::default);
+            let ws = WriterEnd(ws);
+            let enc = (hi.proto >= EVENTS_FROM).then(Encoder::default);
             std::thread::Builder::new()
                 .name("host-writer".into())
                 .spawn(move || write_client(ws, enc, replay, archived, info, rx, &queued))
@@ -5192,7 +5639,7 @@ impl Host {
 /// then every line as it comes, a batch at a time; queued counts down
 /// what it takes off rx (ClientConn::push counts it up).
 fn write_client(
-    ws: UnixStream,
+    ws: WriterEnd,
     mut enc: Option<Encoder>,
     replay: Vec<Arc<[u8]>>,
     archived: Vec<Exchange>,
@@ -5204,12 +5651,9 @@ fn write_client(
     // it went, not read yet, are still read and done (a client that
     // dials, sends and closes at once has gone before its replay is
     // written). The reader lets the connection go at their end.
-    let close = |w: &BufWriter<UnixStream>| {
-        let _ = w.get_ref().shutdown(std::net::Shutdown::Write);
-    };
     let mut w = BufWriter::with_capacity(WRITE_BUF, ws);
     let took = |l: &[u8]| queued.fetch_sub(l.len() + LINE_COST, Ordering::Relaxed);
-    let write = |w: &mut BufWriter<UnixStream>, enc: &mut Option<Encoder>, l: &[u8]| -> bool {
+    let write = |w: &mut BufWriter<WriterEnd>, enc: &mut Option<Encoder>, l: &[u8]| -> bool {
         match enc {
             Some(e) => e.encode(w, l).is_ok(),
             None => w.write_all(l).and_then(|_| w.write_all(b"\n")).is_ok(),
@@ -5226,7 +5670,6 @@ fn write_client(
             }
         };
         if !ok {
-            close(&w);
             return;
         }
     }
@@ -5235,20 +5678,17 @@ fn write_client(
         if let Ok(b) = lines::event_line(&Event::Exchange(Box::new(e)))
             && !write(&mut w, &mut enc, &b)
         {
-            close(&w);
             return;
         }
     }
     write(&mut w, &mut enc, &info);
     loop {
         if w.flush().is_err() {
-            close(&w);
             return;
         }
         let Ok(l) = rx.recv() else { return };
         took(&l);
         if !write(&mut w, &mut enc, &l) {
-            close(&w);
             return;
         }
         loop {
@@ -5279,6 +5719,74 @@ fn same_conn(a: &Option<Arc<dyn Conn>>, b: &Option<Arc<dyn Conn>>) -> bool {
     }
 }
 
+/// How many messages' own words are kept, besides those still queued.
+const TYPED_KEPT: usize = 64;
+
+/// Keeps which words of text its user typed (Op.typed), None when that
+/// isn't known, in place of what the same text said before.
+fn note_typed(
+    kept: &mut VecDeque<(String, Option<String>)>,
+    queue: &[String],
+    text: &str,
+    yours: Option<&str>,
+) {
+    kept.retain(|(t, _)| t != text);
+    if text.is_empty() || yours == Some(text) {
+        return;
+    }
+    if kept.len() >= TYPED_KEPT
+        && let Some(i) = kept.iter().position(|(t, _)| !queue.contains(t))
+    {
+        kept.remove(i);
+    }
+    kept.push_back((text.into(), yours.map(str::to_string)));
+}
+
+/// text with each message kept in it cut down to its user's own words, and
+/// whether those of one aren't known: one message, or several the queue
+/// joined, each on lines of its own and its images numbered on.
+fn typed_in(kept: &VecDeque<(String, Option<String>)>, text: &str) -> (String, bool) {
+    // An image's number, or that it's gone, tells no message from another.
+    let same = |t: &str| {
+        crate::name::renumber(t, |_| Some(0)).replace("[image no longer there]", "[Image #0]")
+    };
+    let (mut text, mut lost) = (same(text), false);
+    // The longest first: one message can hold the text of another.
+    let mut kept: Vec<_> = kept.iter().map(|(t, yours)| (same(t), yours)).collect();
+    kept.sort_by_key(|(t, _)| std::cmp::Reverse(t.len()));
+    for (whole, yours) in kept {
+        let mut from = 0;
+        while let Some(i) = text[from..].find(whole.as_str()).map(|i| from + i) {
+            let end = i + whole.len();
+            let alone = (i == 0 || text[..i].ends_with('\n'))
+                && (end == text.len() || text[end..].starts_with('\n'));
+            if alone {
+                let yours = yours.as_deref();
+                lost |= yours.is_none();
+                text.replace_range(i..end, yours.unwrap_or_default());
+                from = i + yours.map_or(0, str::len);
+            } else {
+                from = i + whole.chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    (text, lost)
+}
+
+/// The answers a question's reply carries, by the question's words.
+fn answers_in(o: &Op) -> HashMap<String, String> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct In {
+        answers: HashMap<String, String>,
+    }
+    o.input
+        .as_ref()
+        .and_then(|i| serde_json::from_str::<In>(i.get()).ok())
+        .unwrap_or_default()
+        .answers
+}
+
 /// Answers an approval or a question the agent asked, as a client answers
 /// Claude Code: allow, always or deny, with the call's input as changed
 /// (a question's answers in AskUserQuestion's input), and a refusal's
@@ -5302,18 +5810,7 @@ fn answer_agent(
         let Some(a) = conn.answerer() else {
             return Err("this agent can't take answers".into());
         };
-        #[derive(serde::Deserialize, Default)]
-        #[serde(default)]
-        struct In {
-            answers: HashMap<String, String>,
-        }
-        let input: In = o
-            .input
-            .as_ref()
-            .and_then(|i| serde_json::from_str(i.get()).ok())
-            .unwrap_or_default();
-        let answers: HashMap<String, Vec<String>> = input
-            .answers
+        let answers: HashMap<String, Vec<String>> = answers_in(o)
             .into_iter()
             .map(|(q, labels)| (q, labels.split(", ").map(str::to_string).collect()))
             .collect();

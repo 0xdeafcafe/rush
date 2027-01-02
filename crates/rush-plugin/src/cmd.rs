@@ -61,7 +61,8 @@ fn said_ready(r: &crate::bundled::Readiness) -> String {
     out
 }
 
-fn usage() -> String {
+/// rush plugin's help.
+pub fn usage() -> String {
     PLUGIN_USAGE.replace("%s", &crate::root().display().to_string())
 }
 
@@ -408,6 +409,12 @@ pub fn plugin_cli(
         let _ = write!(stdout, "{}", plugin_cli_usage(name, m));
         return 0;
     }
+    // Asked how one of them is used: said here, as a plugin may not look.
+    let mut own = args.iter().take_while(|a| *a != "--");
+    if own.any(|a| matches!(a.as_str(), "--help" | "-h")) {
+        let _ = write!(stdout, "{}", plugin_cli_usage(name, m));
+        return 0;
+    }
     if m.cli_command(&args[0]).is_none() {
         let _ = write!(
             stderr,
@@ -602,6 +609,18 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "rush queue: from the plugin queue\n\n  rush queue send <id>\n        send it now\n"
+        );
+        // One of its commands asked for its help isn't run.
+        let mut out = Vec::new();
+        let asked = ["send".to_string(), "x1".into(), "--help".into()];
+        assert_eq!(
+            plugin_cli("queue", &m, &asked, &mut out, false, &mut err, false),
+            0
+        );
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("rush queue send <id>")
         );
         let mut out = Vec::new();
         assert_eq!(

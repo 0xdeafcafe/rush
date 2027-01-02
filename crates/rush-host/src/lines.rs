@@ -92,6 +92,9 @@ pub struct Sent {
     pub text: String,
     /// The paths of attached images.
     pub images: Vec<String>,
+    /// It's from a conversation its agent replayed as it resumed, as is all
+    /// that follows up to the next message sent.
+    pub past: bool,
 }
 
 /// What reading a line fails with.
@@ -167,6 +170,7 @@ struct Head<'a> {
     agtop_exchange: Option<Box<Exchange>>,
     #[serde(deserialize_with = "rush_core::wire::nullvec::deserialize")]
     agtop_images: Vec<String>,
+    agtop_past: bool,
     #[serde(borrow)]
     message: Option<&'a RawValue>,
     #[serde(deserialize_with = "rush_core::wire::nullvec::deserialize")]
@@ -246,6 +250,7 @@ pub fn decode(line: &[u8]) -> Result<Line, DecodeError> {
             exchange: h.agtop_exchange,
             text: m.content,
             images: h.agtop_images,
+            past: h.agtop_past,
         }));
     }
     native_line(line).map(Line::Native)
@@ -334,6 +339,15 @@ pub fn time_line(ms: i64) -> Vec<u8> {
 
 /// The host's echo of a message sent: the start of a turn.
 pub fn echo_line(text: &str, images: &[String], exchange: Option<&Exchange>) -> Vec<u8> {
+    echo(text, images, exchange, false)
+}
+
+/// The echo of a message from a conversation an agent replayed.
+pub fn past_line(text: &str) -> Vec<u8> {
+    echo(text, &[], None, true)
+}
+
+fn echo(text: &str, images: &[String], exchange: Option<&Exchange>, past: bool) -> Vec<u8> {
     #[derive(Serialize)]
     struct Msg<'a> {
         content: &'a str,
@@ -345,6 +359,8 @@ pub fn echo_line(text: &str, images: &[String], exchange: Option<&Exchange>) -> 
         agtop_exchange: Option<&'a Exchange>,
         #[serde(skip_serializing_if = "<[String]>::is_empty")]
         agtop_images: &'a [String],
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        agtop_past: bool,
         agtop_sent: bool,
         message: Msg<'a>,
         #[serde(rename = "type")]
@@ -353,6 +369,7 @@ pub fn echo_line(text: &str, images: &[String], exchange: Option<&Exchange>) -> 
     crate::json::line(&L {
         agtop_exchange: exchange,
         agtop_images: images,
+        agtop_past: past,
         agtop_sent: true,
         message: Msg {
             content: text,

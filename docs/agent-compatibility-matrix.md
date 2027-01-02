@@ -22,6 +22,7 @@ Levels are the repository’s own labels: full / tested / preview. They describe
 | glm | GLM | ZCode | preview | Current |
 | glm-claude | GLM | Claude Code | preview | Current |
 | glm-pi | GLM | Pi | preview | Current |
+| grok | xAI | Grok | tested | Current |
 | kimi | Moonshot | Kimi CLI | tested | Current |
 | ollama | Ollama | Claude Code | tested | Current |
 | ollama-codex | Ollama | Codex | tested | Current |
@@ -36,47 +37,47 @@ Pi and OpenCode can expose providers configured in their native tools; those dyn
 
 ## Main harnesses
 
-| Feature | claude | codex | kimi | vibe | antigravity | pi | copilot | opencode | deepseek | glm |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Run in rush mode | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Resume | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓* | ✓ |
-| Fork | ✓ | ✓ | — | — | — | ✓* | — | — | — | — |
-| Rewind | ✓ | — | — | — | — | —* | — | — | — | — |
-| Interrupt | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Guide mid-turn | ✓* | ✓* | — | — | — | — | — | — | — | — |
-| Switch model | ✓ | ✓* | ✓* | ✓* | —* | ✓* | ✓* | ✓* | ✓* | ✓* |
-| Effort | ✓ | ✓ | — | ✓* | ✓* | ✓* | — | — | — | — |
-| Permission modes | ✓ | ✓* | ✓* | ✓* | ✓* | —* | ✓* | ✓* | — | ✓* |
-| Plan mode | ✓ | — | ✓* | ✓* | ✓* | —* | ✓* | ✓* | — | ✓* |
-| Images | ✓ | ✓ | ✓ | ✓ | —* | ✓ | ✓ | ✓ | ✓* | ✓ |
-| Questions | ✓ | ✓ | ✓ | ✓ | —* | ✓* | ✓ | ✓ | — | ✓ |
-| Subagents | ✓ | — | — | — | — | —* | — | — | — | — |
-| Other models as subagents | ✓ | ✓ | ✓* | ✓* | — | — | ✓* | ✓* | ✓* | ✓* |
-| Background tasks | ✓ | — | —* | —* | — | — | —* | —* | —* | —* |
-| Context breakdown | ✓ | ✓* | — | — | — | ✓* | — | — | — | — |
-| Compact | ✓ | ✓ | ✓* | — | — | ✓ | — | — | — | — |
-| Commands and skills | ✓ | P | — | — | — | ✓* | — | — | — | — |
-| Side questions (btw) | ✓ | — | — | — | — | — | — | — | — | — |
-| cd and add-dir | ✓ | — | — | — | — | — | — | — | — | — |
-| MCP | ✓ | ✓ | ✓ | ✓ | — | —* | ✓ | ✓ | ✓ | ✓ |
-| Hooks | ✓ | —* | — | — | — | — | — | — | — | — |
-| Plugins | ✓ | — | — | — | — | — | — | — | — | — |
-| Statusline | ✓ | — | — | — | — | — | — | — | — | — |
-| Its own screen | ✓ | — | — | — | — | — | — | — | — | — |
-| Hand-off in | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Hand-off in whole | ✓ | ✓ | — | — | — | — | — | — | — | — |
-| rush's instructions | ✓ | ✓ | — | — | — | ✓ | — | — | — | — |
-| Settings files | ✓ | P* | — | — | — | ✓* | — | — | — | — |
-| Usage history | ✓ | — | — | — | — | — | — | — | — | — |
-| Running sessions | ✓ | ✓ | — | — | — | ✓* | ✓* | — | — | — |
-| Past sessions | ✓ | ✓ | ✓* | ✓* | ✓* | ✓ | ✓ | P | —* | P |
-| Remote sessions | — | — | — | — | — | — | ✓* | — | — | — |
-| Account switching | ✓ | ✓ | — | — | — | — | ✓* | — | — | — |
-| Sign-in | ✓ | ✓ | ✓* | ✓* | ✓* | ✓* | ✓ | — | — | — |
-| Limits | ✓ | ✓ | ✓* | —* | —* | —* | ✓* | — | ✓* | ✓* |
-| Pricing | ✓ | P | P | P | — | —* | P* | P | — | P |
-| Efficiency | ✓ | P | — | — | — | — | — | — | — | — |
-| Memory | ✓ | P* | — | — | — | ✓* | — | — | — | — |
+| Feature | claude | codex | kimi | vibe | antigravity | pi | copilot | opencode | deepseek | glm | grok |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Run in rush mode | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Resume | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓* | ✓ | ✓ |
+| Fork | ✓ | ✓ | — | — | — | ✓* | — | — | — | — | — |
+| Rewind | ✓ | — | — | — | — | —* | — | — | — | — | — |
+| Interrupt | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Guide mid-turn | ✓* | ✓* | — | — | — | — | — | — | — | — | — |
+| Switch model | ✓ | ✓* | ✓* | ✓* | —* | ✓* | ✓* | ✓* | ✓* | ✓* | ✓ |
+| Effort | ✓ | ✓ | — | ✓* | ✓* | ✓* | — | — | — | — | ✓ |
+| Permission modes | ✓ | ✓* | ✓* | ✓* | ✓* | —* | ✓* | ✓* | — | ✓* | ✓* |
+| Plan mode | ✓ | — | ✓* | ✓* | ✓* | —* | ✓* | ✓* | — | ✓* | ✓ |
+| Images | ✓ | ✓ | ✓ | ✓ | —* | ✓ | ✓ | ✓ | ✓* | ✓ | ✓ |
+| Questions | ✓ | ✓ | ✓ | ✓ | —* | ✓* | ✓ | ✓ | — | ✓ | ✓ |
+| Subagents | ✓ | — | — | — | — | —* | — | — | — | — | ✓ |
+| Other models as subagents | ✓ | ✓ | ✓* | ✓* | — | — | ✓* | ✓* | ✓* | ✓* | ✓* |
+| Background tasks | ✓ | — | —* | —* | — | — | —* | —* | —* | —* | ✓ |
+| Context breakdown | ✓ | ✓* | — | — | — | ✓* | — | — | — | — | — |
+| Compact | ✓ | ✓ | ✓* | — | — | ✓ | — | — | — | — | ✓* |
+| Commands and skills | ✓ | P | — | — | — | ✓* | — | — | — | — | — |
+| Side questions (btw) | ✓ | — | — | — | — | — | — | — | — | — | — |
+| cd and add-dir | ✓ | — | — | — | — | — | — | — | — | — | — |
+| MCP | ✓ | ✓ | ✓ | ✓ | — | —* | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Hooks | ✓ | —* | — | — | — | — | — | — | — | — | — |
+| Plugins | ✓ | — | — | — | — | — | — | — | — | — | — |
+| Statusline | ✓ | — | — | — | — | — | — | — | — | — | — |
+| Its own screen | ✓ | — | — | — | — | — | — | — | — | — | — |
+| Hand-off in | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Hand-off in whole | ✓ | ✓ | — | — | — | — | — | — | — | — | — |
+| rush's instructions | ✓ | ✓ | — | — | — | ✓ | — | — | — | — | — |
+| Settings files | ✓ | P* | — | — | — | ✓* | — | — | — | — | — |
+| Usage history | ✓ | — | — | — | — | — | — | — | — | — | — |
+| Running sessions | ✓ | ✓ | — | — | — | ✓* | ✓* | — | — | — | — |
+| Past sessions | ✓ | ✓ | ✓* | ✓* | ✓* | ✓ | ✓ | P | —* | P | —* |
+| Remote sessions | — | — | — | — | — | — | ✓* | — | — | — | — |
+| Account switching | ✓ | ✓ | — | — | — | — | ✓* | — | — | — | — |
+| Sign-in | ✓ | ✓ | ✓* | ✓* | ✓* | ✓* | ✓ | — | — | — | ✓* |
+| Limits | ✓ | ✓ | ✓* | —* | —* | —* | ✓* | — | ✓* | ✓* | ✓* |
+| Pricing | ✓ | P | P | P | — | —* | P* | P | — | P | ✓ |
+| Efficiency | ✓ | P | — | — | — | — | — | — | — | — | — |
+| Memory | ✓ | P* | — | — | — | ✓* | — | — | — | — | — |
 
 ## Ollama pairings
 
@@ -219,6 +220,7 @@ Pi and OpenCode can expose providers configured in their native tools; those dyn
 - **ACP harnesses:** Kimi, Vibe, Copilot, OpenCode, dsh and ZCode use protocol negotiation. Resume depends on advertised load/resume support; images depend on advertised image input and model ability; model/permission/plan choices depend on what the running CLI returns. A static yes is not a guarantee that a particular installation offers the control.
 - **Antigravity:** preview, text-only streaming input in the current adapter. Model selected before startup; effort/permission/plan settings are startup selections. History covers Rush-started conversations, not native imports. No Rush quota display or interactive question/approval protocol. Signed-in model execution remains unverified in the preceding implementation pass.
 - **Pi:** fork means the whole conversation, not rewind to a selected message. Context is occupancy, not a composition breakdown. Questions are extension select/confirm. Rush does not expose Pi permission modes; its adapter notes that tools run without asking. Extension features are not automatically Rush features.
+- **Grok:** the CLI over ACP, on its own sign-in. Its models, effort and modes are the CLI's; yolo is rush's own, answering each ask once. Its subagents' steps, background commands, questions and plans come through notifications and requests Grok adds to ACP. Limits are the plan's weekly allowance, as `grok usage` reads it. Only xAI's own models are listed, though the CLI offers others. No list of past sessions: a resumed one is replayed by the CLI.
 - **Kimi:** native login, configured model discovery, local history, and Kimi Code plan quota are integrated. Its native `/compact` is exposed. No Rush account swapping, rewind, or mid-turn steering is declared. Its saved wire history reader and account handling are specific to Kimi; its conversation UI is shared.
 - **Vibe:** native login and saved local history are integrated. No Rush account switching or remaining-quota display; effort depends on the model. Ollama-in-Vibe is a separate adapter with a different feature set.
 - **Usage semantics differ:** Claude/Codex quota windows, Copilot premium requests, DeepSeek API balance, GLM Coding Plan (read in ZCode, Claude Code and Pi, with ZCode's key or the Coding Plan key Models › Providers keeps) and Kimi Code plan limits are distinct measures. Local Ollama pricing means no provider token charge, not zero machine/energy cost.
@@ -386,6 +388,21 @@ The blue “agent message” row is rendered by `internal/convo/exchange.go` for
 - Limits (supported): the GLM Coding Plan's
 - Pricing (not exposed): the plan's, not per token
 - Memory (supported): its AGENTS.md files
+
+### grok
+
+- Switch model (supported): when the agent offers models
+- Effort (supported): low to extra high
+- Permission modes (supported): the agent's own, and rush's yolo
+- Plan mode (supported): its plan mode, approved in rush
+- Subagents (supported): their steps shown under the call
+- Other models as subagents (supported): through rush's spawn_agent, told as its own subagents
+- Background tasks (supported): background shells and subagents, ended as Grok says
+- Compact (supported): its own /compact
+- Past sessions (not exposed): Grok keeps them in a database of its own; a resumed session replays them
+- Sign-in (supported): native terminal login; no account swapping
+- Limits (supported): the plan's weekly allowance, as grok usage reads it
+- Pricing (supported): xAI's list prices
 
 ### kimi
 

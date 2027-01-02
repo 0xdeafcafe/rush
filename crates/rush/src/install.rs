@@ -266,16 +266,15 @@ pub fn self_update(out: &mut dyn Write) -> Result<(), String> {
 /// The most lines of what's new `rush update` prints.
 const UPDATE_NOTES: usize = 20;
 
+pub const CHANGELOG_USAGE: &str = "usage: rush changelog [version]\n\nwhat's new in this rush, or in version (0.1.0-beta.8, or nightly for the newest nightly), from its GitHub release";
+
 /// rush changelog [version]: what's new in this rush, or in version (v or
 /// not; nightly for the newest nightly), from its GitHub release. New in
 /// the port: there's no Go source.
 pub fn changelog(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let v = match args.first().map(String::as_str) {
         Some("-h" | "--help" | "help") => {
-            let _ = writeln!(
-                out,
-                "usage: rush changelog [version]\n\nwhat's new in this rush, or in version (0.1.0-beta.8, or nightly for the newest nightly), from its GitHub release"
-            );
+            let _ = writeln!(out, "{CHANGELOG_USAGE}");
             return Ok(());
         }
         Some(v) => v.to_string(),

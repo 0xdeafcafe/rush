@@ -457,7 +457,7 @@ pub fn answer(target: &str, at: SystemTime) {
 pub fn answer_soon(target: &str, at: SystemTime) {
     if store().answer_due(target, at) {
         let target = target.to_string();
-        std::thread::spawn(move || store().record_answer(&target, at));
+        rush_core::threads::soon("net-answer", move || store().record_answer(&target, at));
     }
 }
 

@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
-use rush_core::adapter::{Conn, Input};
+use rush_core::adapter::{Adapter, Conn, Input, Profile};
 use rush_core::event::{self, Event, PartKind};
 use rush_core::tool;
 use rush_core::usage;
@@ -804,7 +804,7 @@ impl Host {
         if u.again
             || conn.hearer().is_none()
             || e.turns != 0
-            || !e.err.is_empty()
+            || (!e.err.is_empty() && e.reason != "during_execution")
             || !e.text.trim().is_empty()
         {
             return;
@@ -894,8 +894,10 @@ impl Host {
     pub(super) fn follow_edits(&self, st: &mut State, m: &event::Message) {
         // A subagent's calls never move the session it works for
         // (left::dirs_worked).
+        let mut more = false;
         for d in crate::left::dirs_worked(m, &st.cfg.cwd, &st.start_cwd) {
             if !crate::tmp::is_temp(&d) {
+                more = true;
                 st.w.edited.push(d);
                 let n = st.w.edited.len();
                 if n > crate::left::EDITS_TO_MOVE {
@@ -903,28 +905,51 @@ impl Host {
                 }
             }
         }
-        if st.w.edited.len() < crate::left::EDITS_TO_MOVE {
+        // Looked at again only as it edits, not at each message.
+        if !more || st.w.edited.len() < crate::left::EDITS_TO_MOVE {
             return;
         }
         let (dirs, was) = (st.w.edited.clone(), st.cfg.cwd.clone());
         let h = self.clone();
-        self.go("edits", move |_| {
-            let dirs: Vec<String> = dirs.iter().map(|d| crate::left::nearest(d)).collect();
-            let Some(top) = crate::left::edited_in(&was, &dirs, rush_sys::actions::repo_root)
-            else {
-                return;
-            };
-            let mut st = h.lock();
-            if was != st.cfg.cwd {
-                return;
-            }
-            st.w.edited.clear();
-            st.cfg.cwd = top.clone();
-            st.info.cwd = top;
-            st.info.cwd_at = Time::now();
-            h.save_config(&st);
-            h.publish(&mut st);
-        });
+        self.go("edits", move |_| h.look_edits(&was, &dirs));
+    }
+
+    /// follow_edits' look at dirs, the folders of its last edits, for a
+    /// session in was. Runs git and reads the disk: never with the lock.
+    pub(super) fn look_edits(&self, was: &str, dirs: &[String]) {
+        let dirs: Vec<String> = dirs.iter().map(|d| crate::left::nearest(d)).collect();
+        let Some(top) = crate::left::edited_in(was, &dirs, rush_sys::actions::repo_root) else {
+            return;
+        };
+        let cfg = self.lock().cfg.clone();
+        let bound = self.bound_above(&cfg, &top);
+        let mut st = self.lock();
+        if was != st.cfg.cwd {
+            return;
+        }
+        st.w.edited.clear();
+        if bound.is_some() {
+            return;
+        }
+        st.cfg.cwd = top.clone();
+        st.info.cwd = top;
+        st.info.cwd_at = Time::now();
+        self.save_config(&st);
+        self.publish(&mut st);
+    }
+
+    /// The worktree cfg's conversation is bound to, when d is strictly
+    /// below it: its agent refuses to resume there. A shell's cd into a
+    /// worktree nested in its own leaves it bound to the outer one; entering
+    /// the nested one binds it there. Reads the disk.
+    pub(super) fn bound_above(&self, cfg: &crate::wire::Config, d: &str) -> Option<String> {
+        if cfg.session_id.is_empty() {
+            return None;
+        }
+        let a = self.reg.get(&cfg.kind)?;
+        let r = a.cwd_reader()?;
+        let top = r.bound_worktree(&cfg.account, &cfg.cwd, &cfg.session_id)?;
+        crate::left::below(&top, d).then_some(top)
     }
 
     /// Looks at the folder the agent says it works in, at most every
@@ -945,52 +970,60 @@ impl Host {
             return;
         }
         let (p, pid) = (st.cfg.account.clone(), st.info.claude_pid as i32);
-        let settle = self.hooks.cwd_settle;
         let h = self.clone();
-        self.go("cwd", move |_| {
-            let Some(r) = a.cwd_reader() else { return };
-            let Some((sid, cwd)) = r.session_cwd(&p, pid).filter(|(_, c)| !c.is_empty()) else {
-                return;
-            };
-            {
-                let st = h.lock();
-                let _ = h.cv.wait_timeout_while(st, settle, |s| !s.quit);
-            }
-            if r.session_cwd(&p, pid) != Some((sid.clone(), cwd.clone())) {
-                return; // it moved on, or back: no move
-            }
-            if !std::path::Path::new(&cwd).is_dir() {
-                return;
-            }
-            let (was, from, idle) = {
-                let st = h.lock();
-                (
-                    st.cfg.cwd.clone(),
-                    st.start_cwd.clone(),
-                    st.info.state == "idle",
-                )
-            };
-            if !idle || crate::tmp::is_temp(&cwd) {
-                return; // mid-turn its shell may be anywhere; scratch work is no move
-            }
-            if cwd == from && was != from {
-                return; // its shell reset, not a move
-            }
-            let Some(to) = crate::left::follow_to(&was, &cwd, rush_sys::actions::repo_root) else {
-                return;
-            };
-            let mut st = h.lock();
-            if sid != st.info.session_id || was != st.cfg.cwd || st.info.state != "idle" {
-                return;
-            }
-            st.cfg.cwd = to.clone();
-            st.info.cwd = to.clone();
-            st.info.cwd_at = Time::now();
-            h.save_config(&st);
-            h.publish(&mut st);
-            drop(st);
-            h.note_workspace(&to); // a worktree it went into: known by its branch from here
-        });
+        self.go("cwd", move |_| h.look_cwd(&*a, &p, pid));
+    }
+
+    /// follow_cwd's look at where process pid, of profile p, works. Runs git
+    /// and waits: never with the lock.
+    pub(super) fn look_cwd(&self, a: &dyn Adapter, p: &Profile, pid: i32) {
+        let Some(r) = a.cwd_reader() else { return };
+        let Some((sid, cwd)) = r.session_cwd(p, pid).filter(|(_, c)| !c.is_empty()) else {
+            return;
+        };
+        {
+            let st = self.lock();
+            let settle = self.hooks.cwd_settle;
+            let _ = self.cv.wait_timeout_while(st, settle, |s| !s.quit);
+        }
+        if r.session_cwd(p, pid) != Some((sid.clone(), cwd.clone())) {
+            return; // it moved on, or back: no move
+        }
+        if !std::path::Path::new(&cwd).is_dir() {
+            return;
+        }
+        let (cfg, from, idle) = {
+            let st = self.lock();
+            (
+                st.cfg.clone(),
+                st.start_cwd.clone(),
+                st.info.state == "idle",
+            )
+        };
+        let was = &cfg.cwd;
+        if !idle || crate::tmp::is_temp(&cwd) {
+            return; // mid-turn its shell may be anywhere; scratch work is no move
+        }
+        if cwd == from && *was != from {
+            return; // its shell reset, not a move
+        }
+        let Some(to) = crate::left::follow_to(was, &cwd, rush_sys::actions::repo_root) else {
+            return;
+        };
+        if self.bound_above(&cfg, &to).is_some() {
+            return; // a cd below its worktree, which it stays bound to
+        }
+        let mut st = self.lock();
+        if sid != st.info.session_id || *was != st.cfg.cwd || st.info.state != "idle" {
+            return;
+        }
+        st.cfg.cwd = to.clone();
+        st.info.cwd = to.clone();
+        st.info.cwd_at = Time::now();
+        self.save_config(&st);
+        self.publish(&mut st);
+        drop(st);
+        self.note_workspace(&to); // a worktree it went into: known by its branch from here
     }
 
     // ---- What it was given at its start (startctx.go) ----
@@ -1166,7 +1199,8 @@ impl Host {
     /// wait on the very turn it asks about (longtask.go:103).
     pub(super) fn check_in(&self, note: &str) -> (bool, Result<(), String>) {
         let cut = {
-            let st = self.lock();
+            let mut st = self.lock();
+            st.not_yours = note.to_string();
             self.cuts_in(&st) && !crate::inbox::takes_mid_turn(&self.reg, &st.cfg.kind)
         };
         if cut {

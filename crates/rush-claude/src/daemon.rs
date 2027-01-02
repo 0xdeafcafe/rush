@@ -408,7 +408,14 @@ impl Session {
 
         let (tx, rx) = mpsc::channel();
         let t = tx.clone();
-        std::thread::spawn(move || {
+        // Without a thread for them, resizes are missed; without one for its
+        // output or the keys, the attach ends and says why.
+        let failed = tx.clone();
+        let fail = |e| {
+            let _ = failed.send(Said::Out(Stop::Err(e)));
+        };
+        use rush_core::threads::spawn;
+        let _ = spawn("attach-resize", 0, move || {
             let mut b = [0u8; 64];
             while matches!((&winch_r).read(&mut b), Ok(n) if n > 0) {
                 if t.send(Said::Winch).is_err() {
@@ -418,10 +425,15 @@ impl Session {
         });
         let mut r = a.r;
         let t = tx;
-        std::thread::spawn(move || {
+        spawn("attach-out", 0, move || {
             let _ = t.send(Said::Out(pump_out(&mut r, &mut std::io::stdout())));
-        });
-        let keys = std::thread::spawn(move || pump_in(inp, conn, &stop_r));
+        })
+        .map(drop)
+        .unwrap_or_else(fail);
+        let keys = spawn("attach-keys", 0, move || {
+            pump_in(inp, conn, &stop_r);
+        })
+        .map_err(fail);
 
         let mut result = Ok(());
         for s in rx.iter() {
@@ -444,7 +456,9 @@ impl Session {
         drop(stop_w);
         // The list reads stdin again only once the relay has stopped
         // reading it.
-        let _ = keys.join();
+        if let Ok(keys) = keys {
+            let _ = keys.join();
+        }
         signal_hook::low_level::unregister(winch);
         // Its resize reader ends with it.
         let _ = winch_stop.shutdown(std::net::Shutdown::Both);

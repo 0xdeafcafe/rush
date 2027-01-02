@@ -420,7 +420,7 @@ impl Tail {
                         Line::Compact(event::Compacted {
                             trigger: c.trigger,
                             before: c.pre_tokens,
-                            after: c.post_tokens,
+                            after: Some(c.post_tokens).filter(|&n| n > 0),
                         })
                     }
                     _ => Line::Other,

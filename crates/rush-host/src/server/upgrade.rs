@@ -23,15 +23,42 @@ pub const UPGRADE_TRIES: u32 = 30;
 const UPGRADE_LATER: Duration = Duration::from_secs(30);
 
 impl Host {
-    /// Asked to move onto the installed rush: at once, a turn under way or
-    /// not, unless it waits on you. Asked again, it tries again.
-    pub(super) fn want_upgrade(&self, st: &mut State) {
+    /// Asked to move onto the rush at exe, or the one in its own folder
+    /// for "": at once, a turn under way or not, unless it waits on you.
+    /// Asked again, it tries again.
+    pub(super) fn want_upgrade(&self, st: &mut State, exe: &str) {
         st.upgrade_due = true;
+        st.upgrade_to = exe.into();
         st.upgrade_tries = 0;
         st.upgrade_after = None;
         st.info.upgrade = "due".into();
         self.event(st, "upgrade-asked", json!({"state": st.info.state}));
         self.publish(st); // which moves it
+    }
+
+    /// A turn has ended: with a newer rush installed and no view open to
+    /// ask (one that leads does, client::Lister::sweep), it asks itself to
+    /// move onto it. A move that failed is tried again at a turn's end
+    /// RETRY_FAILED later. Nothing is watched and no timer runs.
+    pub(super) fn follow_install(&self, st: &mut State) {
+        if st.upgrade_due
+            || !st.info.upgrades
+            || st.cfg.owner > 0
+            || !st.info.stale((self.hooks.installed)())
+            || st
+                .upgrade_own
+                .is_some_and(|t| t.elapsed() < crate::client::RETRY_FAILED)
+            || rush_state::instances::led()
+            || rush_core::dryrun::would(
+                "upgrade-host",
+                &st.cfg.id,
+                "a newer rush is installed than the one it runs",
+            )
+        {
+            return;
+        }
+        st.upgrade_own = Some(Instant::now());
+        self.want_upgrade(st, "");
     }
 
     /// Whether a move would lose nothing now. A turn under way, a queue
@@ -79,9 +106,13 @@ impl Host {
     /// Asks the installed rush whether it can take the agent up, then
     /// passes everything to it and execs it. Returns only when it didn't.
     fn upgrade(&self) {
-        let (id, conn) = {
+        let (id, to, conn) = {
             let st = self.lock();
-            (st.cfg.id.clone(), st.conn.clone())
+            (
+                st.cfg.id.clone(),
+                PathBuf::from(&st.upgrade_to),
+                st.conn.clone(),
+            )
         };
         // Asked first, as it costs nothing: the installed rush is run only
         // to move an agent that can be passed.
@@ -92,7 +123,12 @@ impl Host {
             st.upgrading = false;
             return self.upgrade_again(&mut st, &b.0);
         }
-        let exe = crate::reload::installed_exe().map_err(|e| e.to_string());
+        let exe = if to.as_os_str().is_empty() {
+            crate::reload::installed_exe()
+        } else {
+            rush_sys::selfexe::wait(&to, rush_sys::selfexe::SETTLE).map(|()| to)
+        }
+        .map_err(|e| e.to_string());
         let checked = match (&exe, &self.hooks.exec) {
             (Err(e), _) => Err(e.clone()),
             (Ok(_), Some(_)) => Ok(()),
@@ -251,6 +287,7 @@ impl Host {
                 st.start_cwd.clone()
             },
             session_id: c.session_id.clone(),
+            env: c.env.clone(),
             resume: true,
             model: c.model.clone(),
             effort: c.effort.clone(),
@@ -273,6 +310,12 @@ impl Host {
         st.conn = Some(conn.clone());
         st.conn_key = key;
         st.options.clear();
+        let keep = rush_state::Store::load().config.cache_keep;
+        self.set_sub_keep(st, &keep, a.kind().as_str());
+        if let Some(m) = conn.homed() {
+            st.info.login = m.login();
+            st.info.own_pay = m.own_pay();
+        }
         st.info.claude_pid = conn.pid().unwrap_or(pid) as i64;
         Ok(())
     }
@@ -370,12 +413,15 @@ pub fn adopt_with(reg: Registry, hooks: Hooks, id: &str, state: &Path) -> Result
     rush_events::set_cause("");
     let (h, rx) = build(reg, hooks, cfg);
     let sh = h.0.clone();
+    sh.threads_later();
     {
         let mut st = sh.lock();
         let mut info = k.info.clone();
         info.host_pid = std::process::id() as i64;
         info.exe = st.info.exe;
         info.upgrades = st.info.upgrades;
+        info.upgrades_to = st.info.upgrades_to;
+        info.proto = st.info.proto;
         info.upgrade.clear();
         info.claude_pid = 0;
         st.info = info;
@@ -615,7 +661,7 @@ mod tests {
                     at: UNIX_EPOCH + Duration::from_secs(1_700_000_005),
                 },
             );
-            h.want_upgrade(&mut st);
+            h.want_upgrade(&mut st, "");
         }
         let k = execs
             .recv_timeout(Duration::from_secs(10))
@@ -665,6 +711,131 @@ mod tests {
             st.info.state = "working".into();
             set(&mut st);
             assert_eq!(h.may_move(&st), *want, "{what}");
+        }
+    }
+
+    // A sweep by a newer rush in another folder names that rush to the
+    // host, counts the host moved only once it runs it, and says why one
+    // that couldn't stays; a sweep by an older one leaves it alone.
+    #[test]
+    fn a_sweep_moves_a_host_onto_the_rush_that_asks() {
+        let home = Home::new();
+        let id = "up6";
+        std::fs::create_dir_all(dir(id)).unwrap();
+        std::fs::write(dir(id).join("config.json"), cfg(&home, id).to_json_indent()).unwrap();
+        let (tx, execs) = mpsc::channel::<PathBuf>();
+        let tx = Mutex::new(tx);
+        let mut hooks = Hooks::quiet();
+        hooks.exec = Some(Arc::new(move |exe: &Path, _: &[String]| {
+            tx.lock().unwrap().send(exe.into()).unwrap();
+            std::io::Error::from(std::io::ErrorKind::NotFound)
+        }));
+        let hp = home.path();
+        let server = std::thread::spawn(move || {
+            Home::enter(&hp);
+            run_with(registry(), hooks, id)
+        });
+        let c = dial(id);
+        let Line::Event(Event::Approval(ap)) =
+            next(&c, |l| matches!(l, Line::Event(Event::Approval(_))))
+        else {
+            unreachable!()
+        };
+        c.allow(&ap.id, None, false).unwrap();
+        next(&c, in_state("idle"));
+
+        let exe = home.path().join("elsewhere");
+        std::fs::write(&exe, "a newer rush").unwrap();
+        crate::reload::set_installed_exe(Some(exe.clone()));
+        let mut newer = BinStamp::of(&exe);
+        let mut l = crate::client::Lister::default();
+        assert_eq!(l.sweep(newer, true), (1, 0, 1, 0), "counted as moved");
+        assert_eq!(execs.try_recv().unwrap(), exe, "the rush in its own folder");
+        assert!(l.left[0].1.starts_with("exec"), "{:?}", l.left);
+        let r = crate::upgrade::ask_tree(id, "a test").unwrap();
+        assert!(r.asked.is_empty() && r.now == 0, "{r:?}");
+        assert_eq!(execs.try_recv().unwrap(), exe);
+
+        // Failed, it's left for a while, then asked again; at once for a
+        // newer rush, or by a view that hasn't asked yet.
+        let same = |l: &mut crate::client::Lister| l.sweep(newer, true);
+        assert_eq!(same(&mut l), (1, 0, 1, 0));
+        assert!(execs.try_recv().is_err(), "asked again at once");
+        let ago = Instant::now().checked_sub(crate::client::RETRY_FAILED);
+        l.asked.get_mut(id).unwrap().1 = ago.unwrap();
+        same(&mut l);
+        assert_eq!(execs.try_recv().unwrap(), exe, "never asked again");
+        same(&mut l);
+        assert!(execs.try_recv().is_err());
+        l.asked.get_mut(id).unwrap().0 = BinStamp::default();
+        same(&mut l);
+        assert_eq!(execs.try_recv().unwrap(), exe, "not asked for a newer one");
+
+        newer.mod_ = Time::from_unix(1_000_000_000, 0);
+        assert_eq!(l.sweep(newer, true), (0, 0, 0, 0));
+        assert_eq!(
+            l.left,
+            [(id.to_string(), crate::upgrade::NEWER.to_string())]
+        );
+        assert!(execs.try_recv().is_err(), "moved back");
+        crate::reload::set_installed_exe(None);
+        c.stop().unwrap();
+        server.join().unwrap().unwrap();
+    }
+
+    // With no view open to ask, a host moves onto a newer rush by itself as
+    // a turn ends; not onto the one it runs, and one that failed isn't
+    // tried at every turn.
+    #[test]
+    fn with_no_view_a_host_asks_itself() {
+        for newer in [true, false] {
+            let home = Home::new();
+            let id = "up5";
+            std::fs::create_dir_all(dir(id)).unwrap();
+            std::fs::write(dir(id).join("config.json"), cfg(&home, id).to_json_indent()).unwrap();
+            let (tx, execs) = mpsc::channel::<Vec<String>>();
+            let tx = Mutex::new(tx);
+            let mut hooks = Hooks::quiet();
+            hooks.exec = Some(Arc::new(move |_: &Path, args: &[String]| {
+                tx.lock().unwrap().send(args.to_vec()).unwrap();
+                std::io::Error::from(std::io::ErrorKind::NotFound)
+            }));
+            let mut stamp = BinStamp::exe();
+            if newer {
+                stamp.mod_ = Time::from_unix(4_000_000_000, 0);
+            }
+            hooks.installed = Arc::new(move || stamp);
+            let hp = home.path();
+            let server = std::thread::spawn(move || {
+                Home::enter(&hp);
+                run_with(registry(), hooks, id)
+            });
+            let c = dial(id);
+            let turn = || {
+                let Line::Event(Event::Approval(ap)) =
+                    next(&c, |l| matches!(l, Line::Event(Event::Approval(_))))
+                else {
+                    unreachable!()
+                };
+                c.allow(&ap.id, None, false).unwrap();
+            };
+            turn();
+            if newer {
+                let args = execs.recv_timeout(Duration::from_secs(10)).expect("stayed");
+                assert_eq!(&args[1..4], ["host", "adopt", id]);
+                next(
+                    &c,
+                    |l| matches!(l, Line::Info(i) if i.upgrade.starts_with("failed")),
+                );
+            } else {
+                next(&c, in_state("idle"));
+            }
+            c.send("again").unwrap();
+            turn();
+            next(&c, in_state("idle"));
+            c.stop().unwrap();
+            server.join().unwrap().unwrap();
+            assert!(execs.try_recv().is_err(), "newer {newer}: asked again");
         }
     }
 
@@ -775,6 +946,7 @@ mod tests {
             }
             replay.push(String::from_utf8(l).unwrap());
         };
+        assert_eq!(i.proto, crate::wire::PROTO, "it says what it now knows");
         assert!(
             replay.iter().any(|l| l.contains("before the move")),
             "{replay:?}"

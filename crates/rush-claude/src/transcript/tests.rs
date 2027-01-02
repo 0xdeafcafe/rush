@@ -295,11 +295,48 @@ fn subagents_found_and_counted() {
     std::fs::write(sub.join("agent-b.meta.json"), r#"{"spawnDepth":2}"#).unwrap();
     std::fs::write(sub.join("agent-c.meta.json"), "{}").unwrap();
     assert_eq!(subagent_transcripts(&main).len(), 2);
+    // A cache refresh is none of them.
+    std::fs::write(sub.join("agent-f.jsonl"), "{}\n").unwrap();
+    std::fs::write(
+        sub.join("agent-f.meta.json"),
+        r#"{"spawnDepth":2,"description":"rush cache refresh"}"#,
+    )
+    .unwrap();
     let now = rush_core::time::now();
     let st = read_subagent_stats(&main, now);
     assert_eq!((st.spawned, st.direct, st.nested), (3, 1, 1));
+    std::fs::remove_file(sub.join("agent-f.meta.json")).unwrap();
     let st = read_subagent_stats(&main, now + 120_000);
     assert_eq!((st.spawned, st.direct, st.nested), (3, 0, 0));
+}
+
+// Rust-only: a cache refresh's transcript begins with a copy of its
+// subagent's, whose cost counts once.
+#[test]
+fn a_cache_refresh_costs_only_its_own_request() {
+    let asked = |id: &str, read: i64| {
+        format!(
+            r#"{{"type":"assistant","message":{{"id":"{id}","model":"claude-haiku-4-5","usage":{{"input_tokens":3,"cache_read_input_tokens":{read},"output_tokens":4}},"content":[]}}}}"#
+        )
+    };
+    let begins = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"tool_use","id":"x","name":"Agent","input":{"description":"rush cache refresh"}}]}}"#;
+    let total = |ls: &[String]| {
+        let mut t = Totals::default();
+        for l in ls {
+            consume(&mut t, l.as_bytes());
+        }
+        t
+    };
+    let all = total(&[
+        asked("m1", 90_000),
+        begins.into(),
+        asked("m9", 31_558),
+        asked("m10", 0),
+    ]);
+    let own = total(&[asked("m9", 31_558), asked("m10", 0)]);
+    assert_eq!(all.by_model, own.by_model);
+    assert!(own.cost > 0.0);
+    assert_eq!(all.cost, own.cost);
 }
 
 #[test]

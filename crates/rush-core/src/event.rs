@@ -366,13 +366,15 @@ pub struct TurnEnd {
 }
 
 /// Where the conversation was compacted: what set it off (manual, auto)
-/// and the context before and after.
+/// and the context before and after. An agent that doesn't count what is
+/// left leaves After out: 0 would read as an empty context.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Compacted {
     pub trigger: String,
     pub before: i64,
-    pub after: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<i64>,
 }
 
 /// How the session's requests are paid for, once the agent says or it
@@ -449,6 +451,16 @@ pub struct TaskStarted {
     /// A subagent's type.
     pub agent: String,
     pub background: bool,
+    /// The subagent it runs for, or is, by the call that first started it
+    /// (its messages' parent): one woken by a message runs as a new task,
+    /// under that message's call. Empty for the main conversation's, for a
+    /// subagent just started, and where the agent doesn't say.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subagent: String,
+    /// The task of the subagent that started it, where the agent says;
+    /// empty for the main conversation's (Rust-only).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parent: String,
 }
 
 /// What changed about a task. status is set when it ends (completed,
@@ -1160,7 +1172,7 @@ mod tests {
                 Event::Compacted(Compacted {
                     trigger: s("auto"),
                     before: 3,
-                    after: 1,
+                    after: Some(1),
                 }),
                 r#"{"t":"compacted","e":{"Trigger":"auto","Before":3,"After":1}}"#,
             ),
@@ -1244,6 +1256,19 @@ mod tests {
             assert_eq!(line, want);
             assert_eq!(unmarshal(line.as_bytes()).unwrap(), ev, "{line}");
         }
+    }
+
+    /// A compaction of unknown size says no After, rather than 0.
+    #[test]
+    fn an_uncounted_compaction_says_no_size() {
+        let ev = Event::Compacted(Compacted {
+            trigger: s("auto"),
+            before: 3,
+            after: None,
+        });
+        let line = r#"{"t":"compacted","e":{"Trigger":"auto","Before":3}}"#;
+        assert_eq!(marshal(&ev).unwrap(), line);
+        assert_eq!(unmarshal(line.as_bytes()).unwrap(), ev);
     }
 
     #[test]

@@ -267,7 +267,12 @@ fn contains(t: &str, s: &str) -> bool {
 /// ("401", "status 429", "HTTP 503", "API Error: 529"), then the known
 /// words it holds, in order, once each, five at most. Nothing else of it
 /// is kept. With none of that, it is what its kind means in plain words.
+/// A summary summed up again is itself, so one read back from a file keeps
+/// its reason.
 pub fn summary(err: &str) -> String {
+    if PLAIN.contains(&err) {
+        return err.to_string();
+    }
     let mut parts: Vec<String> = Vec::new();
     {
         let w = WORDS.read().unwrap_or_else(|e| e.into_inner());
@@ -296,10 +301,22 @@ pub fn summary(err: &str) -> String {
         Kind::Auth => "signed out",
         Kind::Capacity => "rate limited",
         Kind::Offline => "offline",
-        _ => "request failed",
+        _ => UNSAID,
     }
     .to_string()
 }
+
+/// What [`summary`] says of an error that gives no reason.
+pub const UNSAID: &str = "request failed";
+
+/// What [`summary`] says of an error that holds no known word.
+const PLAIN: [&str; 5] = [
+    "usage limit",
+    "signed out",
+    "rate limited",
+    "offline",
+    UNSAID,
+];
 
 /// An HTTP status a failure gives: 4xx or 5xx.
 fn is_status(w: &str) -> bool {
@@ -393,6 +410,22 @@ mod tests {
             ("", Kind::Fatal),
         ] {
             assert_eq!(kind_of(err), want, "kind_of({err:?})");
+        }
+    }
+
+    #[test]
+    fn a_summary_read_back_is_itself() {
+        for err in [
+            "authentication failed or timed out",
+            "Not logged in · Please run /login",
+            "You've hit your weekly limit",
+            "API Error: 429",
+            "API Error: 401 {\"type\":\"authentication_error\"}",
+            "Connection lost mid-response.",
+            "anything else",
+        ] {
+            let said = summary(err);
+            assert_eq!(summary(&said), said, "{err}");
         }
     }
 

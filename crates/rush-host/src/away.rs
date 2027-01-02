@@ -104,26 +104,24 @@ pub fn keep_awake(until: Time) -> Option<Awake> {
     let g = gone.clone();
     // Reaped once it ends, so it never lingers a zombie: waited on first
     // without reaping, so end() can't signal a pid that's been reused.
-    let _ = std::thread::Builder::new()
-        .name("host-awake".into())
-        .spawn(move || {
-            // SAFETY: waitid on our own child, leaving it to be reaped below.
-            unsafe {
-                let mut info: libc::siginfo_t = std::mem::zeroed();
-                while libc::waitid(
-                    libc::P_PID,
-                    pid as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                ) == -1
-                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-                {
-                }
+    rush_core::threads::soon("host-awake", move || {
+        // SAFETY: waitid on our own child, leaving it to be reaped below.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            while libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            ) == -1
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
             }
-            let mut gone = g.lock().unwrap_or_else(|e| e.into_inner());
-            *gone = true;
-            let _ = c.wait();
-        });
+        }
+        let mut gone = g.lock().unwrap_or_else(|e| e.into_inner());
+        *gone = true;
+        let _ = c.wait();
+    });
     Some(Awake { pid, gone })
 }
 

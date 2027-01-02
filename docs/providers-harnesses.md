@@ -13,8 +13,8 @@ harness is a detail you can see, never the headline.
 
 | Thing    | What it is                                  | Examples |
 |----------|---------------------------------------------|----------|
-| Provider | who serves the model, and how you pay       | Anthropic subscription, Anthropic API, OpenAI subscription, OpenAI API, Ollama, GLM, DeepSeek, Kimi, Mistral, Gemini |
-| Harness  | the program that runs the session           | Claude Code, Codex, Pi, OpenCode, Vibe, Gemini CLI, Kimi CLI |
+| Provider | who serves the model, and how you pay       | Anthropic subscription, Anthropic API, OpenAI subscription, OpenAI API, Ollama, GLM, DeepSeek, Kimi, Mistral, Gemini, xAI (Grok) |
+| Harness  | the program that runs the session           | Claude Code, Codex, Pi, OpenCode, Vibe, Gemini CLI, Kimi CLI, Grok CLI |
 | Model    | what the provider serves, from its own list | opus[1m], gpt-6-astra, qwen3-vl:30b |
 
 Accounts belong to a provider and are named by you (alex, work).

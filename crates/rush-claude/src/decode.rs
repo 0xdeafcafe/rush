@@ -99,6 +99,7 @@ pub(crate) fn decode_message(raw: &str) -> Option<Message> {
         id: m.id,
         model: m.model,
         parent_tool_use_id: String::new(),
+        agent_id: String::new(),
         blocks: Vec::new(),
         usage: m.usage.as_ref().map(tokens),
         tool_result: None,

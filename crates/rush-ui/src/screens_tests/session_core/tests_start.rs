@@ -471,6 +471,36 @@ fn a_spawned_agent_gets_its_images() {
     }
 }
 
+// Alone, a hosted view's one row keeps its own repository; its list shown,
+// every row has its own.
+#[test]
+fn hosted_row_keeps_its_own_repository() {
+    let fake = Fake::new();
+    let (mut m, _d) = model(&fake);
+    crate::hosted::set(&mut m, "mine");
+    let row = |id: &str| {
+        let mut a = Agent {
+            key: id.into(),
+            rush: true,
+            repo: format!("/src/{id}"),
+            root: format!("/src/{id}"),
+            ..Agent::default()
+        };
+        a.job.id = id.into();
+        a
+    };
+    let agents = vec![row("other"), row("mine")];
+    m.set_fleet(crate::worker::Fleet {
+        roots: agents.iter().map(|a| a.root.clone()).collect(),
+        agents,
+        ..Default::default()
+    });
+    assert_eq!(m.agents.len(), 1);
+    assert_eq!(m.roots, ["/src/mine"]);
+    crate::hosted::toggle_list(&mut m);
+    assert_eq!(m.roots, ["/src/other", "/src/mine"]);
+}
+
 // A session started from hosted's list is in rush's Agents; the hosted
 // view stays on its own session (model.go:1057 hostStartedMsg).
 #[test]

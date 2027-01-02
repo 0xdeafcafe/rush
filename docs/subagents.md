@@ -259,7 +259,7 @@ Its opening card says `by <caller>` (`convo.Options.StartedFrom`).
 |---|---|
 | Claude Code | SDK MCP server in the parent's host (`agent.ToolServer.Handle`) |
 | Codex | `mcp_servers.rush` in `thread/start` config, `tool_timeout_sec = 3600` |
-| ACP agents (Kimi, Copilot, OpenCode, Gemini, Vibe, DeepSeek, GLM) | `mcpServers` in `session/new` |
+| ACP agents (Kimi, Copilot, OpenCode, Gemini, Grok, Vibe, DeepSeek, GLM) | `mcpServers` in `session/new` |
 | Pi, Antigravity | no MCP: the shell lines (`agentsPrompt`) through rush's stand-ins |
 
 Background results come back the same way for every harness: the child's

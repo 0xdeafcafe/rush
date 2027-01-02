@@ -19,7 +19,7 @@ mod log;
 mod query;
 mod since;
 
-pub use cli::{EVENTS_USAGE, NARROW_EVENTS, events_cmd, why_cmd};
+pub use cli::{EVENTS_USAGE, NARROW_EVENTS, WHY_USAGE, events_cmd, why_cmd};
 pub use log::{
     Fields, Logger, cause, dir, env, flush, id, log, path, session, set_cause, set_process,
 };

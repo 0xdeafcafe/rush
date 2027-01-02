@@ -5,13 +5,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use rush_core::adapter::{self, Conn, Hearer, Input};
+use rush_core::adapter::{self, Conn, CwdReader, Driver, Hearer, Input};
 use rush_core::event::{self, Event, Part, PartKind};
 use rush_core::tool;
 use rush_state::Time;
 
 use super::super::Hooks;
-use super::super::tests::{Kept, host, with_conn};
+use super::super::tests::{Fake, Kept, git, host, main_repo, with_conn};
 use super::*;
 use crate::subtool::{finished, report, report_path};
 use crate::testing::Home;
@@ -1097,6 +1097,86 @@ fn a_limit_asks_you_but_not_of_a_subagent() {
     }
 }
 
+/// A conn whose agent keeps a task list of so many tasks.
+struct Lists(Mutex<adapter::TaskCounts>);
+
+impl Conn for Lists {
+    fn send(&self, _: Input) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn answer(&self, _: &str, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn set_model(&self, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn set_mode(&self, _: &str) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn close(&self) -> adapter::Result<()> {
+        Ok(())
+    }
+    fn task_counts(&self, session: &str) -> Option<adapter::TaskCounts> {
+        (session == "claude-1").then(|| *self.0.lock().unwrap())
+    }
+}
+
+// A task list grown long with finished tasks: its agent is told at its own
+// next call, not at a subagent's, nor again by the next host. One that
+// takes no notices isn't told. Rust-only.
+#[test]
+fn a_long_task_list_is_told_once_across_hosts() {
+    let _home = Home::new();
+    std::fs::create_dir_all(dir("longlist")).unwrap();
+    let notice = crate::inbox::inbox_dir("longlist").join(crate::inbox::MAIN_NOTICE);
+    let call = |parent: &str| event::Message {
+        role: "assistant".into(),
+        parent: parent.into(),
+        parts: vec![event::Part {
+            kind: event::PartKind::ToolCall,
+            call: Some(Box::default()),
+            ..event::Part::default()
+        }],
+        ..event::Message::default()
+    };
+    let start = |inbox: bool| {
+        let h = host(cfg("longlist"));
+        let n = adapter::TaskCounts {
+            total: 60,
+            finished: 45,
+        };
+        with_conn(&h, Arc::new(Lists(Mutex::new(n))));
+        let mut st = h.lock();
+        st.info.inbox = inbox;
+        st.info.session_id = "claude-1".into();
+        st.task_watch = crate::work::load("longlist").0;
+        drop(st);
+        h
+    };
+    let says = |h: &Host, m: &event::Message| {
+        let mut st = h.lock();
+        h.tasks_long(&mut st, m);
+        Host::work_saw(&mut st, m);
+        drop(st);
+        let said = std::fs::read_to_string(&notice).unwrap_or_default();
+        let _ = std::fs::remove_file(&notice);
+        said
+    };
+    assert_eq!(says(&start(false), &call("")), "", "it takes no notices");
+    let h = start(true);
+    assert_eq!(says(&h, &call("agent-call")), "", "a subagent's call");
+    let said = says(&h, &call(""));
+    assert!(
+        said.starts_with("Your task list has 60 tasks and 45 of them are finished."),
+        "{said}"
+    );
+    assert_eq!(says(&h, &call("")), "", "again at its next call");
+    assert_eq!(says(&start(true), &call("")), "", "again by the next host");
+}
+
 /// A conn whose agent never answers an interrupt: it only says when it's
 /// closed.
 struct Unanswering(Mutex<std::sync::mpsc::Sender<()>>);
@@ -1250,5 +1330,153 @@ fn a_signed_out_session_heals_itself_once() {
         assert!(st.info.error.starts_with(crate::server::AUTH_STOPPED));
         assert_eq!(asked.lock().unwrap().len(), tries, "{name}");
         assert_eq!(asked.lock().unwrap()[0], "claude /x/home");
+    }
+}
+
+/// The fake agent as Claude Code, in the folder and bound to the worktree a
+/// test says, keeping the folder of each start.
+#[derive(Clone, Default)]
+struct Roams {
+    cwd: Arc<Mutex<String>>,
+    bound: Arc<Mutex<String>>,
+    starts: Arc<Mutex<Vec<String>>>,
+}
+
+impl Adapter for Roams {
+    fn kind(&self) -> adapter::Kind {
+        adapter::Kind::from("claude")
+    }
+    fn name(&self) -> String {
+        "Fake".into()
+    }
+    fn features(&self) -> adapter::Features {
+        Fake::default().features()
+    }
+    fn level(&self) -> adapter::Level {
+        adapter::Level::Preview
+    }
+    fn profiles(&self) -> Vec<Profile> {
+        Vec::new()
+    }
+    rush_core::has!(driver: Driver, cwd_reader: CwdReader);
+}
+
+impl Driver for Roams {
+    fn start(
+        &self,
+        o: adapter::StartOptions,
+        sink: Arc<dyn adapter::Sink>,
+    ) -> adapter::Result<Box<dyn Conn>> {
+        self.starts.lock().unwrap().push(o.dir.clone());
+        Fake::default().start(o, sink)
+    }
+}
+
+impl CwdReader for Roams {
+    fn session_cwd(&self, _: &Profile, _: i32) -> Option<(String, String)> {
+        Some(("s-1".into(), self.cwd.lock().unwrap().clone()))
+    }
+    fn bound_worktree(&self, _: &Profile, _: &str, _: &str) -> Option<String> {
+        Some(self.bound.lock().unwrap().clone()).filter(|b| !b.is_empty())
+    }
+}
+
+/// A repository's main checkout, a worktree of it, and one nested in that.
+fn nested_worktrees() -> (tempfile::TempDir, String, String, String) {
+    let (d, main, _) = main_repo();
+    let a = main.join(".claude/worktrees/a");
+    let b = a.join(".claude/tmp/b");
+    for (p, branch) in [(&a, "a"), (&b, "b")] {
+        let p = p.to_string_lossy();
+        git(&main, &["worktree", "add", "-q", "-b", branch, &p]);
+    }
+    let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+    (d, s(&main), s(&a), s(&b))
+}
+
+/// A host with no socket for conversation s-1, begun in cwd, on agent r.
+fn roaming(id: &str, cwd: &str, r: &Roams) -> Host {
+    let reg = adapter::Registry::new();
+    reg.register(r.clone());
+    let mut hooks = Hooks::quiet();
+    hooks.cwd_settle = Duration::ZERO;
+    let c = Config {
+        cwd: cwd.into(),
+        session_id: "s-1".into(),
+        resume: true,
+        ..cfg(id)
+    };
+    std::fs::create_dir_all(dir(id)).unwrap();
+    let (h, _rx) = super::super::build(reg, hooks, c);
+    h.lock().info.state = "idle".into();
+    h
+}
+
+// A shell's cd, or edits, in a worktree nested in the one the conversation
+// is bound to don't move the session: it couldn't resume there. Entering
+// the nested one does.
+#[test]
+fn a_session_never_moves_below_its_bound_worktree() {
+    let _home = Home::new();
+    crate::tmp::ignore_system_temp(true); // the repository is in it
+    let (_d, main, a, b) = nested_worktrees();
+    let r = Roams::default();
+    let h = roaming("roams1", &main, &r);
+    for (what, edits, cwd, bound, want) in [
+        ("cd, bound to none", false, &a, "", &a),
+        ("back up", false, &main, "", &main),
+        ("into a worktree", false, &a, a.as_str(), &a),
+        ("cd into the nested one", false, &b, a.as_str(), &a),
+        ("edits in the nested one", true, &b, a.as_str(), &a),
+        ("into the nested one", false, &b, b.as_str(), &b),
+        ("back to the outer one", false, &a, a.as_str(), &a),
+        ("edits, once in it", true, &b, b.as_str(), &b),
+    ] {
+        *r.cwd.lock().unwrap() = cwd.clone();
+        *r.bound.lock().unwrap() = bound.into();
+        if edits {
+            let was = h.lock().cfg.cwd.clone();
+            let dirs = vec![cwd.clone(); crate::left::EDITS_TO_MOVE];
+            h.lock().w.edited = dirs.clone();
+            h.look_edits(&was, &dirs);
+            assert!(h.lock().w.edited.is_empty(), "{what}");
+        } else {
+            h.look_cwd(&r, &Profile::default(), 42);
+        }
+        let st = h.lock();
+        assert_eq!((&st.cfg.cwd, &st.info.cwd), (want, want), "{what}");
+    }
+    crate::tmp::ignore_system_temp(false);
+}
+
+// A session saved below its bound worktree resumes at that worktree's top,
+// and is saved there; where it was when the worktree is gone.
+#[test]
+fn a_start_below_the_bound_worktree_goes_back_to_it() {
+    let _home = Home::new();
+    let (_d, main, a, b) = nested_worktrees();
+    let gone = format!("{main}/.claude/worktrees/gone");
+    for (id, cwd, bound, want) in [
+        ("heals1", &b, &a, &a),
+        ("heals2", &b, &b, &b),
+        ("heals3", &a, &main, &main),
+        ("heals4", &main, &a, &main),
+        ("heals5", &format!("{gone}/x"), &gone, &format!("{gone}/x")),
+    ] {
+        let r = Roams::default();
+        *r.bound.lock().unwrap() = bound.clone();
+        let h = roaming(id, cwd, &r);
+        h.save_config(&h.lock());
+        let (st, res) = h.start(h.lock());
+        res.unwrap();
+        assert_eq!((&st.cfg.cwd, &st.info.cwd), (want, want), "{id}");
+        assert_eq!(&st.start_cwd, want, "{id}");
+        drop(st);
+        assert_eq!(
+            *r.starts.lock().unwrap(),
+            std::slice::from_ref(want),
+            "{id}"
+        );
+        assert_eq!(&crate::client::read_config(id).unwrap().cwd, want, "{id}");
     }
 }

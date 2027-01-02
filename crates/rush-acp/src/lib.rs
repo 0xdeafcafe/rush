@@ -10,7 +10,7 @@
 //! - `kimi*`: Kimi, with its models, saved sessions (Kimi Code 2's wire,
 //!   the older CLI's context logs), sign-in, limits and subagents.
 //! - `vibe`: Mistral Vibe over vibe-acp. `gemini`: Gemini CLI. `glm`: Z.ai's
-//!   GLM through ZCode's ACP bridge.
+//!   GLM through ZCode's ACP bridge. `grok`: xAI's Grok CLI.
 //! - `history`: the message logs Kimi and Vibe keep, read back in slices.
 //!
 //! [`register`] makes each known to a registry, as Go's init functions do.
@@ -18,6 +18,7 @@
 pub mod agent;
 pub mod gemini;
 pub mod glm;
+pub mod grok;
 pub mod history;
 mod http;
 pub mod kimi;
@@ -47,13 +48,14 @@ pub use session::{Options, Session};
 use rush_core::adapter::Registry;
 
 /// Registers the ACP agents rush runs: Kimi and OpenCode (Go's acp
-/// Known), Vibe, Gemini CLI and GLM.
+/// Known), Vibe, Gemini CLI, GLM and Grok.
 pub fn register(reg: &Registry) {
     reg.register(Kimi::new());
     reg.register(opencode());
     reg.register(vibe::Vibe::new());
     reg.register(gemini::Gemini::new());
     reg.register(glm::Glm::new());
+    reg.register(grok::Grok::new());
 }
 
 // Every test runs in a throwaway home (rush-testenv).

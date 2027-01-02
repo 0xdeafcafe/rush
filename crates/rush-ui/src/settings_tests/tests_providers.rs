@@ -213,6 +213,9 @@ impl Authenticator for Native {
     fn sign_in_command(&self, _: &Profile) -> rush_core::adapter::Result<Cmd> {
         Ok(Cmd::new(self.0))
     }
+    fn sign_out_command(&self, _: &Profile) -> Option<rush_core::adapter::Result<Cmd>> {
+        Some(Ok(Cmd::new(self.0)))
+    }
 }
 
 /// Sign in hands the terminal to the harness's own sign-in; once it ends
@@ -239,6 +242,20 @@ fn native_sign_in_runs_in_the_terminal() {
         said(&m),
         (SayKind::Failed, "Sign-in failed: exit status 1".into())
     );
+    for (bin, want) in [
+        (
+            "/usr/bin/true",
+            (SayKind::Said, "Sign-out finished · checking credentials"),
+        ),
+        (
+            "/usr/bin/false",
+            (SayKind::Failed, "Sign-out failed: exit status 1"),
+        ),
+    ] {
+        harnesses::native_sign_out_with(&mut m, Arc::new(Native(bin)), "native");
+        assert_eq!(m.run_outside(), 1);
+        assert_eq!(said(&m), (want.0, want.1.into()));
+    }
 }
 
 /// A look's preview of the Agents list, cut short, ends in "↓ N more

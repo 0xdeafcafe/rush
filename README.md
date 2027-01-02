@@ -6,7 +6,7 @@
 
 <p align="center">
   Every coding agent you run, in one terminal app, written in Rust.<br>
-  Claude Code, Codex, Copilot, Kimi, Ollama and the rest, side by side, and quick about it.
+  Claude Code, Codex, Copilot, Kimi, Grok, Ollama and the rest, side by side, and quick about it.
 </p>
 
 <p align="center">
@@ -135,6 +135,7 @@ rush runs anything it has an adapter for, and only shows the ones you've got ins
 | Codex | `codex app-server` | tested |
 | Copilot | Copilot CLI, via `gh`'s token | tested |
 | Kimi | Agent Client Protocol, Kimi Code 2 history | tested |
+| Grok | Agent Client Protocol, on your Grok sign-in | tested |
 | Antigravity (`agy`) | persistent streaming JSON | preview |
 | OpenCode, Vibe | Agent Client Protocol | preview |
 | DeepSeek | `dsh` | preview |

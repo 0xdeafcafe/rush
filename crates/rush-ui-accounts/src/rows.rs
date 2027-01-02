@@ -18,6 +18,7 @@ use rush_core::adapter::{Account, AdapterRef, Profile as AgentProfile};
 use rush_core::text::{Line, Span};
 use rush_core::time::Ms;
 use rush_core::usage::{self, Quota, Source, Window};
+use rush_host::kind::quota_key;
 use rush_state::{Pick, Profile, Room, Seat, SignIn};
 
 use super::look::{LOGINS_KIND, agent_name};
@@ -133,7 +134,7 @@ fn account_rows_now(m: &Model) -> Vec<AcctRow> {
                     acct: a,
                     ..AcctRow::default()
                 };
-                if let Some(pq) = st.quotas.get(&p.dir)
+                if let Some(pq) = st.quotas.get(&quota_key(&p))
                     && r.current
                     && (pq.account.is_empty() || pq.account == r.acct.key)
                     && pq.fetched_at >= r.q.fetched_at
@@ -145,7 +146,7 @@ fn account_rows_now(m: &Model) -> Vec<AcctRow> {
         } else {
             // An agent rush can't switch: its one sign-in is its own.
             if let Some(p) = profile_of(m, &ad) {
-                head.q = st.quotas.get(&p.dir).cloned().unwrap_or_default();
+                head.q = st.quotas.get(&quota_key(&p)).cloned().unwrap_or_default();
             }
             out.push(head);
         }
@@ -459,7 +460,10 @@ pub fn limits(m: &Model, r: &AcctRow, w1: usize, w2: usize) -> Line {
             } else if q.fetched_at == 0 && r.current {
                 msg = line([sp("fetching…", FAINT)]);
             } else if q.fetched_at == 0 {
-                msg = line([sp("read while it's in use", FAINT)]);
+                msg = line([sp(
+                    rush_ui_settings::acct::unread(m.reg.get(&r.kind).as_ref()),
+                    FAINT,
+                )]);
             }
         } else if q.fetched_at == 0 {
             msg = line([sp("fetching…", FAINT)]);
@@ -468,15 +472,7 @@ pub fn limits(m: &Model, r: &AcctRow, w1: usize, w2: usize) -> Line {
     }
     let every = usage::EVERY.as_millis() as Ms;
     if now - q.fetched_at > 3 * every {
-        // Say why it's old, not only that it is: a sign-in gone, a limit on
-        // asking. Its day too when that wasn't today (Rust-only: Go gave
-        // the clock alone, so a reading days old read as this morning's).
-        let at = clock(q.fetched_at, !crate::model::same_day(q.fetched_at, now));
-        let mut why = format!("not read since {at}");
-        if !q.problem.is_empty() {
-            why = format!("{} · last read {at}", q.problem);
-        }
-        return fit(line([sp("! ", YELLOW), sp(why, DIM)]), w1 + w2);
+        return fit(rush_ui_settings::acct::old_limits(&q, now), w1 + w2);
     }
     let mut out = Line::new();
     // A plan without a 5-hour limit says so where that meter would be, so

@@ -461,6 +461,8 @@ mod tests {
         let h = hold();
         assert!(running());
         drop(h);
+        // A program another test starts holds a copy of the lock until it execs.
+        wait_unlocked(std::time::Duration::from_secs(5));
         assert!(!running());
         rush_state::set_thread_dir(None);
     }

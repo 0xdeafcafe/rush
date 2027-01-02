@@ -400,6 +400,7 @@ impl Lines for WireLines {
                         label: t.description,
                         agent: t.subagent_type,
                         background: t.detached,
+                        ..Default::default()
                     }),
                     out,
                 );
@@ -408,7 +409,7 @@ impl Lines for WireLines {
                 self.turns.push(
                     Event::Compacted(event::Compacted {
                         before: rec.tokens_before,
-                        after: rec.tokens_after,
+                        after: Some(rec.tokens_after).filter(|&n| n > 0),
                         ..event::Compacted::default()
                     }),
                     out,
@@ -606,6 +607,7 @@ pub(crate) mod tests {
                 label: "dig".into(),
                 agent: "coder".into(),
                 background: true,
+                ..Default::default()
             })
         );
         assert_eq!(

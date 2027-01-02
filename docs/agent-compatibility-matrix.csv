@@ -467,6 +467,45 @@ glm-pi,GLM,Pi,preview,True,quota,Limits,yes,declaration; see caveats,the GLM Cod
 glm-pi,GLM,Pi,preview,True,pricing,Pricing,no,declaration; see caveats,"the plan's, not per token"
 glm-pi,GLM,Pi,preview,True,efficiency,Efficiency,no,declaration; see caveats,
 glm-pi,GLM,Pi,preview,True,memory,Memory,yes,declaration; see caveats,its AGENTS.md files
+grok,xAI,Grok,tested,True,run,Run in rush mode,yes,declaration; see caveats,
+grok,xAI,Grok,tested,True,resume,Resume,yes,declaration; see caveats,
+grok,xAI,Grok,tested,True,fork,Fork,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,rewind,Rewind,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,interrupt,Interrupt,yes,declaration; see caveats,
+grok,xAI,Grok,tested,True,guide,Guide mid-turn,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,model,Switch model,yes,declaration; see caveats,when the agent offers models
+grok,xAI,Grok,tested,True,effort,Effort,yes,declaration; see caveats,low to extra high
+grok,xAI,Grok,tested,True,modes,Permission modes,yes,declaration; see caveats,"the agent's own, and rush's yolo"
+grok,xAI,Grok,tested,True,plan,Plan mode,yes,declaration; see caveats,"its plan mode, approved in rush"
+grok,xAI,Grok,tested,True,images,Images,yes,declaration; see caveats,
+grok,xAI,Grok,tested,True,questions,Questions,yes,declaration; see caveats,
+grok,xAI,Grok,tested,True,subagents,Subagents,yes,declaration; see caveats,their steps shown under the call
+grok,xAI,Grok,tested,True,others,Other models as subagents,yes,declaration; see caveats,"through rush's spawn_agent, told as its own subagents"
+grok,xAI,Grok,tested,True,background,Background tasks,yes,declaration; see caveats,"background shells and subagents, ended as Grok says"
+grok,xAI,Grok,tested,True,context,Context breakdown,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,compact,Compact,yes,declaration; see caveats,its own /compact
+grok,xAI,Grok,tested,True,commands,Commands and skills,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,btw,Side questions (btw),no,declaration; see caveats,
+grok,xAI,Grok,tested,True,dirs,cd and add-dir,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,mcp,MCP,yes,declaration; see caveats,
+grok,xAI,Grok,tested,True,hooks,Hooks,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,plugins,Plugins,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,statusline,Statusline,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,screen,Its own screen,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,handoff,Hand-off in,yes,declaration; see caveats,
+grok,xAI,Grok,tested,True,port,Hand-off in whole,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,prompt,rush's instructions,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,settings,Settings files,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,stats,Usage history,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,live,Running sessions,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,history,Past sessions,no,declaration; see caveats,Grok keeps them in a database of its own; a resumed session replays them
+grok,xAI,Grok,tested,True,remote,Remote sessions,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,switch,Account switching,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,signin,Sign-in,yes,declaration; see caveats,native terminal login; no account swapping
+grok,xAI,Grok,tested,True,quota,Limits,yes,declaration; see caveats,"the plan's weekly allowance, as grok usage reads it"
+grok,xAI,Grok,tested,True,pricing,Pricing,yes,declaration; see caveats,xAI's list prices
+grok,xAI,Grok,tested,True,efficiency,Efficiency,no,declaration; see caveats,
+grok,xAI,Grok,tested,True,memory,Memory,no,declaration; see caveats,
 kimi,Moonshot,Kimi CLI,tested,True,run,Run in rush mode,yes,declaration; see caveats,
 kimi,Moonshot,Kimi CLI,tested,True,resume,Resume,yes,declaration; see caveats,
 kimi,Moonshot,Kimi CLI,tested,True,fork,Fork,no,declaration; see caveats,
