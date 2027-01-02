@@ -99,6 +99,13 @@ fn stat_line() {
         (s.state, s.ppid, s.cpu_ticks, s.start_ticks),
         (b'S', 7, 42, 5000)
     );
+    let z = |threads: u8| {
+        let l = format!("42 (x) Z 7 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 5000 0 0");
+        linux::parse_stat(l.as_bytes()).unwrap().zombie()
+    };
+    assert!(z(1), "exited, unreaped");
+    assert!(!z(2), "its first thread ended, another lives");
+    assert!(!s.zombie());
     assert_eq!(linux::parse_stat(b"42 (x) S 7"), None);
     assert_eq!(linux::parse_stat(b"no parens"), None);
 }

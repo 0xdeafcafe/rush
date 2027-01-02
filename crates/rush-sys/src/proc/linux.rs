@@ -12,14 +12,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::{Comms, Pid, Proc};
 
 /// One /proc/<pid>/stat: the command, the parent, the state, the CPU time
-/// in clock ticks and the start in clock ticks after boot.
+/// in clock ticks, its threads and the start in clock ticks after boot.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Stat<'a> {
     pub comm: &'a [u8],
     pub state: u8,
     pub ppid: Pid,
     pub cpu_ticks: u64,
+    pub threads: u64,
     pub start_ticks: u64,
+}
+
+impl Stat<'_> {
+    /// Whether the process exited and waits to be reaped. Its state is its
+    /// first thread's: that one reads Z too while another thread lives on,
+    /// as in the moment a process execs from a thread of its own.
+    pub fn zombie(&self) -> bool {
+        self.state == b'Z' && self.threads <= 1
+    }
 }
 
 /// Reads the stat line. The command sits in parentheses and may hold
@@ -33,7 +43,7 @@ pub(crate) fn parse_stat(b: &[u8]) -> Option<Stat<'_>> {
     }
     let rest = std::str::from_utf8(&b[end + 1..]).ok()?;
     // f[0] is the state (field 3); ppid is field 4, utime 14, stime 15,
-    // starttime 22.
+    // num_threads 20, starttime 22.
     let f: Vec<&str> = rest.split_ascii_whitespace().collect();
     if f.len() < 20 {
         return None;
@@ -44,6 +54,7 @@ pub(crate) fn parse_stat(b: &[u8]) -> Option<Stat<'_>> {
         state: f[0].as_bytes().first().copied().unwrap_or(0),
         ppid: f[1].parse().unwrap_or(0),
         cpu_ticks: n(11) + n(12),
+        threads: n(17),
         start_ticks: n(19),
     })
 }
@@ -175,25 +186,25 @@ pub(super) fn readable_env(pid: Pid) -> Option<Vec<String>> {
     Some(split_nul(&b))
 }
 
-fn stat(pid: Pid) -> Option<(Vec<u8>, u8, SystemTime)> {
+fn stat(pid: Pid) -> Option<(Vec<u8>, SystemTime)> {
     let b = read(pid, "stat")?;
     let s = parse_stat(&b)?;
-    Some((s.comm.to_vec(), s.state, start_of(&s)))
+    Some((s.comm.to_vec(), start_of(&s)))
 }
 
 pub(super) fn comm(pid: Pid) -> Option<String> {
-    stat(pid).map(|(c, _, _)| String::from_utf8_lossy(&c).into_owned())
+    stat(pid).map(|(c, _)| String::from_utf8_lossy(&c).into_owned())
 }
 
 pub(super) fn zombie(pid: Pid) -> bool {
-    pid > 0 && stat(pid).is_some_and(|(_, st, _)| st == b'Z')
+    pid > 0 && read(pid, "stat").is_some_and(|b| parse_stat(&b).is_some_and(|s| s.zombie()))
 }
 
 pub(super) fn started(pid: Pid) -> Option<SystemTime> {
     if pid <= 0 || boot().is_none() {
         return None;
     }
-    stat(pid).map(|(_, _, t)| t)
+    stat(pid).map(|(_, t)| t)
 }
 
 /// pid's resident memory, CPU time in nanoseconds, and start in clock
